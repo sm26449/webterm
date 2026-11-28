@@ -414,7 +414,8 @@ snapshots and the boot; session recordings are encrypted only when the operator 
 ## INV-15: the published snapshot is current truth from this instance only (3.9)
 
 **Rule** (event publishing over MQTT, [EVENT-PUBLISHING.md](EVENT-PUBLISHING.md) §12.3; phase 1
-of §18 enforces the hold and the connection gate, phases 2–3 the snapshot and payload bullets).
+of §18 enforces the hold and the connection gate, phase 2 the snapshot and the retirement handoff,
+phase 3 the event payloads).
 - A restored or moved instance (a restore receipt, another installation id or origin) does not
   connect to the broker until an Owner, after re-auth, confirms it replaces the original or
   declares it a copy (new deployment id, publishing off). Every boot re-derives the hold from the
@@ -426,13 +427,20 @@ of §18 enforces the hold and the connection gate, phases 2–3 the snapshot and
   an oversized or malformed receipt holds with a stable identity, an unreadable one holds and cannot
   be decided until it is repaired by hand. A wrong-key boot (INV-14) neither reads nor writes it.
 - A copy wipes the inherited route credentials before it can connect (publishing off, a disabled
-  settings row that wins over env activation, the collision latches cleared). *Phase 2, with the
-  retirement handoff:* restored retirement intents never run on their own; every hold decision
-  quarantines them and a copy voids them.
-- *Phases 2–3:* the snapshot comes only from observations of the running process (and the producers' own
-  last-result records). Absence means healthy only for a family marked `observed` and
-  `complete`, which requires every subject accounted for; `unknown` never closes anything;
-  nothing previously published is replayed to the broker.
+  settings row that wins over env activation, the collision latches cleared). Restored retirement
+  intents never run on their own: every hold decision turns a restored `pending` handoff into
+  `restored` (manual clean-up only) and wipes its credentials in the decision's commit; a copy voids
+  every handoff. A handoff created under another deployment id never runs, nor does the route
+  after it. A move or a disable commits the new route and the handoff (frozen old destination,
+  `*_encrypted` credentials) in one FULL transaction; the result and the credential wipe commit
+  before the new route connects; route saves are refused while one is pending.
+- The snapshot comes only from observations of the running process (and the producers' own
+  last-result records, qualified by their schedule / target identity). Absence means healthy only
+  for a family marked `observed` and `complete`, which requires every subject of a successfully
+  refreshed authority accounted for with a fresh observation, no overflow, no lost or unlisted
+  observation and nothing dropped by the bounds; `unknown` never closes anything; nothing
+  previously published is replayed to the broker. Every incarnation is committed to the lineage
+  (FULL) before this process's first connect; a failed commit means no connection.
 - *Phase 3 (phase 1 publishes only status and `events/test`, built from fixed fields):* payloads
   carry only allowlisted typed fields, gated before rendering: never a secret,
   credential, remote error text or terminal content.
@@ -443,5 +451,5 @@ of §18 enforces the hold and the connection gate, phases 2–3 the snapshot and
   route (persisted, cleared only by an Owner's Reconnect or a route change; a latch that cannot be
   stored still stops reconnecting in the running process).
 
-**Enforced in**: `mqttlink.py` `_may_connect`, `Link._connect`, `test_publish`, `clear_collision`, `_latch`; `mqtthold.py` `derive`, `decide`, `ensure_identity`, `Writer`; `backup.py` `write_receipt`, `_legacy_apply_id`, `read_receipt`; `keys.py` `RESTORE_META_NAMES`; `mqtt_api.py` `save_mqtt`, `decide_hold`, `reconnect_mqtt`; `main.py` `lifespan`.
-**Tests**: `mqtt_events`, `mqtt_link`, `backup`, `backup_protected`, `boot_keys`.
+**Enforced in**: `mqttlink.py` `_may_connect`, `Link._connect`, `test_publish`, `clear_collision`, `_latch`, `_handoff_step`, `_retire`, `_snapshot_tick`, `_lineage`; `mqtthold.py` `derive`, `decide`, `ensure_identity`, `Writer`, `PRUNE_HANDOFFS_SQL`; `mqttevents.py` `observe`, `refresh`, `_sweep`, `_pass_ok`, `build`, `ensure_incarnation`, `supersedes`; `backup_api.py` `observe_backup_records`; `backup.py` `write_receipt`, `_legacy_apply_id`, `read_receipt`; `keys.py` `RESTORE_META_NAMES`; `mqtt_api.py` `save_mqtt`, `decide_hold`, `reconnect_mqtt`, `dismiss_retired`; `main.py` `lifespan`.
+**Tests**: `mqtt_events`, `mqtt_link`, `mqtt_contract`, `backup`, `backup_protected`, `boot_keys`.

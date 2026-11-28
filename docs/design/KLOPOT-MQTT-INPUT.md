@@ -92,7 +92,8 @@ differs from the configured one, is ignored and counted (`topic_mismatch`, `src_
 
 ### 3.2 JSON Schemas and semantic checks
 
-All payloads: UTF-8 JSON objects, nesting depth ≤ 4; `v` other than `1` → ignored and counted
+All payloads: UTF-8 JSON objects, nesting depth ≤ 4 (the top-level object is level 0, every object
+or array inside it one more: a health condition's `fields.params` is level 4); `v` other than `1` → ignored and counted
 (`version`); unknown top-level keys are ignored. **Schema selector:** the topic decides the
 schema (`snapshot`, `events/<kind>` → `event`, `status`) and the payload's `type` must equal it,
 else `invalid`. Schemas (JSON Schema 2020-12; EverShell ships the same as
@@ -639,3 +640,51 @@ and the template context only; it never opens, closes or freezes anything.
   persistent-session delivery of events published while Klopot was disconnected; broker restart
   without its volume (stale, then repaired by the next heartbeat); every limit; TLS refusal on a
   wrong CA or name; namespace edit (old session cleared) and delete.
+
+### 9.1 The reducer fixture format (EverShell phase 2)
+
+Each `reducer-<name>.json` is `{name, what, config, steps}`; `config` is the input configuration of
+§2 the steps run under (defaults, `max_suppressed` lowered where a fixture needs the cap). Each step
+has a `type`, `at_mono` (Klopot's monotonic second), `at_wall` (Klopot's wall clock, epoch s) and
+`expect = {actions, state}` after the step:
+
+- **Steps:** `connect` / `disconnect` (the state session), `restart` (Klopot restarts: the deadline,
+  `quarantine_until` and the session are lost; everything else is durable), `namespace_edit`,
+  `credentials_edit`, `tick` (the 5 s timers), `op` (`adopt` / `keep` with `inc` and `reducer_rev`,
+  `close` / `unsuppress` with `key`), and `message`: `topic`, `retained`, `expiry` (the remaining
+  Message Expiry the broker forwarded, `null` = none), `dup`, `payload` (the exact bytes, as a
+  UTF-8 string), and optionally `start_at_mono` (when the reducer starts on it), `commit_at_mono`
+  (when it commits) and `edit_before_commit` (an `input_gen` change before the commit).
+- **Actions** `{action, key, reason}`, in order: `open` (`present`, `escalation`, `unmuted`);
+  `close` (`recovered`, `superseded`, `manual`, `namespace_changed`); `suppress` (`manual`);
+  `unsuppress` (`absent`, `operator`); `refuse` (`reducer_rev`, `suppressed_full`, `not_open`,
+  `max_open`); `ignore` (`invalid`, `version`, `topic_mismatch`, `src_mismatch`, `oversize`,
+  `fenced`, `duplicate`, `ancestor`, `untracked`, `retained_event`, `no_expiry`, `expiry_short`,
+  `clock_skew`, `expired`); `retired` (`watermark`); `discard` (`expired_at_commit`); `rollback`
+  (`input_gen`); `resolve` (`adopt`, `keep`); `event` (`new`, key = the kind); and, with key
+  `_stale`, `stale` (each reason as it starts to hold) and `stale_close` (`recovered`,
+  `namespace_changed`).
+- **State:** `mode`; `authority` / `candidate` `{inc, seq, retired}`; `contenders`; `overflow`;
+  `manual_only`; `rejected`; `fenced_count` and `fenced_recent` (the last 8 fenced, oldest first);
+  `retired_marks`; `reducer_rev`; `input_gen`; `deadline` and `quarantine_until` (monotonic s);
+  `episodes` `{key: {severity, muted, unknown}}`; `suppressed`; `muted_seen`; `stale`
+  `{open, reasons}`.
+
+Readings of §5–§6 the fixtures encode (a reviewer checks them against the text above):
+
+- The no-first-snapshot timer starts at the first `connect` after the input started or after a
+  restart, or when a deadline passes; reconnects never move it.
+- The duplicate exception of §6.1 applies only while no deadline was set since the restart.
+- In `quarantine`, an authority snapshot with a greater `seq` is a conflict and is applied open-only;
+  as the authority's, it sets the input's deadline. A contender's snapshot never does.
+- The `retired` reason holds while the authority is retired, or while a retired mark of an
+  incarnation that named the current authority exists (until the authority changes).
+- After Adopt / Keep current the quarantine runs from the resolution; the chosen incarnation keeps
+  its watermark and its `supersedes`. The rejected list moves to `fenced` when an incarnation other
+  than the chosen one is promoted.
+- A manual close of a key that was not bad in the last authoritative snapshot only closes (no
+  suppression). `muted_seen` forgets a key absent from an authoritative snapshot in an observed,
+  complete family.
+- The stale reasons are recomputed at every step; the episode closes only after a fresh
+  authoritative snapshot leaves none holding.
+

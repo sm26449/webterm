@@ -1275,6 +1275,33 @@ Where the code differs from the text above, and why (each pinned by a test):
 | Minimal snapshot | `MIN_SNAPSHOT_PACKET = 1024` until phase 2 computes the empty snapshot exactly | `mqttlink.py` |
 | Review fixes (phase 1) | M1 copy with an env-only route; M2 supervisor step guard + `alerts.mqtt` critical when the supervisor is not running; L1–L9 | `mqtt_link_test`, `mqtt_events_test` |
 
+### 17.5 Phase 2 implementation (the snapshot publisher)
+
+Where the code differs from the text above, or settles what it left open (each pinned by a test in
+`tests/mqtt_events_test.py` or `tests/mqtt_contract_test.py`):
+
+| Item | As implemented | Where |
+|---|---|---|
+| Observing while disabled (§7.1) | `observe` always records (a few dict writes); a family switched on mid-process starts from real data instead of waiting a pass. Nothing observed is published before a connect, and nothing from an earlier process is used | `mqttevents.observe` |
+| Health windows (§6.1) | the fast tier counts as a 60 s interval (30 s sleep + the run itself), so its window is 120 s; config / hourly 2 h; daily 2 days. A check that returns no result (not applicable) is observed `good`; one that raised is `unknown` | `syshealth._mqtt_observe` |
+| Health fields (§5.2) | `params` carries only the result's **integer** parameters (no string is an allowlisted enum yet); the title is the check's fixed message formatted with those integers, or a generic line when the message needs a text parameter | `syshealth._mqtt_title`, `mqttevents._render_health` |
+| Backup identities (§7.2) | `local`: a hash of the schedule value (`daily` / `weekly`) stored in `backup_last_run.sched`, not a revision counter (daily → weekly → daily makes a daily record current again: it is one of that schedule). `offhost`: a hash of provider + host + port + path (SFTP / FTPS) or provider + account (OAuth: the folder id is created by the first upload), stored in `cloud_last.target`. Records written before 3.9 carry neither, so the subject is `unknown` until the next run | `mqttevents.backup_*_identity`, `cloudbackup.target_identity`, `backup_api.observe_backup_records` |
+| Backup cadence | observed after every scheduler tick (hourly, whether a backup ran or not), at startup, and after a schedule or off-host configuration save; window 3 h, pass interval 1 h. `offhost` is bad only at the email threshold (2 consecutive failures) | `backup_api.scheduled_backup_tick` |
+| Cert `scope` | the enum also holds `authentik` (certmon monitors that name too) | `mqttevents.CERT_SCOPES` |
+| host_offline `since` | the host's last heartbeat (epoch s), stable across sweeps | `core.sweep_hosts_offline` |
+| Truncation order across the two lists (§4.4) | when the packet is over the limit, unknown keys go first (key order), then conditions from the tail of the keep order: a family that lost an entry closes nothing either way, and a kept condition can still open | `mqttevents.build` |
+| Minimal snapshot (§4.4, §8.1) | computed for the route's topic with the worst-case header (8 predecessors, seq 2⁵³−1, 5-digit counts, `truncated`), replacing phase 1's `MIN_SNAPSHOT_PACKET = 1024`; conservative by a few dozen bytes | `mqttevents.min_snapshot_packet` |
+| Snapshot in flight | one at a time: a new build waits for the previous snapshot's PUBACK (the reserved slot serves status and snapshot alike); never retried as such | `mqttlink.Link._snapshot_tick` |
+| Route saves (§11.3) | every route-changing save commits through the FULL writer, guarded by `rev` (`Writer.commit(require=…)` raises `StaleWrite` → 409 `settings.mqttStale`), with the `mqttBusy` check inside the writer's lock | `mqtt_api.save_mqtt`, `mqtthold.Writer` |
+| When a save is a handoff | only when the old route was enabled, had a host and a deployment id (a route that never published has nothing to retire). An env-only old route is frozen too: its credential is read and encrypted into the row at save | `mqtt_api.save_mqtt` |
+| Retirement attempts | one attempt (the 15 s connect deadline, then ≤ 5 s for both PUBACKs); a failure is `failed` with its code and the manual clean-up, never retried automatically | `mqttlink.Link._retire` |
+| `/api/settings/mqtt/retired` (§11.4) | **re-auth required** (the table says none): dismissing the warning silences an alert, an attacker goal. An unknown or malformed `op_id`, or a row not `failed` / `restored`, answers 409 `settings.mqttStale` | `mqtt_api.dismiss_retired` |
+| Managed source (§11.3) | handoffs from a managed source and `managed_moved` arrive with the managed files in phase 4; the queue drop of step 3 arrives with the queue in phase 3 | — |
+| Switches | `app_settings.mqtt_kinds` ({family: false}) and `mqtt_meta` ({names, emails, ips}) are honoured (no UI before phase 4); an unreadable `mqtt_meta` fails closed (names off) | `mqttevents.load_switches` |
+| `test` event | carries `fields.user_id` as §6.2 lists it (phase 1 sent `{}`) | `mqttlink.test_payload` |
+| Klopot §3.2 nesting | "depth ≤ 4" counts the top-level object as level 0, so a health condition's `fields.params` (level 4) is valid; stated in Klopot §3.2 | `tests/mqtt_contract.py` `_depth` |
+| Reducer fixtures (Klopot §9) | the step types, the action vocabulary and the state fields are now described in Klopot §9; interpretations the reference reducer had to choose are listed there too | `tests/mqtt_contract.py` |
+
 ## 18. Implementation plan for 3.9.0
 
 PRs on `feat/mqtt-events`, in order; **nothing ships before all four phases and the final
