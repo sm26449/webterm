@@ -316,6 +316,7 @@ async def _refresh_loop() -> None:
             log.error("mqtt: the authority refresh failed (%s)", type(e).__name__)
         wake.clear()
         if _RUN["wanted"]:
+            await asyncio.sleep(1.0)          # cereri noi în timpul reîmprospătării: cel mult una pe secundă
             continue
         try:
             await asyncio.wait_for(wake.wait(), max(1.0, next_full - time.monotonic()))

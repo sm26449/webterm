@@ -584,7 +584,7 @@ async def coverage_tests():
 
         # codificare respinsă (scrub): cheia trece în unknown, familia nu e completă, nimic din ea nu pleacă
         await fresh({"host_offline": ["5"]})
-        leak = "AKIAABCDEFGHIJKLMNOP"
+        leak = "AKIAIOSFODNN7EXAMPLE"          # forma reală, valoarea-exemplu publică AWS (gitleaks o ignoră)
         ME.observe("host_offline", 5, "bad", "warning", args={"host_id": 5, "host": leak, "reason": "silent"})
         ME.pass_done("host_offline")
         hits = ME.COUNTERS["scrub_hit"]
@@ -790,6 +790,17 @@ async def lineage_tests():
     lin2 = mqtthold.lineage_with_original(lin, lin[3])
     C("original_inc already in the lineage is moved to the front, not duplicated", lin2[0] == lin[3]
       and lin2.count(lin[3]) == 1 and len(lin2) <= 8, lin2)
+    # scriitorul FULL: o instrucţiune gardată care nu schimbă nimic anulează TOATĂ tranzacţia
+    async with mqtthold.WRITER.lock:
+        try:
+            await mqtthold.WRITER.commit([mqtthold.set_setting_sql("mqtt_probe_key", "x"),
+                                          ("UPDATE mqtt_broker SET rev=rev+1 WHERE id=1 AND rev=?", (-99,))],
+                                         require=(1,))
+            stale = False
+        except mqtthold.StaleWrite:
+            stale = True
+    C("a guarded writer statement that changes nothing → StaleWrite and the whole commit rolled back",
+      stale and await db.get_setting("mqtt_probe_key") is None)
     # eşecul commit-ului: nicio conexiune
     ME.INC.update(inc=None, seq=0, lineage=[], failed=False)
     real = mqtthold.WRITER.commit
