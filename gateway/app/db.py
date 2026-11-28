@@ -570,6 +570,26 @@ CREATE TABLE IF NOT EXISTS tx_erase_intents (
     kinds TEXT NOT NULL,                        -- out,cast (cele cunoscute la cerere)
     since REAL NOT NULL
 );
+-- mqtt_broker (3.9, EVENT-PUBLISHING.md §11.1): destinaţia publicării evenimentelor, un singur rând.
+-- `rev` creşte la fiecare schimbare a rutei (destinaţie, credenţiale, CA, sursă, enabled);
+-- `collision_rev = rev` = zăvorul de coliziune persistat (§8.2): reconectarea automată rămâne
+-- oprită până la Reconnect-ul unui Owner sau o rută nouă. Parola: doar `password_encrypted`
+-- (security.encrypt_secret; inventarul legacyvault vede orice coloană *_encrypted).
+CREATE TABLE IF NOT EXISTS mqtt_broker (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'stored',      -- stored | managed (§14.3)
+    url TEXT NOT NULL DEFAULT '',               -- mqtts://host[:port]
+    username TEXT,
+    password_encrypted TEXT,
+    ca_pem TEXT,                                -- opţional, nu e secret; înlocuieşte depozitul sistemului
+    prefix TEXT NOT NULL DEFAULT 'evershell',
+    name TEXT NOT NULL DEFAULT '',
+    rev INTEGER NOT NULL DEFAULT 1,
+    updated_at REAL NOT NULL DEFAULT 0,
+    collision_rev INTEGER,
+    managed_dest TEXT
+);
 """
 
 # additive migrations for DBs created by an older version
