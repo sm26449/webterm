@@ -88,6 +88,13 @@ MIGRATION_MARKER_TMP = "migrating.wtm.tmp"
 KEY_ARTEFACTS = (LEGACY_SECRET, MANIFEST, MANIFEST_TMP, VOLUME_KEY, VOLUME_KEY_TMP,
                  MIGRATION_MARKER, MIGRATION_MARKER_TMP)
 STAGING = ("restore-pending", ".restore-flag", ".restore")
+# 3.9 (EVENT-PUBLISHING.md §12.1): chitanţa unui restore aplicat şi id-ul de aplicare al unui
+# staging legacy. NU sunt nume ale formatului nou: un volum 3.7 cu o chitanţă rămâne legacy, iar
+# inventarul, detecţia formatului, snapshot-urile şi arhivele le ignoră (sunt metadate ale
+# restore-ului, nu date). O singură definiţie, ca scriitorul şi inventarul să nu se contrazică.
+RESTORE_RECEIPT = "restore-receipt.json"
+APPLY_ID = "apply-id"
+RESTORE_META_NAMES = (RESTORE_RECEIPT, RESTORE_RECEIPT + ".tmp", APPLY_ID, APPLY_ID + ".tmp")
 
 # ── namespace-ul rezervat formatului nou (§12.9 Inventory) ──
 # O SINGURĂ definiție: inventarul o folosește acum, scriitorii/restore-ul 3.8 o vor importa, ca să
@@ -555,6 +562,8 @@ def is_reserved_name(name, where="top"):
     """True for a name of the new-format namespace. `where` = "top" (DATA_DIR's top level) or
     "transcripts" (under transcripts/, up to RESERVED_SCAN_DEPTH). The one definition writers,
     restore and the inventory share (§12.9 Inventory)."""
+    if name in RESTORE_META_NAMES:
+        return False                  # metadatele restore-ului (3.9), niciodată un marcaj de format
     if where == "top":
         return name in RESERVED_TOP_NAMES or bool(_WT_FAMILY.search(name))
     return name.endswith(TRANSCRIPT_MARKER_EXT) or bool(_WT_FAMILY.search(name))
@@ -692,6 +701,8 @@ def classify(lock):
             return stat.S_ISREG(mode)
         if n == "lost+found":
             return stat.S_ISDIR(mode)
+        if n in RESTORE_META_NAMES:
+            return stat.S_ISREG(mode)
         if n == "transcripts":
             return stat.S_ISDIR(mode) and _transcripts_untouched(lock)
         return n in BOOTSTRAP_LEFTOVERS

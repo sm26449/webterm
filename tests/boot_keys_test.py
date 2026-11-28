@@ -338,6 +338,9 @@ def test_protected_staged_restore():
     res2 = prepare({"WEBTERM_MASTER_KEY_FILE": kf})
     check("cheia bună → restore aplicat la boot", bootkeys.STATE["restore_applied"], bootkeys.STATE)
     check("…staging-ul a dispărut", not (d / ".restore-flag").exists())
+    rc = backup.read_receipt()
+    check("3.9: chitanţa restore-ului scrisă (path protected)", rc["kind"] == "parsed"
+          and rc["doc"]["path"] == "protected", rc)
     con = sqlite3.connect(str(config.DB_PATH))
     n = con.execute("SELECT count(*) FROM users WHERE email='dupa@backup'").fetchone()[0]
     con.close()
@@ -367,6 +370,13 @@ def test_legacy_staged_restore_then_migrate():
     con.close()
     check("valoarea restaurată se decriptează după migrare", security.decrypt_secret(v) == "restored-token")
     check("staging-ul 3.7 consumat", not rp.exists() and not (d / ".restore-flag").exists())
+    rc = backup.read_receipt()
+    check("3.9: chitanţa legacy scrisă înaintea migrării şi păstrată de ea", rc["kind"] == "parsed"
+          and rc["doc"]["path"] == "legacy", rc)
+    bootkeys.release()
+    # boot-ul următor (deja protejat) cu chitanţa prezentă: volumul nu e „ambiguu”
+    res_b = prepare({"WEBTERM_MASTER_KEY_FILE": kf})
+    check("3.9: volum migrat + chitanţă → boot protected normal", res_b.state.mode == "protected")
     bootkeys.release()
 
     # restore 3.7 cu un DB pe care cheia lui NU îl deschide → refuz după restore (operation-incomplete)
@@ -540,6 +550,49 @@ def test_lifespan_order():
     check("lifespan refuză cu cheia greşită", refused_boot)
     check("…temporarul de plafon NU a fost şters (clean-up-ul vine după chei)", tmp.exists())
     check("…staging-ul neatins, arborele identic (fără .lock)", without_lock(tree(d)) == without_lock(before))
+
+
+def test_wrong_key_with_receipt():
+    print("── 3.9: cheie greşită + chitanţă de restore prezentă → boot fără nicio scriere, chitanţa necitită")
+    from app import main
+    d, kf, mk, res = protected_volume("wrongkey-receipt")
+    blob = backup.make_encrypted(PASS)
+    backup.stage_restore(blob, PASS)
+    bootkeys.release()
+    prepare({"WEBTERM_MASTER_KEY_FILE": kf})          # aplică restore-ul → chitanţa
+    check("chitanţa există după apply", backup.read_receipt()["kind"] == "parsed")
+    backup.stage_restore(blob, PASS)                  # încă un restore în staging, peste chitanţă
+    bootkeys.release()
+    bad, _ = key_file("wrongkey-receipt-bad")
+    before = tree(d)
+    calls = {"read": 0, "write": 0}
+    orig_r, orig_w = backup.read_receipt, backup.write_receipt
+
+    def r_(*a, **k):
+        calls["read"] += 1
+        return orig_r(*a, **k)
+
+    def w_(*a, **k):
+        calls["write"] += 1
+        return orig_w(*a, **k)
+    backup.read_receipt, backup.write_receipt = r_, w_
+    os.environ["WEBTERM_MASTER_KEY_FILE"] = bad
+    try:
+        async def go():
+            async with main.lifespan(main.app):
+                pass
+        try:
+            run(go())
+            refused_boot = False
+        except RuntimeError:
+            refused_boot = True
+    finally:
+        os.environ.pop("WEBTERM_MASTER_KEY_FILE", None)
+        backup.read_receipt, backup.write_receipt = orig_r, orig_w
+        bootkeys.release()
+    check("INV-14: lifespan refuză cu cheia greşită", refused_boot)
+    check("INV-14: arborele identic (fără .lock) — staging, chitanţă, DB", without_lock(tree(d)) == without_lock(before))
+    check("INV-14: chitanţa nici citită, nici scrisă", calls == {"read": 0, "write": 0}, calls)
 
 
 # ── H4: inventar complet, separat de bugetul de decriptare ─────────────────────
@@ -1016,6 +1069,7 @@ def main_():
     test_admin_db_only_while_running()
     test_empty_volume()
     test_lifespan_order()
+    test_wrong_key_with_receipt()
     test_h4_inventory()
     test_m1_layouts()
     test_m2_lock_after_mutation()

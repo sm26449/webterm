@@ -671,6 +671,9 @@ def _stage_legacy_volume(raw: bytes, progress) -> dict:
             for rel in dirs:
                 if rel not in _TX_DIRS:
                     raise ValueError("unexpected directory in the restore staging — refused")
+            # 3.9 (§12.1): id-ul aplicării se naşte odată cu staging-ul (după verificarea listei de
+            # fişiere a arhivei: nu vine din arhivă); _write_new îl fsync-ează, _fsync_dir(td) mai jos
+            _write_new(os.path.join(td, APPLY_ID_NAME), secrets.token_hex(16).encode())
             # RC-M1: perechea publicată, exact cum stă în set (nu cum era în memorie)
             pub = _read_small(os.path.join(td, "secret"), kr.KEY_LEN + 1)
             if len(pub) != kr.KEY_LEN:
@@ -711,10 +714,130 @@ def _stage_legacy_volume(raw: bytes, progress) -> dict:
 
 def _atomic_copy(src: str, dst) -> None:
     """Copie atomică pe același filesystem: scrie într-un temp lângă țintă + os.replace.
-    Astfel o țintă (DB / cheie) nu rămâne niciodată trunchiată la un crash în timpul copierii."""
+    Astfel o țintă (DB / cheie) nu rămâne niciodată trunchiată la un crash în timpul copierii.
+    3.9 (EVENT-PUBLISHING.md §12.1, ordinea durabilă): fsync pe fişier ÎNAINTE de rename şi pe
+    director DUPĂ el — chitanţa restore-ului se scrie după copii, deci o chitanţă durabilă nu poate
+    supravieţui unei căderi de curent care a pierdut datele pe care le atestă."""
     tmp = str(dst) + ".restoring"
     shutil.copy2(src, tmp)
+    _fsync_path(tmp)
     os.replace(tmp, str(dst))       # rename atomic → înlocuire tot-sau-nimic
+    _fsync_dir(os.path.dirname(str(dst)) or ".")
+
+
+# ---------------------------------------------------------------- restore receipt (3.9)
+# EVENT-PUBLISHING.md §12.1: un restore devenit ireversibil lasă `DATA_DIR/restore-receipt.json`.
+# Chitanţa ESTE oprirea publicării pe MQTT (mqtthold o citeşte la fiecare boot): o bază restaurată
+# nu are voie să publice ca originalul până nu decide un Owner. Identitatea ei e legată de APLICAREA
+# care a scris-o (`apply`): reluarea aceleiaşi aplicări după un crash păstrează chitanţa, orice altă
+# aplicare scrie una nouă cu alt `id` — o decizie luată pentru un restore vechi nu-l autorizează pe
+# următorul. Scrierea eşuată ridică: boot-ul se opreşte ca operation-incomplete şi reia.
+RECEIPT_NAME = keystore.RESTORE_RECEIPT
+APPLY_ID_NAME = keystore.APPLY_ID
+RECEIPT_MAX = 1024
+_RECEIPT_KEYS = frozenset({"v", "id", "apply", "at", "path"})
+
+
+def _receipt_path():
+    return config.DATA_DIR / RECEIPT_NAME
+
+
+def read_receipt(path=None) -> dict:
+    """The receipt, read with the bounds of §12.1 (O_NOFOLLOW, a regular file, ≤ 1 KiB, the exact
+    JSON fields). Returns {"kind": "none"} (absent), {"kind": "parsed", "doc", "identity"} (identity
+    = the receipt id), {"kind": "malformed", "identity"} (opened and read, but oversized or not the
+    format: identity = "malformed:" + sha256 of the file's stat identity and its first 1 KiB + 1
+    bytes, stable while the file is unchanged) or {"kind": "unreadable"} (open / fstat / read failed,
+    not a regular file, a symlink: no identity can be proven). Every kind but "none" holds."""
+    path = str(path or _receipt_path())
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return {"kind": "none"}
+    except OSError:
+        return {"kind": "unreadable"}
+    try:
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return {"kind": "unreadable"}
+            raw = b""
+            while len(raw) < RECEIPT_MAX + 1:
+                chunk = os.read(fd, RECEIPT_MAX + 1 - len(raw))
+                if not chunk:
+                    break
+                raw += chunk
+        except OSError:
+            return {"kind": "unreadable"}
+    finally:
+        os.close(fd)
+    doc = None
+    if len(raw) <= RECEIPT_MAX:
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            doc = None
+    if (type(doc) is dict and set(doc) == _RECEIPT_KEYS and doc["v"] == 1 and type(doc["v"]) is int
+            and type(doc["id"]) is str and _GEN_HEX.match(doc["id"])
+            and type(doc["apply"]) is str and _GEN_HEX.match(doc["apply"])
+            and type(doc["at"]) is int and doc["path"] in ("legacy", "protected")):
+        return {"kind": "parsed", "doc": doc, "identity": doc["id"]}
+    h = hashlib.sha256(("%d:%d:%d:%d:" % (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)).encode())
+    h.update(raw)
+    return {"kind": "malformed", "identity": "malformed:" + h.hexdigest()}
+
+
+def write_receipt(apply_id: str, path_kind: str) -> str:
+    """At the point where a restore became irreversible (§12.1). An existing receipt of the SAME
+    apply is kept (the directory is fsynced again); anything else (another apply, a malformed or
+    unreadable file) is replaced by a new receipt with a new id. Returns the receipt id."""
+    if not _GEN_HEX.match(apply_id or "") or path_kind not in ("legacy", "protected"):
+        raise ValueError("restore receipt: invalid apply id")
+    cur = read_receipt()
+    if cur["kind"] == "parsed" and cur["doc"]["apply"] == apply_id:
+        _fsync_dir(config.DATA_DIR)
+        return cur["doc"]["id"]
+    if cur["kind"] == "unreadable" and os.path.lexists(str(_receipt_path())):
+        # un symlink / un director în locul chitanţei: os.replace peste el ar putea scrie altundeva
+        # sau eşua; îl scoatem (un fişier al nostru, în rădăcina volumului), apoi scriem chitanţa
+        p = str(_receipt_path())
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p)
+        else:
+            os.unlink(p)
+    rid = secrets.token_hex(16)
+    doc = {"v": 1, "id": rid, "apply": apply_id, "at": int(time.time()), "path": path_kind}
+    _atomic_write(_receipt_path(), _canon(doc))
+    _fsync_dir(config.DATA_DIR)
+    _step("receipt:written")
+    return rid
+
+
+def _legacy_apply_id(rd) -> str:
+    """The stage's legacy apply id (§12.1): the `apply-id` sidecar next to the staged files. A stage
+    without one (staged by an older version) gets it now, as the apply's first step, published
+    durably before any data is copied (tmp, file fsync, rename, fsync of the staging directory), so
+    every retry of the same stage reads the same id. A malformed sidecar is replaced (a new id only
+    ever makes a new hold, never lifts one)."""
+    p = os.path.join(str(rd), APPLY_ID_NAME)
+    try:
+        raw = _read_small(p, 64)
+        val = raw.decode("ascii", "replace").strip()
+        if _GEN_HEX.match(val):
+            return val
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        pass                          # nu e un fişier mic obişnuit: îl înlocuim cu un id nou
+    val = secrets.token_hex(16)
+    tmp = p + TMP_SUFFIX
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)
+    _write_new(tmp, val.encode())          # O_EXCL | O_NOFOLLOW, fsync
+    os.replace(tmp, p)
+    _fsync_dir(str(rd))
+    _step("legacy:apply-id")
+    return val
 
 
 def apply_pending_restore(keys=None, force_without_safety_copy: bool = False) -> bool:
@@ -757,6 +880,9 @@ def apply_pending_restore(keys=None, force_without_safety_copy: bool = False) ->
                                  "half-applied is served). %s" % (state, e)) from None
     if not flag.exists() or not (rd / "webterm.db").exists():
         return False
+    # 3.9 (§12.1): id-ul aplicării, publicat durabil ÎNAINTEA oricărei copii — fiecare reîncercare a
+    # aceluiaşi staging (după un crash oriunde) citeşte acelaşi id, deci aceeaşi chitanţă
+    apply_id = _legacy_apply_id(rd)
     # Plasă de siguranță: snapshot al stării CURENTE înainte de a o suprascrie. Sufix
     # `.keep` → retenția NU-l șterge (e singura recuperare dacă restore-ul e greșit).
     try:
@@ -789,14 +915,20 @@ def apply_pending_restore(keys=None, force_without_safety_copy: bool = False) ->
         p = config.DATA_DIR / ("webterm.db" + ext)
         if p.exists():
             p.unlink()
+    _fsync_dir(config.DATA_DIR)
     log.warning("RESTORE applied from a backup (DB + key%s)",
                 " + transcripturi" if (rd / "transcripts").is_dir() else "")
+    # 3.9 (§12.1): chitanţa DUPĂ copiile durabile şi ÎNAINTEA ştergerii staging-ului şi a flagului;
+    # o eroare aici ridică (boot-ul se opreşte, staging-ul rămâne, reluarea scrie aceeaşi chitanţă)
+    write_receipt(apply_id, "legacy")
     # commit: abia acum, cu totul la loc, eliminăm staging-ul + flagul
     shutil.rmtree(rd, ignore_errors=True)
     try:
         flag.unlink()
     except OSError:
         pass
+    with contextlib.suppress(OSError):
+        _fsync_dir(config.DATA_DIR)
     return True
 
 
@@ -3427,6 +3559,9 @@ def _apply_protected(keys=None, force_without_safety_copy: bool = False) -> bool
         rd = _set_dir(gen)
         _drop_unflagged_sets(gen)
         if flag["state"] == "committed":
+            # 3.9 (§12.1): ramura de reluare scrie chitanţa ca şi cea normală (aceeaşi aplicare =
+            # acelaşi `set` → chitanţa deja scrisă se păstrează)
+            write_receipt(gen, "protected")
             _finish_restore(rd)
             log.warning("RESTORE finished (committed before the last restart)")
             return True
@@ -3543,6 +3678,9 @@ def _apply_protected(keys=None, force_without_safety_copy: bool = False) -> bool
         _step("apply:erasure-quarantine")
         _write_flag(dict(flag, state="committed"))
         _step("apply:committed")
+        # 3.9 (§12.1): restore-ul e ireversibil de aici; `apply` = id-ul setului din flag, niciodată
+        # o valoare luată din arhivă sau din manifest
+        write_receipt(gen, "protected")
         _finish_restore(rd)
         _invalidate_kind()
         log.warning("RESTORE applied from an encrypted backup (DB + keys.wtk%s)",

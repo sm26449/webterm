@@ -1325,7 +1325,8 @@ def pr4_second_recheck_tests():
     rd = config.DATA_DIR / "restore-pending"
     check("RC-M1: staging legacy prin extractorul strict: setul are exact DB + cheie + perechea de semnare",
           pr.committed and (rd / "secret").read_bytes() == _KL["secret"]
-          and {p.name for p in rd.iterdir()} <= {"webterm.db", "secret", "agent-signing.key", "agent-signing.pub", "transcripts"},
+          and {p.name for p in rd.iterdir()} <= {"webterm.db", "secret", "agent-signing.key", "agent-signing.pub", "transcripts",
+                                                backup.APPLY_ID_NAME},   # 3.9: id-ul aplicării (§12.1)
           sorted(p.name for p in rd.iterdir()))
     check("RC-M1: …şi boot-ul 3.7 îl aplică", backup.apply_pending_restore() and db_email() == "legacy@rc2")
 
@@ -1397,6 +1398,124 @@ def recheck_tests():
     rm2_tests()
     rm3_tests()
     rl1_tests()
+
+
+# ══════════════════════════════════════════════ 3.9: chitanţa restore-ului (EVENT-PUBLISHING.md §12.1)
+def receipt_tests():
+    print("── restore receipt (protected path)")
+    hk, K = volume("RCPT")
+    blob = backup.make_encrypted(PASS, include_transcripts=False, keys=hk)
+    rp = config.DATA_DIR / backup.RECEIPT_NAME
+
+    # ramura normală: chitanţa după `committed`, apply = id-ul setului din flag
+    backup.stage_restore(blob, PASS, keys=hk)
+    gen = flag_doc()["set"]
+    seen = []
+    backup._fault = seen.append
+    try:
+        backup.apply_pending_restore(keys=hk)
+        hk = host_keys(K["mk"])
+    finally:
+        backup._fault = None
+    r = backup.read_receipt()
+    check("receipt: scrisă de apply-ul protejat, apply = setul flagului, path protected",
+          r["kind"] == "parsed" and r["doc"]["apply"] == gen and r["doc"]["path"] == "protected", r)
+    check("receipt: după `committed`, înaintea ştergerii staging-ului",
+          seen.index("apply:committed") < seen.index("receipt:written") < seen.index("apply:staging-removed"), seen)
+    check("receipt: 0600, ≤ 1 KiB", (rp.stat().st_mode & 0o777) == 0o600 and rp.stat().st_size <= backup.RECEIPT_MAX)
+    first = r["identity"]
+
+    # ramura de reluare `committed`: crash după commit, înainte de chitanţă → reluarea o scrie
+    backup.stage_restore(blob, PASS, keys=hk)
+    gen2 = flag_doc()["set"]
+    f, _s = faults("apply:committed")
+    backup._fault = f
+    try:
+        backup.apply_pending_restore(keys=hk)
+        hk = host_keys(K["mk"])
+        check("receipt: crash injectat", False)
+    except Crash:
+        pass
+    finally:
+        backup._fault = None
+        hk = host_keys(K["mk"])
+    r_mid = backup.read_receipt()
+    check("receipt: crash înainte de chitanţă → chitanţa veche încă acolo (altă aplicare)",
+          r_mid["kind"] == "parsed" and r_mid["doc"]["apply"] == gen)
+    backup.apply_pending_restore(keys=hk)
+    hk = host_keys(K["mk"])
+    r2 = backup.read_receipt()
+    check("receipt: reluarea `committed` scrie chitanţa noii aplicări, cu id NOU",
+          r2["kind"] == "parsed" and r2["doc"]["apply"] == gen2 and r2["identity"] != first, r2)
+
+    # crash DUPĂ chitanţă: reluarea păstrează aceeaşi chitanţă (aceeaşi aplicare)
+    backup.stage_restore(blob, PASS, keys=hk)
+    gen3 = flag_doc()["set"]
+    f, _s = faults("receipt:written")
+    backup._fault = f
+    try:
+        backup.apply_pending_restore(keys=hk)
+        hk = host_keys(K["mk"])
+    except Crash:
+        pass
+    finally:
+        backup._fault = None
+        hk = host_keys(K["mk"])
+    r3a = backup.read_receipt()
+    backup.apply_pending_restore(keys=hk)
+    hk = host_keys(K["mk"])
+    r3 = backup.read_receipt()
+    check("receipt: reluarea aceleiaşi aplicări păstrează id-ul", r3a["kind"] == "parsed"
+          and r3a["doc"]["apply"] == gen3 and r3["identity"] == r3a["identity"], (r3a, r3))
+
+    # o scriere eşuată ridică şi lasă jurnalul `committed` (boot-ul se opreşte şi reia)
+    backup.stage_restore(blob, PASS, keys=hk)
+    orig = backup._atomic_write
+
+    def boom(*a, **kw):
+        raise OSError("injected receipt write failure")
+    backup._atomic_write = boom
+    try:
+        raised = refused(lambda: backup.apply_pending_restore(keys=hk), OSError)
+    finally:
+        backup._atomic_write = orig
+        hk = host_keys(K["mk"])
+    check("receipt: scriere eşuată → apply ridică, flagul rămâne `committed`",
+          raised and flag_doc()["state"] == "committed")
+    backup.apply_pending_restore(keys=hk)
+    hk = host_keys(K["mk"])
+    check("receipt: …şi reluarea o scrie", backup.read_receipt()["kind"] == "parsed" and nothing_staged())
+
+    # excluderi: nu e un nume al formatului nou, nu intră în snapshot-uri / arhive
+    check("receipt: nu e nume rezervat (keys.is_reserved_name)",
+          not any(backup.keystore.is_reserved_name(n) for n in backup.keystore.RESTORE_META_NAMES))
+    check("receipt: volumul rămâne protejat cu chitanţa prezentă", backup.volume_kind() == "protected")
+    plain = tar_plain(backup.decrypt(backup.make_encrypted(PASS, keys=hk), PASS), mk=K["mk"])
+    check("receipt: lipseşte din arhiva portabilă", backup.RECEIPT_NAME not in tar_names(plain), tar_names(plain))
+    name = backup.run_scheduled_backup(keys=hk)
+    sp = tar_plain((config.DATA_DIR / "backups" / name).read_bytes(), snk=K["snk"], inst=hk.ring.installation_id)
+    check("receipt: lipseşte din snapshot-ul local", backup.RECEIPT_NAME not in tar_names(sp))
+
+    # citirea mărginită: supradimensionat / format greşit = „malformed” cu identitate stabilă;
+    # symlink / director = „unreadable”
+    rp.write_bytes(b"{" + b" " * 2000)
+    m1, m2 = backup.read_receipt(), backup.read_receipt()
+    check("receipt: supradimensionată → malformed, identitate stabilă",
+          m1["kind"] == "malformed" and m1["identity"] == m2["identity"] and m1["identity"].startswith("malformed:"))
+    rp.write_bytes(b'{"v":1}')
+    m3 = backup.read_receipt()
+    check("receipt: alt conţinut → altă identitate", m3["kind"] == "malformed" and m3["identity"] != m1["identity"])
+    rp.unlink()
+    os.symlink("/etc/hostname", str(rp))
+    check("receipt: symlink → unreadable (nu e urmat)", backup.read_receipt()["kind"] == "unreadable")
+    rp.unlink()
+    rp.mkdir()
+    check("receipt: director → unreadable", backup.read_receipt()["kind"] == "unreadable")
+    # un restore nou peste o chitanţă ilizibilă scrie una validă
+    backup.stage_restore(blob, PASS, keys=hk)
+    backup.apply_pending_restore(keys=hk)
+    hk = host_keys(K["mk"])
+    check("receipt: un restore peste o chitanţă ilizibilă o înlocuieşte", backup.read_receipt()["kind"] == "parsed")
 
 
 def review_tests():
@@ -1799,6 +1918,7 @@ def main():
     pr4_second_recheck_tests()
     rc4_wal_header_tests()
     host_stream_tests()
+    receipt_tests()
 
     print(f"\n{ok}/{total} passed")
     shutil.rmtree(ROOT, ignore_errors=True)

@@ -153,6 +153,142 @@ def workdir_tests():
     check("backups/.work as a symlink → refused, never followed", refused)
 
 
+def receipt_tests(blob):
+    """3.9 (EVENT-PUBLISHING.md §12.1): chitanţa pe calea legacy — id-ul aplicării (sidecar-ul
+    `apply-id`) publicat durabil ÎNAINTEA copiilor, aceeaşi chitanţă la reluarea aceleiaşi aplicări,
+    una nouă la o aplicare nouă, staging-uri mai vechi (fără sidecar) suportate."""
+    print("── restore receipt (legacy path)")
+    rd = backup._restore_dir()
+
+    def email():
+        con = sqlite3.connect(str(config.DB_PATH))
+        try:
+            return con.execute("SELECT email FROM users").fetchone()[0]
+        finally:
+            con.close()
+
+    def set_email(e):
+        con = sqlite3.connect(str(config.DB_PATH))
+        con.execute("UPDATE users SET email=?", (e,))
+        con.commit()
+        con.close()
+
+    set_email("live@x")
+    backup.stage_restore(blob, "parola-tare")
+    aid = (rd / backup.APPLY_ID_NAME).read_text()
+    check("receipt: staging-ul 3.9 are sidecar-ul apply-id (128 biţi hex)", len(aid) == 32
+          and int(aid, 16) >= 0, aid)
+    steps = []
+    backup._fault = steps.append
+    try:
+        backup.apply_pending_restore()
+    finally:
+        backup._fault = None
+    r = backup.read_receipt()
+    check("receipt: scrisă, path legacy, apply = sidecar-ul", r["kind"] == "parsed"
+          and r["doc"]["path"] == "legacy" and r["doc"]["apply"] == aid, r)
+    check("receipt: DB-ul restaurat, staging-ul şi flagul consumate", email() == "a@b.c"
+          and not rd.exists() and not backup._restore_flag().exists())
+    check("receipt: sidecar-ul existent nu se rescrie (niciun pas legacy:apply-id)",
+          "legacy:apply-id" not in steps, steps)
+    first = r["identity"]
+
+    # staging mai vechi (fără sidecar): apply-ul îl creează ca prim pas, ÎNAINTEA copiilor
+    set_email("live@x")
+    backup.stage_restore(blob, "parola-tare")
+    (rd / backup.APPLY_ID_NAME).unlink()
+    seen = []
+
+    def crash_after_sidecar(name):
+        seen.append(name)
+        if name == "legacy:apply-id":
+            raise RuntimeError("crash right after the sidecar's fsync")
+    backup._fault = crash_after_sidecar
+    try:
+        backup.apply_pending_restore()
+        check("receipt: crash injectat după sidecar", False)
+    except RuntimeError:
+        pass
+    finally:
+        backup._fault = None
+    aid2 = (rd / backup.APPLY_ID_NAME).read_text()
+    check("receipt: staging pre-3.9 → sidecar creat înaintea oricărei copii (DB-ul încă cel live)",
+          len(aid2) == 32 and aid2 != aid and email() == "live@x")
+    check("receipt: …şi nicio chitanţă nouă încă", backup.read_receipt()["identity"] == first)
+    # crash DUPĂ chitanţă, înaintea ştergerii staging-ului → reluarea păstrează aceeaşi chitanţă
+    backup._fault = lambda n: (_ for _ in ()).throw(RuntimeError(n)) if n == "receipt:written" else None
+    try:
+        backup.apply_pending_restore()
+    except RuntimeError:
+        pass
+    finally:
+        backup._fault = None
+    mid = backup.read_receipt()
+    check("receipt: reluarea citeşte ACELAŞI apply id (sidecar-ul durabil)", mid["kind"] == "parsed"
+          and mid["doc"]["apply"] == aid2 and mid["identity"] != first, mid)
+    check("receipt: crash după chitanţă → staging-ul încă acolo", rd.exists() and backup._restore_flag().exists())
+    backup.apply_pending_restore()
+    check("receipt: reluarea aceleiaşi aplicări păstrează id-ul chitanţei",
+          backup.read_receipt()["identity"] == mid["identity"] and not rd.exists())
+
+    # ordinea durabilă: fiecare fsync eşuat pe rând → apply-ul ridică, reluarea converge la aceeaşi
+    # chitanţă (acelaşi apply id) şi la DB-ul din backup
+    set_email("live@x")
+    backup.stage_restore(blob, "parola-tare")
+    aid3 = (rd / backup.APPLY_ID_NAME).read_text()
+    calls = [0]
+    orig = backup._fsync
+
+    def counting(fd):
+        calls[0] += 1
+        return orig(fd)
+    # numărăm fsync-urile unui apply întreg pe o copie a staging-ului
+    import shutil
+    spare = os.path.join(tempfile.mkdtemp(), "set")      # în afara volumului (restore-pending.* = format nou)
+    shutil.copytree(str(rd), spare)
+    flag_raw = backup._restore_flag().read_bytes()
+    backup._fsync = counting
+    try:
+        backup.apply_pending_restore()
+    finally:
+        backup._fsync = orig
+    n = calls[0]
+    check("receipt: apply-ul legacy face fsync pe fişiere şi directoare (≥ 6)", n >= 6, n)
+    ids, good = set(), True
+    for i in range(1, n + 1):
+        set_email("live@x")
+        if rd.exists():
+            shutil.rmtree(str(rd))
+        shutil.copytree(spare, str(rd))
+        backup._restore_flag().write_bytes(flag_raw)
+        k = [0]
+
+        def fail_nth(fd, i=i):
+            k[0] += 1
+            if k[0] == i:
+                raise OSError("injected fsync failure")
+            return orig(fd)
+        backup._fsync = fail_nth
+        try:
+            backup.apply_pending_restore()
+        except OSError:
+            pass
+        finally:
+            backup._fsync = orig
+        if rd.exists():
+            backup.apply_pending_restore()
+        r = backup.read_receipt()
+        ids.add(r.get("identity"))
+        if not (r["kind"] == "parsed" and r["doc"]["apply"] == aid3 and email() == "a@b.c" and not rd.exists()):
+            good = False
+    shutil.rmtree(os.path.dirname(spare), ignore_errors=True)
+    check("receipt: un fsync eşuat în orice punct (%d) → reluarea converge (DB restaurat, chitanţa aplicării)" % n,
+          good)
+    check("receipt: excluderi — nu intră în snapshot", "restore-receipt.json" not in
+          __import__("tarfile").open(fileobj=__import__("io").BytesIO(backup.make_snapshot())).getnames())
+    check("receipt: volumul rămâne legacy cu chitanţa prezentă", backup.volume_kind() == "legacy")
+
+
 def main():
     _seed_db()
 
@@ -233,6 +369,7 @@ def main():
 
     # 9) boot fără flag → no-op
     check("apply fără flag = no-op", backup.apply_pending_restore() is False)
+    receipt_tests(blob)
 
     # 10) DB corupt în backup → refuzat la stage (integrity_check)
     bad = backup.encrypt(b"nu e un tar gzip valid", "p" * 8)
