@@ -1,0 +1,1207 @@
+"""The MQTT link of event publishing (3.9, docs/design/EVENT-PUBLISHING.md §8, §10).
+
+Phase 1 of §18: the transport, its supervisor and the hold gate. The only things published are the
+retained `status` (with its Last Will) and `events/test`; the snapshot and the events queue arrive in
+phases 2–3 and use this module's `publish` path.
+
+- **One supervisor task** (`Link._run`) owns the state machine; routes and saves only send it a
+  wake-up (`kick`). Every connection attempt is a new `_PinnedClient` with a new **generation**: the
+  old client and its in-flight QoS 1 state are discarded, so paho never replays across reconnects,
+  and a callback of another generation is ignored (§8.3).
+- **One connect worker** (`threading.Thread(daemon=True, name="mqtt-connect")`) runs the blocking
+  part of an attempt — getaddrinfo, the address policy on every candidate, TCP to the validated
+  numeric address, the TLS handshake — inside the attempt's 15 s deadline. A worker still busy at
+  the deadline marks the attempt abandoned (it closes its own late socket, never hands it over) and
+  no new attempt starts until it returns (§10.2).
+- **Pinned dial, one TLS owner: paho** (T-M1). The hook returns a plain TCP socket to the pinned
+  address; paho's own `_create_socket()` wraps it once in `_ssl_wrap_socket()` with
+  `server_hostname` = the configured name. CONNECT (the only packet with credentials) is queued by
+  `reconnect()` on the loop, after the verified handshake. `tests/mqtt_link_test.py` pins each of
+  these paho 2.2.0 behaviours.
+- `mqtts://` only, verification always on, an optional CA bundle that REPLACES the system store
+  (§10.3); the broker address policy before every connect (§10.4); CONNACK capability checks and
+  PUBACK reason codes, one in-flight slot reserved for status / snapshot, a 30 s PUBACK deadline
+  (§8.1, §8.3); the collision latch persisted per route (§8.2); the clean stop (offline + PUBACK,
+  else DISCONNECT 0x04).
+
+INV-15 (docs/design/INVARIANTS.md): `_may_connect()` is consulted before ANY socket is opened, on
+every path (supervisor, test, reconnect); a held instance never connects, not even for a test.
+"""
+from __future__ import annotations
+
+import asyncio
+import collections
+import contextlib
+import ipaddress
+import json
+import logging
+import os
+import queue
+import random
+import re
+import secrets
+import socket
+import ssl
+import threading
+import time
+import unicodedata
+import urllib.parse
+from dataclasses import dataclass, field
+
+import paho.mqtt.client as paho
+from cryptography import x509
+from paho.mqtt.packettypes import PacketTypes
+from paho.mqtt.properties import Properties
+from paho.mqtt.reasoncodes import ReasonCode
+
+from . import config, db, mqtthold, security
+
+log = logging.getLogger("webterm")
+
+PAHO_VERSION = "2.2.0"               # tests/mqtt_link_test.py: contractul privat e fixat pe versiunea asta
+DEFAULT_PORT = 8883
+CONNECT_DEADLINE = 15.0              # DNS + TCP + TLS + CONNACK (§10.2)
+PUBACK_DEADLINE = 30.0               # §8.3
+KEEPALIVE = 30
+MAX_PACKET_IN = 16 * 1024            # Maximum Packet Size anunţat în CONNECT (§8.1)
+INFLIGHT_MAX = 20
+BACKOFF_CAP = 300.0
+BACKOFF_RESET = 60.0
+TAKEOVER_WINDOW = 600.0
+TAKEOVER_LIMIT = 3
+STOP_WAIT = 3.0
+TEST_WAIT = 5.0
+TEST_INTERVAL = 5.0
+STUCK_WARN = 60.0
+CERT_WARN_DAYS = 30
+STATUS_MAX = 1024
+EVENT_MAX = 4096
+# Faza 2 calculează exact pachetul unui snapshot gol; până atunci o margine prudentă (un snapshot fără
+# condiţii, cu cele patru familii, are ~0.6 KiB): sub ea brokerul nu poate ţine starea, deci refuz.
+MIN_SNAPSHOT_PACKET = 1024
+EVENT_EXPIRY = 86400
+# CONNACK care nu se repară singur (§8.1): direct la 5 min + alerts.mqtt critical
+PERMANENT_CONNACK = frozenset({0x85, 0x86, 0x87, 0x8C})
+PERMANENT_ERRORS = frozenset({"connack_refused", "tls_verify", "address_refused", "broker_retain", "broker_qos",
+                              "broker_limit", "config_invalid", "credentials_missing"})
+
+_PREFIX_RE = re.compile(r"^[a-z0-9_-]{1,32}(/[a-z0-9_-]{1,32}){0,2}$")
+_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+_NAME_DROP = re.compile(r"[^A-Za-z0-9 ._:@/+-]")
+_PEM_RE = re.compile(r"-----BEGIN CERTIFICATE-----\r?\n([A-Za-z0-9+/=\r\n]+?)-----END CERTIFICATE-----")
+CA_MAX = 64 * 1024
+CA_BLOCKS_MAX = 16
+URL_MAX = 255
+USERNAME_MAX = 128
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_THIS_NET = ipaddress.ip_network("0.0.0.0/8")
+_EXPLICIT_REFUSED = frozenset({ipaddress.ip_address("fd00:ec2::254"), ipaddress.ip_address("255.255.255.255")})
+
+
+class LinkError(Exception):
+    """A refused configuration or operation; `code` is an i18n error code (`err.<code>`), mapped to
+    an ApiError by mqtt_api with the code written there as a literal."""
+
+    def __init__(self, status: int, code: str, detail: str):
+        super().__init__(detail)
+        self.status, self.code, self.detail = status, code, detail
+
+
+# ── validation (save and env share it, §11.1) ──────────────────────────────
+
+
+def parse_url(url: str) -> tuple:
+    """`mqtts://host[:port]` → (host, port). No userinfo, path, query or fragment; ≤ 255."""
+    url = (url or "").strip()
+    if not url or len(url) > URL_MAX or any(ord(c) < 33 or ord(c) == 127 for c in url):
+        raise LinkError(400, "settings.mqttUrlInvalid", "the broker URL must be mqtts://host[:port]")
+    scheme = url.split(":", 1)[0].lower()
+    if scheme in ("mqtt", "tcp", "ws", "wss"):
+        raise LinkError(400, "settings.mqttTlsRequired", "only mqtts:// is supported (TLS with verification)")
+    if scheme != "mqtts":
+        raise LinkError(400, "settings.mqttUrlInvalid", "the broker URL must be mqtts://host[:port]")
+    u = urllib.parse.urlsplit(url)
+    try:
+        port = u.port
+    except ValueError:
+        port = -1
+    netloc = u.netloc
+    if ("@" in netloc or u.path not in ("",) or u.query or u.fragment or "?" in url or "#" in url
+            or port == -1 or port == 0):
+        raise LinkError(400, "settings.mqttUrlInvalid", "the broker URL must be mqtts://host[:port]")
+    host = (u.hostname or "").lower()
+    if not host or "%" in netloc:
+        raise LinkError(400, "settings.mqttUrlInvalid", "the broker URL must be mqtts://host[:port]")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if len(host) > 253 or not all(_LABEL_RE.match(lab) for lab in host.split(".")):
+            raise LinkError(400, "settings.mqttUrlInvalid", "the broker host is not a valid name") from None
+    return host, (port or DEFAULT_PORT)
+
+
+def validate_username(v: str) -> str:
+    v = v or ""
+    if len(v) > USERNAME_MAX or any(unicodedata.category(c).startswith("C") for c in v):
+        raise LinkError(400, "settings.mqttUsernameInvalid", "the username is too long or has control characters")
+    return v
+
+
+def validate_prefix(v: str) -> str:
+    v = (v or "").strip() or "evershell"
+    if not _PREFIX_RE.match(v):
+        raise LinkError(400, "settings.mqttPrefixInvalid", "the prefix is 1-3 segments of a-z 0-9 _ -")
+    return v
+
+
+def clean_name(v: str) -> str:
+    """The `name` field kind (§5.2): cut to 256, characters outside the set dropped, ≤ 64."""
+    return _NAME_DROP.sub("", (v or "")[:256])[:64]
+
+
+def validate_ca(pem: str) -> str:
+    """'' (system store) or 1–16 PEM CERTIFICATE blocks and nothing else, ≤ 64 KiB (§10.3)."""
+    if len((pem or "").encode("utf-8", "replace")) > CA_MAX:
+        raise LinkError(400, "settings.mqttCaInvalid", "the CA bundle is larger than 64 KiB")
+    pem = (pem or "").strip()
+    if not pem:
+        return ""
+    blocks = _PEM_RE.findall(pem)
+    rest = _PEM_RE.sub("", pem)
+    if not blocks or len(blocks) > CA_BLOCKS_MAX or rest.strip():
+        raise LinkError(400, "settings.mqttCaInvalid", "the CA bundle must hold 1-16 PEM certificates and nothing else")
+    try:
+        for b in blocks:
+            x509.load_pem_x509_certificate(("-----BEGIN CERTIFICATE-----\n%s-----END CERTIFICATE-----\n" % b).encode())
+        tls_context(pem)
+    except (ValueError, ssl.SSLError):
+        raise LinkError(400, "settings.mqttCaInvalid", "the CA bundle holds an invalid certificate") from None
+    return pem + "\n"
+
+
+def tls_context(ca_pem: str = "") -> ssl.SSLContext:
+    """CERT_REQUIRED + check_hostname + TLS ≥ 1.2; the CA bundle REPLACES the system store."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.check_hostname = True
+    if ca_pem:
+        ctx.load_verify_locations(cadata=ca_pem)
+    else:
+        ctx.load_default_certs()
+    return ctx
+
+
+def address_refused(addr: str, scope_id: int = 0) -> str:
+    """'' when the broker may be dialled at `addr`, else the refused class (§10.4). Embedded IPv4
+    (mapped, 6to4, NAT64, Teredo, compatible) is classified too; the dialled address is never
+    rewritten, so a valid NAT64 endpoint stays usable."""
+    if scope_id or "%" in (addr or ""):
+        return "scoped"
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return "invalid"
+    cands = [ip]
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            cands.append(ip.ipv4_mapped)
+        if ip.sixtofour:
+            cands.append(ip.sixtofour)
+        if ip.teredo:
+            cands.extend(ip.teredo)
+        if ip in _NAT64:
+            cands.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if int(ip) >> 32 == 0 and int(ip) > 1:          # ::a.b.c.d (IPv4-compatible, depreciat)
+            cands.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    for c in cands:
+        if c in _EXPLICIT_REFUSED:
+            return "metadata" if c.version == 6 else "broadcast"
+        if c.is_loopback:
+            return "loopback"
+        if c.is_link_local:
+            return "link_local"
+        if c.is_unspecified or (c.version == 4 and c in _THIS_NET):
+            return "unspecified"
+        if c.is_multicast:
+            return "multicast"
+    return ""
+
+
+async def check_resolves_allowed(host: str, port: int) -> None:
+    """At save: when the name resolves, every candidate must pass the policy (§10.4)."""
+    try:
+        infos = await asyncio.wait_for(asyncio.to_thread(_getaddrinfo, host, port), 5.0)
+    except (OSError, asyncio.TimeoutError, UnicodeError):
+        return                                   # nu se rezolvă acum: se verifică la fiecare conectare
+    for fam, _t, _p, _c, sa in infos:
+        if fam not in (socket.AF_INET, socket.AF_INET6):
+            continue
+        if address_refused(sa[0], sa[3] if fam == socket.AF_INET6 else 0):
+            raise LinkError(400, "settings.mqttAddressRefused",
+                            "the broker address is loopback, link-local, multicast or otherwise refused")
+
+
+def _getaddrinfo(host, port):
+    return socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+
+
+# ── the route (§11.1) ────────────────────────────────────────────────────────
+
+
+@dataclass
+class Route:
+    rev: int
+    enabled: bool
+    source: str
+    url: str
+    host: str
+    port: int
+    username: str
+    password_encrypted: str | None
+    ca_pem: str
+    prefix: str
+    name: str
+    collision_rev: int | None
+    env: bool = False
+    password_file: str = ""
+    env_password: bool = False
+
+    def latched(self) -> bool:
+        return self.collision_rev is not None and self.collision_rev == self.rev
+
+
+ENV = {"route": None, "error": "", "present": False}
+
+
+def _env(name: str) -> str:
+    return (os.environ.get(name) or "").strip()
+
+
+def load_env() -> None:
+    """WEBTERM_MQTT_* validated at boot by the save's functions (§11.1); an invalid value is not
+    used (ENV["error"] → alerts.mqtt critical). The password is never kept here: `_FILE` is re-read
+    at each connect, the variable itself read at connect."""
+    ENV.update(route=None, error="", present=False)
+    names = ("ENABLED", "URL", "USERNAME", "PASSWORD", "PASSWORD_FILE", "CA_FILE", "PREFIX", "NAME")
+    if not any(_env("WEBTERM_MQTT_" + n) for n in names):
+        return
+    ENV["present"] = True
+    try:
+        url = _env("WEBTERM_MQTT_URL")
+        host, port = parse_url(url)
+        ca = ""
+        if _env("WEBTERM_MQTT_CA_FILE"):
+            try:
+                with open(_env("WEBTERM_MQTT_CA_FILE"), "rb") as f:
+                    raw = f.read(CA_MAX + 1)
+            except OSError:
+                raise LinkError(400, "settings.mqttCaInvalid", "WEBTERM_MQTT_CA_FILE cannot be read") from None
+            ca = validate_ca(raw.decode("utf-8", "replace"))
+        ENV["route"] = Route(rev=0, enabled=_env("WEBTERM_MQTT_ENABLED").lower() in ("1", "true", "yes", "on"),
+                             source="stored", url=url, host=host, port=port,
+                             username=validate_username(_env("WEBTERM_MQTT_USERNAME")), password_encrypted=None,
+                             ca_pem=ca, prefix=validate_prefix(_env("WEBTERM_MQTT_PREFIX")),
+                             name=clean_name(_env("WEBTERM_MQTT_NAME")), collision_rev=None, env=True,
+                             password_file=_env("WEBTERM_MQTT_PASSWORD_FILE"),
+                             env_password=bool(_env("WEBTERM_MQTT_PASSWORD")))
+    except LinkError as e:
+        ENV["error"] = e.code
+        log.error("mqtt: the WEBTERM_MQTT_* configuration is invalid (%s); it is not used", e.code)
+
+
+K_ENV_COLLISION = "mqtt_env_collision"
+K_CLEAN_STOP = "mqtt_clean_stop"
+
+
+async def load_route() -> Route | None:
+    """Settings win over env as a whole (§11.1): with a row, only the row; without one, env."""
+    row = await db.fetchone("SELECT * FROM mqtt_broker WHERE id=1")
+    if row is not None:
+        try:
+            host, port = parse_url(row["url"])
+        except LinkError:
+            host, port = "", 0
+        return Route(rev=int(row["rev"]), enabled=bool(row["enabled"]) and bool(host), source=row["source"],
+                     url=row["url"], host=host, port=port, username=row["username"] or "",
+                     password_encrypted=row["password_encrypted"], ca_pem=row["ca_pem"] or "",
+                     prefix=row["prefix"] or "evershell", name=row["name"] or "", collision_rev=row["collision_rev"])
+    r = ENV["route"]
+    if r is None:
+        return None
+    latch = await db.get_setting(K_ENV_COLLISION)
+    return Route(**{**r.__dict__, "collision_rev": 0 if latch == "1" else None})
+
+
+def _password_of(route: Route) -> str | None:
+    """The credential, decrypted only for the connect that uses it. None = configured but missing."""
+    if route.env:
+        if route.env_password:
+            return _env("WEBTERM_MQTT_PASSWORD")
+        if route.password_file:
+            try:
+                with open(route.password_file, "rb") as f:
+                    return f.read(4097).decode("utf-8").strip()
+            except (OSError, UnicodeDecodeError):
+                return None
+        return ""
+    if not route.password_encrypted:
+        return ""
+    try:
+        return security.decrypt_secret(route.password_encrypted)
+    except Exception:                             # noqa: BLE001 — fără detaliu (nicio valoare în log)
+        return None
+
+
+# ── the gate ─────────────────────────────────────────────────────────────────
+
+
+def _may_connect() -> tuple:
+    """INV-15 (docs/design/INVARIANTS.md): the ONE gate before any socket to a broker. The hold must
+    have been derived in this process and must not be in force; there is no bypass, tests included."""
+    st = mqtthold.STATE
+    if not st.get("derived"):
+        return False, "not_derived"
+    if st.get("held"):
+        return False, "held"
+    return True, ""
+
+
+# ── packets ──────────────────────────────────────────────────────────────────
+
+
+def _varint_len(n: int) -> int:
+    k = 1
+    while n >= 128:
+        n //= 128
+        k += 1
+    return k
+
+
+def publish_packet_size(topic: str, payload: bytes, props: Properties | None) -> int:
+    """The whole encoded PUBLISH (QoS 1): fixed header, topic, packet id, properties, payload (§10.2)."""
+    pp = props.pack() if props is not None else b"\x00"
+    rem = 2 + len(topic.encode("utf-8")) + 2 + len(pp) + len(payload)
+    return 1 + _varint_len(rem) + rem
+
+
+def canon(doc) -> bytes:
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def ulid() -> str:
+    """26 characters: 48-bit ms time + 80 random bits (an event's `eid`, §5.1)."""
+    n = (int(time.time() * 1000) << 80) | secrets.randbits(80)
+    return "".join(_CROCKFORD[(n >> (5 * i)) & 31] for i in range(25, -1, -1))
+
+
+def topic(prefix: str, mqtt_id: str, *rest: str) -> str:
+    t = "/".join((prefix, mqtt_id) + rest)
+    if len(t.encode()) > 256 or any(c in t for c in "+#$\x00"):
+        raise ValueError("topic outside the grammar")
+    return t
+
+
+def status_payload(mqtt_id: str, status: str, since: int = 0, name: str = "", reason: str = "") -> bytes:
+    doc = {"v": 1, "src": mqtt_id, "type": "status", "status": status}
+    if status == "online":
+        doc.update(since=int(since), ts=int(time.time() * 1000), version=config.GATEWAY_VERSION, name=name)
+    else:
+        doc["reason"] = reason
+        if reason != "lwt":
+            doc["ts"] = int(time.time() * 1000)
+    return canon(doc)
+
+
+def will_payload(mqtt_id: str) -> bytes:
+    # built once per connection: no name, no ts (§5.1)
+    return canon({"v": 1, "src": mqtt_id, "type": "status", "status": "offline", "reason": "lwt"})
+
+
+def test_payload(mqtt_id: str) -> bytes:
+    return canon({"v": 1, "src": mqtt_id, "type": "event", "eid": ulid(), "kind": "test", "group": "system",
+                  "severity": "info", "ts": int(time.time() * 1000), "title": "Test event", "link": "",
+                  "fields": {}})
+
+
+def _rc(v) -> int:
+    try:
+        return int(getattr(v, "value", v))
+    except (TypeError, ValueError):
+        return 0x80
+
+
+# ── the pinned client (§10.2) ────────────────────────────────────────────────
+
+
+class _PinnedClient(paho.Client):
+    """One per attempt. The worker calls `_wt_build()`; the loop calls `reconnect()`."""
+
+    def __init__(self, client_id: str, gen: int):
+        super().__init__(callback_api_version=paho.CallbackAPIVersion.VERSION2, client_id=client_id,
+                         protocol=paho.MQTTv5, transport="tcp", reconnect_on_failure=False)
+        self.wt_gen = gen
+        self.wt_dial = None                       # (family, numeric sockaddr) validat de worker
+        self.wt_deadline = 0.0
+        self.wt_inbound_refused = False
+        self._wt_prebuilt = None
+
+    def _get_proxy(self):
+        # niciun proxy, niciodată (§10.2): override-ul de mai jos nici nu-l cheamă
+        return None
+
+    def _create_socket_connection(self):
+        """A plain TCP socket to the validated numeric address (no lookup, no proxy)."""
+        fam, sa = self.wt_dial
+        s = socket.socket(fam, socket.SOCK_STREAM)
+        try:
+            s.settimeout(max(0.05, self.wt_deadline - time.monotonic()))
+            s.connect(sa)
+        except BaseException:
+            s.close()
+            raise
+        # handshake-ul TLS primeşte restul termenului, nu termenul de la început
+        self._connect_timeout = max(0.05, self.wt_deadline - time.monotonic())
+        return s
+
+    def _wt_build(self, deadline: float):
+        """Worker: paho's own _create_socket() → our TCP hook → _ssl_wrap_socket() once."""
+        self.wt_deadline = deadline
+        # Atributul paho (`_connect_timeout`), nu proprietatea publică: setter-ul `connect_timeout`
+        # refuză după connect_async() (starea CONNECT_ASYNC nu e „închisă”). Contractul din
+        # tests/mqtt_link_test.py fixează că _ssl_wrap_socket foloseşte exact atributul ăsta.
+        self._connect_timeout = max(0.05, deadline - time.monotonic())
+        return paho.Client._create_socket(self)
+
+    def _create_socket(self):
+        """Loop (inside reconnect()): the socket the worker verified, exactly once."""
+        s, self._wt_prebuilt = self._wt_prebuilt, None
+        if s is None:
+            raise ConnectionError("no verified socket for this attempt")
+        return s
+
+    def _sock_recv(self, bufsize: int) -> bytes:
+        # Garda de recepţie (§10.2): paho 2.2.0 NU aplică Maximum Packet Size la intrare şi citeşte
+        # restul pachetului cu _sock_recv(remaining_length) — o cerere peste plafon = un pachet anunţat
+        # peste 16 KiB → închidem conexiunea (OSError → MQTT_ERR_CONN_LOST) înainte de a aloca ceva.
+        if bufsize > MAX_PACKET_IN:
+            self.wt_inbound_refused = True
+            raise OSError("inbound packet over the announced Maximum Packet Size")
+        return super()._sock_recv(bufsize)
+
+
+# ── the connect worker (§10.2) ───────────────────────────────────────────────
+
+
+class _Attempt:
+    def __init__(self, client: _PinnedClient, host: str, port: int, deadline: float, loop, fut):
+        self.client, self.host, self.port, self.deadline = client, host, port, deadline
+        self.loop, self.fut = loop, fut
+        self.abandoned = False
+        self.sock = None
+
+
+class _Refusal(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+class ConnectWorker:
+    """One daemon thread, one attempt at a time. `busy_since` is set while an attempt runs."""
+
+    def __init__(self):
+        self.lock = threading.Lock()             # predarea socketului ↔ marcarea abandonului
+        self._q: queue.Queue = queue.Queue()
+        self._thread = None
+        self.busy_since = None
+        self.sockets_opened = 0                   # pentru teste: câte socketuri TCP a deschis worker-ul
+
+    @property
+    def busy(self) -> bool:
+        return self.busy_since is not None
+
+    def submit(self, a: _Attempt) -> None:
+        if self.busy:
+            raise RuntimeError("the connect worker is still busy")
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._loop, daemon=True, name="mqtt-connect")
+            self._thread.start()
+        self.busy_since = time.monotonic()
+        self._q.put(a)
+
+    def _loop(self):
+        while True:
+            a = self._q.get()
+            try:
+                self._do(a)
+            except BaseException:                 # noqa: BLE001 — worker-ul nu moare niciodată
+                pass
+            finally:
+                self.busy_since = None
+
+    def _post(self, a: _Attempt, result) -> None:
+        def done():
+            if not a.fut.done():
+                a.fut.set_result(result)
+        try:
+            a.loop.call_soon_threadsafe(done)
+        except RuntimeError:
+            pass                                  # bucla s-a închis (ieşirea procesului)
+
+    def _do(self, a: _Attempt) -> None:
+        sock = None
+        try:
+            try:
+                infos = _getaddrinfo(a.host, a.port)
+            except (OSError, UnicodeError):
+                raise _Refusal("dns") from None
+            targets = []
+            for fam, _t, _p, _c, sa in infos:
+                if fam not in (socket.AF_INET, socket.AF_INET6):
+                    continue
+                if address_refused(sa[0], sa[3] if fam == socket.AF_INET6 else 0):
+                    raise _Refusal("address_refused")       # tot răspunsul e refuzat
+                t = (fam, (sa[0], sa[1]) if fam == socket.AF_INET else (sa[0], sa[1], 0, 0))
+                if t not in targets:
+                    targets.append(t)
+            if not targets:
+                raise _Refusal("dns")
+            last = "connect"
+            for t in targets:
+                if time.monotonic() >= a.deadline:
+                    raise _Refusal("timeout")
+                a.client.wt_dial = t
+                self.sockets_opened += 1
+                try:
+                    sock = a.client._wt_build(a.deadline)
+                    break
+                except ssl.SSLCertVerificationError:
+                    raise _Refusal("tls_verify") from None
+                except ssl.CertificateError:
+                    raise _Refusal("tls_verify") from None
+                except ValueError:
+                    raise _Refusal("tls_verify") from None   # fără SNI cu check_hostname → refuz, nu neverificat
+                except ssl.SSLError:
+                    last = "tls"
+                except (socket.timeout, TimeoutError):
+                    last = "timeout"
+                except OSError:
+                    last = "connect"
+            else:
+                raise _Refusal(last)
+            not_after = None
+            try:
+                cert = sock.getpeercert()
+                if cert and cert.get("notAfter"):
+                    not_after = ssl.cert_time_to_seconds(cert["notAfter"])
+            except (ValueError, OSError):
+                not_after = None
+            with self.lock:
+                if a.abandoned:
+                    sock.close()                  # o încercare abandonată nu predă niciodată socketul
+                    return
+                a.sock = sock
+            sock = None
+            self._post(a, ("ok", not_after))
+        except _Refusal as e:
+            if sock is not None:
+                sock.close()
+            self._post(a, ("error", e.code))
+        except BaseException:                     # noqa: BLE001
+            if sock is not None:
+                sock.close()
+            self._post(a, ("error", "connect"))
+
+
+# ── one connection generation ─────────────────────────────────────────────────
+
+
+@dataclass
+class _Conn:
+    gen: int
+    client: _PinnedClient
+    route: Route
+    mqtt_id: str
+    sock: object = None
+    connack: asyncio.Future | None = None
+    closed: asyncio.Future | None = None
+    ready: bool = False
+    cap: int = 1
+    max_packet: int = 256 * 1024
+    inflight: dict = field(default_factory=dict)        # mid → (future, kind, t0)
+    connected_at: float = 0.0
+    connected_wall: int = 0
+    close_reason: str = ""
+
+
+class Link:
+    """The supervisor (§10.2). `LINK` is the process's one instance."""
+
+    def __init__(self):
+        self.worker = ConnectWorker()
+        self._task = None
+        self._wake = None
+        self._stopping = False
+        self._gen = 0
+        self._conn: _Conn | None = None
+        self._attempt: _Attempt | None = None
+        self._takeovers: collections.deque = collections.deque(maxlen=16)
+        self._test_last: dict = {}
+        self._backoff_n = 0
+        self.state = "idle"
+        self.route_rev = None
+        self.last_error = ""
+        self.last_error_at = 0.0
+        self.down_since = None
+        self.connected_since = 0
+        self.cert_not_after = None
+        self.status_refused = False
+        self.connect_stuck = False
+        self.prev_stop_unclean = False
+        self.connect_paths = collections.Counter()   # teste: fiecare cale care a cerut o conexiune
+
+    # ── lifecycle ──
+    async def start(self) -> None:
+        load_env()
+        prev = await db.get_setting(K_CLEAN_STOP)
+        self.prev_stop_unclean = prev is not None and prev != "1"
+        await db.set_setting(K_CLEAN_STOP, "0")
+        self._wake = asyncio.Event()
+        self._stopping = False
+        self._task = asyncio.create_task(self._run(), name="mqtt-link")
+
+    def kick(self) -> None:
+        if self._wake is not None:
+            self._wake.set()
+
+    async def stop(self) -> None:
+        """Clean stop (§8.2): `offline, reason shutdown` + its PUBACK ≤ 3 s, then DISCONNECT 0x00;
+        without that PUBACK, DISCONNECT 0x04 so the broker still publishes the Will."""
+        self._stopping = True
+        # întâi supervizorul (fără să închidă conexiunea: o anulare nu trece prin _drop), apoi
+        # oprirea curată pe conexiunea care a rămas deschisă
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):     # noqa: BLE001
+                pass
+            self._task = None
+        conn = self._conn
+        if conn is not None and conn.ready and not conn.closed.done():
+            await self._clean_disconnect(conn, "shutdown")
+        if self._conn is not None:
+            self._drop(self._conn, "shutdown")
+        try:
+            await db.set_setting(K_CLEAN_STOP, "1")
+        except Exception:                         # noqa: BLE001 — oprirea nu cade pentru un marcaj
+            pass
+
+    # ── the state machine ──
+    async def _run(self) -> None:
+        while not self._stopping:
+            self._wake.clear()
+            delay = await self._step()
+            if self._stopping:
+                break
+            if delay is None:
+                await self._wake.wait()
+            else:
+                try:
+                    await asyncio.wait_for(self._wake.wait(), delay)
+                except asyncio.TimeoutError:
+                    pass
+
+    async def _step(self):
+        """One decision of the supervisor; returns how long to wait (None = until kicked)."""
+        try:
+            route = await load_route()
+        except Exception:                         # noqa: BLE001
+            self._error("config_invalid")
+            return 5.0
+        self.route_rev = route.rev if route else None
+        if route is None or not route.enabled:
+            self.state, self.down_since = "disabled", None
+            return None
+        ok, why = _may_connect()
+        if not ok:
+            self.state = "held"
+            return None
+        if route.latched():
+            self.state = "collision"
+            return None
+        if self.worker.busy:
+            # o încercare abandonată încă blocată în worker: nicio încercare nouă până se întoarce
+            self.state = "connect_stuck_wait"
+            if time.monotonic() - (self.worker.busy_since or time.monotonic()) > STUCK_WARN:
+                self.connect_stuck = True
+            return 1.0
+        self.connect_stuck = False
+        if self.down_since is None:
+            self.down_since = time.monotonic()
+        mqtt_id = await db.get_setting(mqtthold.K_ID) or ""
+        if not mqtt_id and route.env:
+            # activarea din env (§11.4): id-ul se naşte la prima pornire, doar fără oprire (ensure_identity
+            # refuză sub hold), cu legătura lui, prin scriitorul FULL
+            try:
+                mqtt_id = await mqtthold.ensure_identity()
+            except mqtthold.HoldError:
+                self.state = "held"
+                return None
+            except Exception:                     # noqa: BLE001 — fără identitate durabilă, nicio conexiune
+                self._error("config_invalid")
+                return BACKOFF_CAP
+        if not mqtthold.valid_mqtt_id(mqtt_id):
+            self._error("config_invalid")
+            return BACKOFF_CAP
+        conn = await self._connect(route, mqtt_id, path="supervisor")
+        if conn is None:
+            return self._backoff()
+        await self._session(conn)
+        return 0.0 if self._stopping else self._backoff()
+
+    def _backoff(self) -> float:
+        if self.last_error in PERMANENT_ERRORS:
+            return BACKOFF_CAP
+        self._backoff_n += 1
+        return max(0.2, random.uniform(0, min(BACKOFF_CAP, 2.0 ** (self._backoff_n - 1))))
+
+    def _error(self, code: str) -> None:
+        self.last_error, self.last_error_at = code, time.time()
+        if code in PERMANENT_ERRORS:
+            log.error("mqtt: the broker connection is refused (%s); retrying in 5 minutes", code)
+        else:
+            log.warning("mqtt: the broker connection failed (%s)", code)
+
+    # ── connect ──
+    async def _connect(self, route: Route, mqtt_id: str, path: str):
+        """One attempt: the gate, the worker (DNS, policy, TCP, TLS), then CONNECT/CONNACK on the
+        loop within the remainder of the 15 s deadline. Returns the ready _Conn or None."""
+        self.connect_paths[path] += 1
+        ok, why = _may_connect()
+        if not ok:
+            self.state = "held"
+            return None
+        password = _password_of(route)
+        if password is None:
+            self._error("credentials_missing")
+            return None
+        try:
+            ctx = tls_context(route.ca_pem)
+        except (ssl.SSLError, ValueError):
+            self._error("config_invalid")
+            return None
+        self._gen += 1
+        gen = self._gen
+        client = _PinnedClient("evershell-" + mqtt_id, gen)
+        if route.username:
+            client.username_pw_set(route.username, password or None)
+        wp = Properties(PacketTypes.WILLMESSAGE)
+        wp.WillDelayInterval = 0
+        client.will_set(topic(route.prefix, mqtt_id, "status"), will_payload(mqtt_id), qos=1, retain=True,
+                        properties=wp)
+        del password
+        client.tls_set_context(ctx)
+        cp = Properties(PacketTypes.CONNECT)
+        cp.SessionExpiryInterval = 0
+        cp.ReceiveMaximum = 1
+        cp.MaximumPacketSize = MAX_PACKET_IN
+        client.connect_async(route.host, route.port, keepalive=KEEPALIVE, clean_start=True, properties=cp)
+        loop = asyncio.get_running_loop()
+        conn = _Conn(gen=gen, client=client, route=route, mqtt_id=mqtt_id,
+                     connack=loop.create_future(), closed=loop.create_future())
+        self._wire(conn, loop)
+        deadline = time.monotonic() + CONNECT_DEADLINE
+        fut = loop.create_future()
+        a = _Attempt(client, route.host, route.port, deadline, loop, fut)
+        self._attempt = a
+        self.state = "connecting"
+        self.worker.submit(a)
+        try:
+            res = await asyncio.wait_for(asyncio.shield(fut), max(0.0, deadline - time.monotonic()))
+        except asyncio.TimeoutError:
+            with self.worker.lock:
+                a.abandoned = True
+                late, a.sock = a.sock, None
+            if late is not None:
+                late.close()
+            self._error("timeout")
+            return None
+        finally:
+            self._attempt = None
+        if res[0] != "ok":
+            with self.worker.lock:
+                s, a.sock = a.sock, None
+            if s is not None:
+                s.close()
+            self._error(res[1])
+            return None
+        self.cert_not_after = res[1]
+        with self.worker.lock:
+            sock, a.sock = a.sock, None
+        if sock is None or self._stopping:
+            if sock is not None:
+                sock.close()
+            return None
+        ok, why = _may_connect()                  # din nou: între timp un restore/hold nu se poate fi schimbat,
+        if not ok:                                # dar poarta e ieftină şi fail-closed
+            sock.close()
+            self.state = "held"
+            return None
+        client._wt_prebuilt = sock
+        conn.sock = sock
+        self._conn = conn
+        try:
+            rc = client.reconnect()
+        except Exception:                         # noqa: BLE001
+            self._drop(conn, "connect")
+            self._error("connect")
+            return None
+        if rc != paho.MQTT_ERR_SUCCESS:
+            self._drop(conn, "connect")
+            self._error("connect")
+            return None
+        try:
+            await asyncio.wait_for(asyncio.shield(conn.connack), max(0.05, deadline - time.monotonic()))
+        except asyncio.TimeoutError:
+            self._drop(conn, "connack_timeout")
+            self._error("connack_timeout")
+            return None
+        code = conn.connack.result()
+        if code:
+            self._drop(conn, code)
+            self._error(code)
+            return None
+        return conn
+
+    def _wire(self, conn: _Conn, loop) -> None:
+        """paho callbacks → this generation's futures; another generation's callback does nothing."""
+        client, gen = conn.client, conn.gen
+
+        def current():
+            return self._conn is conn and conn.gen == gen
+
+        def on_readable():
+            try:
+                client.loop_read()
+                n = 0
+                s = conn.sock
+                while s is not None and client.socket() is s and getattr(s, "pending", lambda: 0)() and n < 64:
+                    client.loop_read()
+                    n += 1
+            except Exception as e:                # noqa: BLE001 — doar tipul (un mesaj poate purta date)
+                log.debug("mqtt: read failed (%s)", type(e).__name__)
+                self._drop(conn, "connection_lost")
+
+        def on_writable():
+            try:
+                client.loop_write()
+            except Exception:                     # noqa: BLE001
+                self._drop(conn, "connection_lost")
+
+        def on_socket_open(_c, _u, sock):
+            loop.add_reader(sock, on_readable)
+
+        def on_socket_close(_c, _u, sock):
+            with contextlib.suppress(Exception):
+                loop.remove_reader(sock)
+            with contextlib.suppress(Exception):
+                loop.remove_writer(sock)
+
+        def on_register_write(_c, _u, sock):
+            loop.add_writer(sock, on_writable)
+
+        def on_unregister_write(_c, _u, sock):
+            with contextlib.suppress(Exception):
+                loop.remove_writer(sock)
+
+        def on_connect(_c, _u, flags, reason, props):
+            if not current() or conn.connack.done():
+                return
+            rc = _rc(reason)
+            if rc != 0:
+                conn.connack.set_result("connack_refused" if rc in PERMANENT_CONNACK else "connack_%02x" % rc)
+                return
+            if getattr(props, "RetainAvailable", 1) == 0:
+                conn.connack.set_result("broker_retain")
+                return
+            if getattr(props, "MaximumQoS", 1) == 0:
+                conn.connack.set_result("broker_qos")
+                return
+            mp = getattr(props, "MaximumPacketSize", None)
+            if mp is not None and int(mp) < MIN_SNAPSHOT_PACKET:
+                conn.connack.set_result("broker_limit")
+                return
+            conn.max_packet = min(256 * 1024, int(mp)) if mp is not None else 256 * 1024
+            conn.cap = max(1, min(INFLIGHT_MAX, int(getattr(props, "ReceiveMaximum", 65535))))
+            # paho îşi păstrează plafonul implicit (20 = INFLIGHT_MAX; setter-ul refuză pe o conexiune
+            # deschisă): creditul îl împarte _credit(), care nu trece niciodată de `cap`
+            conn.connack.set_result("")
+
+        def on_disconnect(_c, _u, flags, reason, props):
+            if conn.gen != gen:
+                return
+            rc = _rc(reason)
+            from_server = bool(getattr(flags, "is_disconnect_packet_from_server", False))
+            if from_server and rc == 0x8E:
+                self._takeover(conn)
+            if client.wt_inbound_refused:
+                why = "inbound_too_large"
+            elif from_server:
+                why = "server_disconnect_%02x" % rc
+            else:
+                why = conn.close_reason or "connection_lost"
+            self._finish(conn, why)
+
+        def on_publish(_c, _u, mid, reason, props):
+            if not current():
+                return
+            ent = conn.inflight.pop(mid, None)
+            if ent is not None and not ent[0].done():
+                ent[0].set_result(_rc(reason))
+
+        client.on_socket_open = on_socket_open
+        client.on_socket_close = on_socket_close
+        client.on_socket_register_write = on_register_write
+        client.on_socket_unregister_write = on_unregister_write
+        client.on_connect = on_connect
+        client.on_disconnect = on_disconnect
+        client.on_publish = on_publish
+
+    def _finish(self, conn: _Conn, why: str) -> None:
+        conn.ready = False
+        if not conn.close_reason:
+            conn.close_reason = why
+        for fut, _k, _t in list(conn.inflight.values()):
+            if not fut.done():
+                fut.set_result(-1)
+        conn.inflight.clear()
+        if conn.connack is not None and not conn.connack.done():
+            conn.connack.set_result(why if why.startswith("server_disconnect") else "connection_lost")
+        if conn.closed is not None and not conn.closed.done():
+            conn.closed.set_result(why)
+
+    def _drop(self, conn: _Conn, why: str) -> None:
+        """Closes this generation's socket at once (no packet), and forgets it."""
+        conn.close_reason = conn.close_reason or why
+        s = conn.client.socket() or conn.sock
+        loop = asyncio.get_event_loop()
+        if s is not None:
+            with contextlib.suppress(Exception):
+                loop.remove_reader(s)
+            with contextlib.suppress(Exception):
+                loop.remove_writer(s)
+            with contextlib.suppress(Exception):
+                s.close()
+        conn.sock = None
+        self._finish(conn, why)
+        if self._conn is conn:
+            self._conn = None
+
+    def _takeover(self, conn: _Conn) -> None:
+        now = time.monotonic()
+        self._takeovers.append(now)
+        recent = [t for t in self._takeovers if now - t <= TAKEOVER_WINDOW]
+        if len(recent) >= TAKEOVER_LIMIT:
+            asyncio.get_event_loop().create_task(self._latch(conn.route))
+
+    async def _latch(self, route: Route) -> None:
+        """§8.2: three takeovers in 10 minutes = collision, persisted per route."""
+        try:
+            if route.env:
+                await db.set_setting(K_ENV_COLLISION, "1")
+            else:
+                await db.execute("UPDATE mqtt_broker SET collision_rev=rev WHERE id=1 AND rev=?", route.rev)
+        except Exception:                         # noqa: BLE001
+            log.error("mqtt: the collision latch could not be stored")
+        self._error("collision")
+        log.error("mqtt: another EverShell publishes as this deployment (client id taken over %d times); "
+                  "reconnecting stops until an Owner clicks Reconnect", TAKEOVER_LIMIT)
+        self.kick()
+
+    # ── the session ──
+    async def _session(self, conn: _Conn) -> None:
+        conn.ready = True
+        conn.connected_at = time.monotonic()
+        conn.connected_wall = int(time.time())
+        self.state, self.connected_since, self.down_since = "connected", conn.connected_wall, None
+        self.last_error = ""
+        loop = asyncio.get_running_loop()
+        # ordinea după CONNACK (§8.1): status online → (faza 2: snapshot) → (faza 3: evenimente)
+        rc = await self._publish_wait(conn, topic(conn.route.prefix, conn.mqtt_id, "status"),
+                                      status_payload(conn.mqtt_id, "online", conn.connected_wall,
+                                                     self._status_name(conn.route)),
+                                      retain=True, kind="status", wait=PUBACK_DEADLINE)
+        self.status_refused = rc == 0x87
+        if rc == 0x87:
+            log.error("mqtt: the broker refused the status publish (not authorized)")
+        while not self._stopping and not conn.closed.done():
+            self._wake.clear()
+            tick = loop.create_task(asyncio.sleep(1.0))
+            wake = loop.create_task(self._wake.wait())
+            done, pending = await asyncio.wait({tick, wake, conn.closed}, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                if t is not conn.closed:
+                    t.cancel()
+            if conn.closed.done():
+                break
+            if wake in done and not self._stopping:
+                route = await load_route()
+                ok, _why = _may_connect()
+                if (route is None or not route.enabled or route.rev != conn.route.rev or not ok
+                        or route.latched()):
+                    await self._clean_disconnect(conn, "shutdown")
+                    break
+            self._tick(conn)
+        if conn.connected_at and time.monotonic() - conn.connected_at >= BACKOFF_RESET:
+            self._backoff_n = 0
+        why = conn.closed.result() if conn.closed.done() else conn.close_reason
+        if self._conn is conn:
+            self._drop(conn, why or "closed")
+        if not self._stopping:
+            self.state = "backoff"
+            self.down_since = self.down_since or time.monotonic()
+            if why and why not in ("shutdown",):
+                self._error(why)
+
+    def _tick(self, conn: _Conn) -> None:
+        try:
+            conn.client.loop_misc()               # keepalive (PINGREQ / lipsa PINGRESP)
+        except Exception:                         # noqa: BLE001
+            self._drop(conn, "connection_lost")
+            return
+        now = time.monotonic()
+        if any(now - t0 > PUBACK_DEADLINE for _f, _k, t0 in conn.inflight.values()):
+            self._drop(conn, "puback_timeout")
+
+    def _status_name(self, route: Route) -> str:
+        if route.name:
+            return route.name
+        return clean_name((urllib.parse.urlsplit(config.PUBLIC_URL).hostname or ""))
+
+    # ── publish ──
+    def _credit(self, conn: _Conn, kind: str) -> bool:
+        n = len(conn.inflight)
+        if kind in ("status", "snapshot"):
+            return n < conn.cap
+        # evenimentele lasă mereu un loc liber pentru snapshot / status (§8.3); cu Receive Maximum 1
+        # locul liber merge întâi la snapshot (faza 2 îl cere înaintea evenimentelor)
+        return n < conn.cap - 1 or (conn.cap == 1 and n == 0)
+
+    def _publish(self, conn: _Conn, t: str, payload: bytes, retain: bool, kind: str, expiry=None):
+        """Queues one QoS 1 PUBLISH; returns (future of the PUBACK reason, "") or (None, code)."""
+        cap = STATUS_MAX if kind == "status" else EVENT_MAX
+        props = Properties(PacketTypes.PUBLISH)
+        if expiry is not None:
+            props.MessageExpiryInterval = int(expiry)
+        if len(payload) > cap or publish_packet_size(t, payload, props) > conn.max_packet:
+            return None, "too_large"
+        if not conn.ready or conn.closed.done():
+            return None, "not_connected"
+        if not self._credit(conn, kind):
+            return None, "no_credit"
+        info = conn.client.publish(t, payload, qos=1, retain=retain, properties=props)
+        if info.rc != paho.MQTT_ERR_SUCCESS:
+            return None, "not_connected"
+        fut = asyncio.get_running_loop().create_future()
+        conn.inflight[info.mid] = (fut, kind, time.monotonic())
+        return fut, ""
+
+    async def _publish_wait(self, conn, t, payload, retain, kind, wait, expiry=None) -> int:
+        """PUBACK reason code, -1 when the connection went away, -2 on timeout, -3 refused locally."""
+        end = time.monotonic() + wait
+        while True:
+            fut, why = self._publish(conn, t, payload, retain, kind, expiry)
+            if fut is not None:
+                break
+            if why != "no_credit" or time.monotonic() >= end:
+                return -3 if why == "too_large" else -1
+            await asyncio.sleep(0.05)
+        try:
+            return await asyncio.wait_for(asyncio.shield(fut), max(0.05, end - time.monotonic()))
+        except asyncio.TimeoutError:
+            return -2
+
+    async def _clean_disconnect(self, conn: _Conn, reason: str) -> None:
+        rc = await self._publish_wait(conn, topic(conn.route.prefix, conn.mqtt_id, "status"),
+                                      status_payload(conn.mqtt_id, "offline", reason=reason),
+                                      retain=True, kind="status", wait=STOP_WAIT)
+        # fără PUBACK-ul lui offline → 0x04: brokerul publică totuşi Will-ul (§8.2)
+        code = 0 if rc in (0x00, 0x10) else 4
+        conn.close_reason = reason
+        client = conn.client
+        try:
+            client.disconnect(reasoncode=ReasonCode(PacketTypes.DISCONNECT, identifier=code))
+            for _ in range(20):
+                if client.socket() is None or not client.want_write():
+                    break
+                client.loop_write()
+        except Exception:                         # noqa: BLE001
+            pass
+        self._drop(conn, reason)
+
+    # ── routes ──
+    async def test_publish(self, user_id: int) -> str:
+        """One `events/test`, ≤ 5 s for its PUBACK (§11.4)."""
+        self.connect_paths["test"] += 1
+        ok, why = _may_connect()
+        if not ok:
+            raise LinkError(409, "settings.mqttHeld", "publishing is held after a restore or a move")
+        now = time.monotonic()
+        last = self._test_last.get(user_id, -1e9)
+        if now - last < TEST_INTERVAL:
+            raise LinkError(429, "settings.mqttTestRate", "one test every 5 seconds")
+        self._test_last[user_id] = now
+        conn = self._conn
+        if conn is None or not conn.ready or conn.closed.done():
+            return "not_connected"
+        rc = await self._publish_wait(conn, topic(conn.route.prefix, conn.mqtt_id, "events", "test"),
+                                      test_payload(conn.mqtt_id), retain=False, kind="event", wait=TEST_WAIT,
+                                      expiry=EVENT_EXPIRY)
+        if rc in (0x00, 0x10):
+            return "ok"
+        if rc == 0x87:
+            return "not_authorized"
+        if rc == -2:
+            return "timeout"
+        if rc == -3:
+            return "too_large"
+        if rc == -1:
+            return "not_connected"
+        return "rejected"
+
+    async def clear_collision(self, rev: int) -> bool:
+        """Reconnect (§8.2, §11.4): clears the persisted latch of route `rev`."""
+        self.connect_paths["reconnect"] += 1
+        route = await load_route()
+        if route is None or route.rev != rev:
+            return False
+        if route.env:
+            await db.execute("DELETE FROM app_settings WHERE key=?", K_ENV_COLLISION)
+        else:
+            await db.execute("UPDATE mqtt_broker SET collision_rev=NULL WHERE id=1 AND rev=?", rev)
+        self._takeovers.clear()
+        self._backoff_n = 0
+        if self.last_error == "collision":
+            self.last_error = ""
+        self.kick()
+        return True
+
+    def status(self) -> dict:
+        conn = self._conn
+        return {"state": self.state, "connected": bool(conn and conn.ready),
+                "connected_since": self.connected_since if conn and conn.ready else 0,
+                "last_error": self.last_error, "last_error_at": int(self.last_error_at),
+                "down_for": int(time.monotonic() - self.down_since) if self.down_since else 0,
+                "collision": self.state == "collision", "connect_stuck": self.connect_stuck,
+                "cert_not_after": int(self.cert_not_after) if self.cert_not_after else 0,
+                "status_refused": self.status_refused, "generation": self._gen,
+                "inflight": len(conn.inflight) if conn else 0, "receive_maximum": conn.cap if conn else 0,
+                "prev_stop_unclean": self.prev_stop_unclean, "env_error": ENV["error"]}
+
+
+LINK = Link()
