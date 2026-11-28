@@ -798,6 +798,19 @@ from the broker; per-condition topics deferred; the restore receipt kept.
 5. `collision` stops reconnecting until an explicit Reconnect: acceptable, or a slow automatic
    retry (e.g. 1/hour)?
 
+### 16.3 Answers (Stefan, 2026-11-28)
+
+These settle §16.2 and win over any earlier text that differs.
+
+1. A family switched off closes nothing at the consumer: its episodes stay open until a person
+   closes them (no silent "withdrawn" close). INV-15 keeps this wording.
+2. Lease 180 s and heartbeat 60 s are fixed in 3.9.0 (not settings).
+3. The snapshot cap (1 000 conditions / 256 KiB) is accepted.
+4. After a "replaces the original" restore, the roughly two-lease conflict window at consumers is
+   accepted; no wall-clock floor is added to `boot`.
+5. On a confirmed client-id collision, reconnecting stops until an Owner clicks Reconnect (no slow
+   automatic retry).
+
 ## 17. Review dispositions (`.audit/2026-11-28-mqtt-design-codex.md`)
 
 | Finding | Disposition | Where |
