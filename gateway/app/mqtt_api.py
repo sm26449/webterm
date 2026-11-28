@@ -164,19 +164,20 @@ async def save_mqtt(body: MqttIn, request: Request, user=Depends(authz.perm('set
         pw_enc = security.encrypt_secret(body.password)
     route_change = bool(set(changed) & {"enabled", "url", "username", "ca_pem", "prefix", "password"})
     now = time.time()
+    # L7: RETURNING spune dacă scrierea NOASTRĂ a avut loc (lastrowid nu spune nimic la UPDATE / la un
+    # INSERT pierdut): o salvare concurentă pierdută → 409, fără audit şi fără anunţ
     if row is None:
-        n = await db.execute(
+        wrote = await db.execute_returning(
             "INSERT INTO mqtt_broker(id, enabled, source, url, username, password_encrypted, ca_pem, prefix, name, "
-            "rev, updated_at) VALUES(1,?,?,?,?,?,?,?,?,1,?) ON CONFLICT(id) DO NOTHING",
+            "rev, updated_at) VALUES(1,?,?,?,?,?,?,?,?,1,?) ON CONFLICT(id) DO NOTHING RETURNING rev",
             int(new["enabled"]), "stored", url, username or None, pw_enc, ca or None, prefix, name, now)
-        ok_write = bool(n) or bool(await db.fetchone("SELECT 1 FROM mqtt_broker WHERE id=1 AND rev=1"))
     else:
-        n = await db.execute(
+        wrote = await db.execute_returning(
             "UPDATE mqtt_broker SET enabled=?, source='stored', url=?, username=?, password_encrypted=?, ca_pem=?, "
-            "prefix=?, name=?, rev=rev+?, updated_at=? WHERE id=1 AND rev=?",
+            "prefix=?, name=?, rev=rev+?, updated_at=? WHERE id=1 AND rev=? RETURNING rev",
             int(new["enabled"]), url, username or None, pw_enc, ca or None, prefix, name, 1 if route_change else 0,
             now, cur_rev)
-        ok_write = bool(n)
+    ok_write = wrote is not None
     if not ok_write:
         raise ApiError(409, "settings.mqttStale", "the settings changed since the page was loaded; reload")
     detail = "mqtt: broker %s; changed %s; enabled %s → %s" % (

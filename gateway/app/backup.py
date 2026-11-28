@@ -808,10 +808,25 @@ def write_receipt(apply_id: str, path_kind: str) -> str:
             os.unlink(p)
     rid = secrets.token_hex(16)
     doc = {"v": 1, "id": rid, "apply": apply_id, "at": int(time.time()), "path": path_kind}
-    _atomic_write(_receipt_path(), _canon(doc))
-    _fsync_dir(config.DATA_DIR)
+    _publish_receipt(_canon(doc))
     _step("receipt:written")
     return rid
+
+
+def _publish_receipt(data: bytes) -> None:
+    """L6: like _publish_keys — the tmp name unlinked first, created O_EXCL | O_NOFOLLOW 0600 and
+    fsynced, renamed, the directory fsynced (a planted symlink at the tmp name is never followed)."""
+    tmp = str(config.DATA_DIR / (RECEIPT_NAME + TMP_SUFFIX))
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)
+    try:
+        _write_new(tmp, data)
+        os.replace(tmp, str(_receipt_path()))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    _fsync_dir(config.DATA_DIR)
 
 
 def _legacy_apply_id(rd) -> str:
