@@ -430,10 +430,11 @@ def will_payload(mqtt_id: str) -> bytes:
     return canon({"v": 1, "src": mqtt_id, "type": "status", "status": "offline", "reason": "lwt"})
 
 
-def test_payload(mqtt_id: str) -> bytes:
+def test_payload(mqtt_id: str, user_id: int = 0) -> bytes:
+    # §6.2: `test` carries `user_id` (who pressed Test publish); the golden fixture event-test.json
     return canon({"v": 1, "src": mqtt_id, "type": "event", "eid": ulid(), "kind": "test", "group": "system",
                   "severity": "info", "ts": int(time.time() * 1000), "title": "Test event", "link": "",
-                  "fields": {}})
+                  "fields": {"user_id": int(user_id or 0)}})
 
 
 def _rc(v) -> int:
@@ -857,6 +858,8 @@ class Link:
 
     # ── the retirement handoff (§11.3) ──
     async def _handoff_step(self, h):
+        # INV-15 (docs/design/INVARIANTS.md): o retragere trece prin aceeaşi poartă; niciuna sub oprire
+        # sau sub alt id de deployment; rezultatul + ştergerea credenţialelor se comit FULL înaintea rutei noi
         ok, _why = _may_connect()
         if not ok:
             # sub oprire nicio retragere nu rulează; decizia o pune în carantină (§12.2)
@@ -1419,7 +1422,7 @@ class Link:
         if conn is None or not conn.ready or conn.closed.done():
             return "not_connected"
         rc = await self._publish_wait(conn, topic(conn.route.prefix, conn.mqtt_id, "events", "test"),
-                                      test_payload(conn.mqtt_id), retain=False, kind="event", wait=TEST_WAIT,
+                                      test_payload(conn.mqtt_id, user_id), retain=False, kind="event", wait=TEST_WAIT,
                                       expiry=EVENT_EXPIRY)
         if rc in (0x00, 0x10):
             return "ok"

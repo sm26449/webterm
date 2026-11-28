@@ -1,0 +1,248 @@
+{
+ "config": {
+  "clock_skew_s": 60,
+  "lease_s": 180,
+  "limits": {
+   "max_conditions": 2000,
+   "max_open": 5000,
+   "max_payload": 524288,
+   "max_suppressed": 5000
+  },
+  "prefix": "evershell",
+  "quarantine_s": 180,
+  "src": "abcdefghijklmnopqrstuvwxyz",
+  "startup_grace_s": 3600,
+  "transport_margin_s": 5
+ },
+ "name": "retired-delayed",
+ "steps": [
+  {
+   "at_mono": 0.0,
+   "at_wall": 1795862400,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": null,
+     "candidate": null,
+     "contenders": [],
+     "deadline": null,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "none",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 0,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "type": "connect"
+  },
+  {
+   "at_mono": 0.0,
+   "at_wall": 1795862400,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": null,
+     "candidate": {
+      "inc": "68b50dfee2c8d91d",
+      "retired": false,
+      "seq": 49
+     },
+     "contenders": [],
+     "deadline": 175.0,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 180.0,
+     "reducer_rev": 1,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"68b50dfee2c8d91d\",\"seq\":49},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795862400000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862580}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 181.0,
+   "at_wall": 1795862581,
+   "dup": false,
+   "expect": {
+    "actions": [
+     {
+      "action": "open",
+      "key": "host_offline/12",
+      "reason": "present"
+     }
+    ],
+    "state": {
+     "authority": {
+      "inc": "68b50dfee2c8d91d",
+      "retired": false,
+      "seq": 50
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 356.0,
+     "episodes": {
+      "host_offline/12": {
+       "muted": false,
+       "severity": "warning",
+       "unknown": false
+      }
+     },
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 2,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[{\"family\":\"host_offline\",\"fields\":{\"host\":\"web-12\",\"host_id\":12,\"reason\":\"silent\"},\"key\":\"host_offline/12\",\"kind\":\"host_offline\",\"link\":\"\",\"muted\":false,\"severity\":\"warning\",\"since\":1795861800,\"subject\":\"12\",\"title\":\"host_offline/12 is bad\"}],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":1,\"complete\":true,\"included\":1,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"68b50dfee2c8d91d\",\"seq\":50},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795862581000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862761}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 200.0,
+   "at_wall": 1795862600,
+   "dup": false,
+   "expect": {
+    "actions": [
+     {
+      "action": "ignore",
+      "key": "",
+      "reason": "duplicate"
+     }
+    ],
+    "state": {
+     "authority": {
+      "inc": "68b50dfee2c8d91d",
+      "retired": false,
+      "seq": 50
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 356.0,
+     "episodes": {
+      "host_offline/12": {
+       "muted": false,
+       "severity": "warning",
+       "unknown": false
+      }
+     },
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 2,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": null,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":false,\"included\":0,\"state\":\"unknown\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":false,\"included\":0,\"state\":\"unknown\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":false,\"included\":0,\"state\":\"unknown\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":false,\"included\":0,\"state\":\"unknown\",\"unknown\":0}},\"lease_s\":180,\"retired\":true,\"rev\":{\"inc\":\"68b50dfee2c8d91d\",\"seq\":45},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795862600000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862780}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 210.0,
+   "at_wall": 1795862610,
+   "dup": false,
+   "expect": {
+    "actions": [
+     {
+      "action": "ignore",
+      "key": "",
+      "reason": "duplicate"
+     }
+    ],
+    "state": {
+     "authority": {
+      "inc": "68b50dfee2c8d91d",
+      "retired": false,
+      "seq": 50
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 356.0,
+     "episodes": {
+      "host_offline/12": {
+       "muted": false,
+       "severity": "warning",
+       "unknown": false
+      }
+     },
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 2,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"68b50dfee2c8d91d\",\"seq\":46},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795862610000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862790}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  }
+ ],
+ "what": "accepted 50, then a delayed retired 45 and an ordinary 46 are ignored"
+}

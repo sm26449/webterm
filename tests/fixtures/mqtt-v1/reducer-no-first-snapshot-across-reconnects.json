@@ -1,0 +1,215 @@
+{
+ "config": {
+  "clock_skew_s": 60,
+  "lease_s": 180,
+  "limits": {
+   "max_conditions": 2000,
+   "max_open": 5000,
+   "max_payload": 524288,
+   "max_suppressed": 5000
+  },
+  "prefix": "evershell",
+  "quarantine_s": 180,
+  "src": "abcdefghijklmnopqrstuvwxyz",
+  "startup_grace_s": 3600,
+  "transport_margin_s": 5
+ },
+ "name": "no-first-snapshot-across-reconnects",
+ "steps": [
+  {
+   "at_mono": 0.0,
+   "at_wall": 1795862400,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": null,
+     "candidate": null,
+     "contenders": [],
+     "deadline": null,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "none",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 0,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "type": "connect"
+  },
+  {
+   "at_mono": 100.0,
+   "at_wall": 1795862500,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": null,
+     "candidate": null,
+     "contenders": [],
+     "deadline": null,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "none",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 0,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "type": "disconnect"
+  },
+  {
+   "at_mono": 110.0,
+   "at_wall": 1795862510,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": null,
+     "candidate": null,
+     "contenders": [],
+     "deadline": null,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "none",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 0,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "type": "connect"
+  },
+  {
+   "at_mono": 200.0,
+   "at_wall": 1795862600,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": null,
+     "candidate": null,
+     "contenders": [],
+     "deadline": null,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "none",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 0,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "type": "disconnect"
+  },
+  {
+   "at_mono": 210.0,
+   "at_wall": 1795862610,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": null,
+     "candidate": null,
+     "contenders": [],
+     "deadline": null,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "none",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 0,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "type": "connect"
+  },
+  {
+   "at_mono": 241.0,
+   "at_wall": 1795862641,
+   "expect": {
+    "actions": [
+     {
+      "action": "stale",
+      "key": "_stale",
+      "reason": "stale"
+     }
+    ],
+    "state": {
+     "authority": null,
+     "candidate": null,
+     "contenders": [],
+     "deadline": null,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "none",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 0,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": true,
+      "reasons": [
+       "stale"
+      ]
+     },
+     "suppressed": []
+    }
+   },
+   "type": "tick"
+  }
+ ],
+ "what": "no snapshot lease + skew after the first connect: stale, not reset by reconnects"
+}

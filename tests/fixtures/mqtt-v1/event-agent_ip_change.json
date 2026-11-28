@@ -1,0 +1,1 @@
+{"eid":"01JD0000000000000000000002","fields":{"host":"web-03","host_id":12,"new_ip":"","old_ip":""},"group":"hosts","kind":"agent_ip_change","link":"","severity":"info","src":"abcdefghijklmnopqrstuvwxyz","title":"The agent address of web-03 changed","ts":1795862412000,"type":"event","v":1}

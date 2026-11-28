@@ -1,0 +1,3552 @@
+{
+ "config": {
+  "clock_skew_s": 60,
+  "lease_s": 180,
+  "limits": {
+   "max_conditions": 2000,
+   "max_open": 5000,
+   "max_payload": 524288,
+   "max_suppressed": 5000
+  },
+  "prefix": "evershell",
+  "quarantine_s": 180,
+  "src": "abcdefghijklmnopqrstuvwxyz",
+  "startup_grace_s": 3600,
+  "transport_margin_s": 5
+ },
+ "name": "fenced-eviction",
+ "steps": [
+  {
+   "at_mono": 0.0,
+   "at_wall": 1795862400,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": null,
+     "candidate": null,
+     "contenders": [],
+     "deadline": null,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "none",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 0,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "type": "connect"
+  },
+  {
+   "at_mono": 0.0,
+   "at_wall": 1795862400,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": null,
+     "candidate": {
+      "inc": "1d8b8d4e07018a0f",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 175.0,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 180.0,
+     "reducer_rev": 1,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"1d8b8d4e07018a0f\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795862400000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862580}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 181.0,
+   "at_wall": 1795862581,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "1d8b8d4e07018a0f",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 356.0,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 2,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"1d8b8d4e07018a0f\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795862581000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862761}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 200.0,
+   "at_wall": 1795862600,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "1d8b8d4e07018a0f",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "7636f6d729444f13",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 375.0,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 380.0,
+     "reducer_rev": 3,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"7636f6d729444f13\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"1d8b8d4e07018a0f\",\"6bb349d41e5b382d\",\"bdbd61df8effde43\",\"3a983a03c2f3c937\",\"c94cd4da601720a1\",\"0051f2325c9e3bb8\",\"87903915bc6343b1\",\"92171e0f1f545c7f\"],\"truncated\":false,\"ts\":1795862600000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862780}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 381.0,
+   "at_wall": 1795862781,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "7636f6d729444f13",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 556.0,
+     "episodes": {},
+     "fenced_count": 8,
+     "fenced_recent": [
+      "1d8b8d4e07018a0f",
+      "6bb349d41e5b382d",
+      "bdbd61df8effde43",
+      "3a983a03c2f3c937",
+      "c94cd4da601720a1",
+      "0051f2325c9e3bb8",
+      "87903915bc6343b1",
+      "92171e0f1f545c7f"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 4,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"7636f6d729444f13\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"1d8b8d4e07018a0f\",\"6bb349d41e5b382d\",\"bdbd61df8effde43\",\"3a983a03c2f3c937\",\"c94cd4da601720a1\",\"0051f2325c9e3bb8\",\"87903915bc6343b1\",\"92171e0f1f545c7f\"],\"truncated\":false,\"ts\":1795862781000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862961}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 400.0,
+   "at_wall": 1795862800,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "7636f6d729444f13",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "02809c6f6407aefd",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 575.0,
+     "episodes": {},
+     "fenced_count": 8,
+     "fenced_recent": [
+      "1d8b8d4e07018a0f",
+      "6bb349d41e5b382d",
+      "bdbd61df8effde43",
+      "3a983a03c2f3c937",
+      "c94cd4da601720a1",
+      "0051f2325c9e3bb8",
+      "87903915bc6343b1",
+      "92171e0f1f545c7f"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 580.0,
+     "reducer_rev": 5,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"02809c6f6407aefd\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"7636f6d729444f13\",\"c6cd40f06b08f367\",\"8c412d25e1d83364\",\"b5d5e3441a182bec\",\"dd5dd91f2e6cc870\",\"43dc4765b0c47d95\",\"4bf93486cb7b4a56\",\"87c0a3cf5e48c9fd\"],\"truncated\":false,\"ts\":1795862800000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862980}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 581.0,
+   "at_wall": 1795862981,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "02809c6f6407aefd",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 756.0,
+     "episodes": {},
+     "fenced_count": 16,
+     "fenced_recent": [
+      "7636f6d729444f13",
+      "c6cd40f06b08f367",
+      "8c412d25e1d83364",
+      "b5d5e3441a182bec",
+      "dd5dd91f2e6cc870",
+      "43dc4765b0c47d95",
+      "4bf93486cb7b4a56",
+      "87c0a3cf5e48c9fd"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 6,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"02809c6f6407aefd\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"7636f6d729444f13\",\"c6cd40f06b08f367\",\"8c412d25e1d83364\",\"b5d5e3441a182bec\",\"dd5dd91f2e6cc870\",\"43dc4765b0c47d95\",\"4bf93486cb7b4a56\",\"87c0a3cf5e48c9fd\"],\"truncated\":false,\"ts\":1795862981000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795863161}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 600.0,
+   "at_wall": 1795863000,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "02809c6f6407aefd",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "80f503b529a8a5e0",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 775.0,
+     "episodes": {},
+     "fenced_count": 16,
+     "fenced_recent": [
+      "7636f6d729444f13",
+      "c6cd40f06b08f367",
+      "8c412d25e1d83364",
+      "b5d5e3441a182bec",
+      "dd5dd91f2e6cc870",
+      "43dc4765b0c47d95",
+      "4bf93486cb7b4a56",
+      "87c0a3cf5e48c9fd"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 780.0,
+     "reducer_rev": 7,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"80f503b529a8a5e0\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"02809c6f6407aefd\",\"18157441f9855a73\",\"3c85c76cc9581c47\",\"5fdd9d12fca4ce42\",\"1d45add84c23d01a\",\"10925210e2aa16eb\",\"0e36cbe0ebe9e010\",\"40d70e1fd89df9af\"],\"truncated\":false,\"ts\":1795863000000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795863180}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 781.0,
+   "at_wall": 1795863181,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "80f503b529a8a5e0",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 956.0,
+     "episodes": {},
+     "fenced_count": 24,
+     "fenced_recent": [
+      "02809c6f6407aefd",
+      "18157441f9855a73",
+      "3c85c76cc9581c47",
+      "5fdd9d12fca4ce42",
+      "1d45add84c23d01a",
+      "10925210e2aa16eb",
+      "0e36cbe0ebe9e010",
+      "40d70e1fd89df9af"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 8,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"80f503b529a8a5e0\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"02809c6f6407aefd\",\"18157441f9855a73\",\"3c85c76cc9581c47\",\"5fdd9d12fca4ce42\",\"1d45add84c23d01a\",\"10925210e2aa16eb\",\"0e36cbe0ebe9e010\",\"40d70e1fd89df9af\"],\"truncated\":false,\"ts\":1795863181000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795863361}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 800.0,
+   "at_wall": 1795863200,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "80f503b529a8a5e0",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "34d2dacdb8ecb8b8",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 975.0,
+     "episodes": {},
+     "fenced_count": 24,
+     "fenced_recent": [
+      "02809c6f6407aefd",
+      "18157441f9855a73",
+      "3c85c76cc9581c47",
+      "5fdd9d12fca4ce42",
+      "1d45add84c23d01a",
+      "10925210e2aa16eb",
+      "0e36cbe0ebe9e010",
+      "40d70e1fd89df9af"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 980.0,
+     "reducer_rev": 9,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"34d2dacdb8ecb8b8\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"80f503b529a8a5e0\",\"7f97724ea21221bd\",\"984f6ca9c190d2f8\",\"872b314933cce8e0\",\"7fec8b93c7fb46c4\",\"bcdbe2e52488b7d5\",\"766776ab51700e5f\",\"9fa2c2b462faf5b6\"],\"truncated\":false,\"ts\":1795863200000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795863380}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 981.0,
+   "at_wall": 1795863381,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "34d2dacdb8ecb8b8",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 1156.0,
+     "episodes": {},
+     "fenced_count": 32,
+     "fenced_recent": [
+      "80f503b529a8a5e0",
+      "7f97724ea21221bd",
+      "984f6ca9c190d2f8",
+      "872b314933cce8e0",
+      "7fec8b93c7fb46c4",
+      "bcdbe2e52488b7d5",
+      "766776ab51700e5f",
+      "9fa2c2b462faf5b6"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 10,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"34d2dacdb8ecb8b8\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"80f503b529a8a5e0\",\"7f97724ea21221bd\",\"984f6ca9c190d2f8\",\"872b314933cce8e0\",\"7fec8b93c7fb46c4\",\"bcdbe2e52488b7d5\",\"766776ab51700e5f\",\"9fa2c2b462faf5b6\"],\"truncated\":false,\"ts\":1795863381000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795863561}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 1000.0,
+   "at_wall": 1795863400,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "34d2dacdb8ecb8b8",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "cf159c77e1eb1688",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 1175.0,
+     "episodes": {},
+     "fenced_count": 32,
+     "fenced_recent": [
+      "80f503b529a8a5e0",
+      "7f97724ea21221bd",
+      "984f6ca9c190d2f8",
+      "872b314933cce8e0",
+      "7fec8b93c7fb46c4",
+      "bcdbe2e52488b7d5",
+      "766776ab51700e5f",
+      "9fa2c2b462faf5b6"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 1180.0,
+     "reducer_rev": 11,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"cf159c77e1eb1688\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"34d2dacdb8ecb8b8\",\"a9e1ddac96d197f9\",\"c8f7a743a9edc02b\",\"4250361e2fb35fdd\",\"41767e90fc1bfef3\",\"1f3695da4bc9f008\",\"dd84a2c222a26a18\",\"04db28a397cec8c3\"],\"truncated\":false,\"ts\":1795863400000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795863580}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 1181.0,
+   "at_wall": 1795863581,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "cf159c77e1eb1688",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 1356.0,
+     "episodes": {},
+     "fenced_count": 40,
+     "fenced_recent": [
+      "34d2dacdb8ecb8b8",
+      "a9e1ddac96d197f9",
+      "c8f7a743a9edc02b",
+      "4250361e2fb35fdd",
+      "41767e90fc1bfef3",
+      "1f3695da4bc9f008",
+      "dd84a2c222a26a18",
+      "04db28a397cec8c3"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 12,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"cf159c77e1eb1688\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"34d2dacdb8ecb8b8\",\"a9e1ddac96d197f9\",\"c8f7a743a9edc02b\",\"4250361e2fb35fdd\",\"41767e90fc1bfef3\",\"1f3695da4bc9f008\",\"dd84a2c222a26a18\",\"04db28a397cec8c3\"],\"truncated\":false,\"ts\":1795863581000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795863761}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 1200.0,
+   "at_wall": 1795863600,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "cf159c77e1eb1688",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "5c3413810201bd9f",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 1375.0,
+     "episodes": {},
+     "fenced_count": 40,
+     "fenced_recent": [
+      "34d2dacdb8ecb8b8",
+      "a9e1ddac96d197f9",
+      "c8f7a743a9edc02b",
+      "4250361e2fb35fdd",
+      "41767e90fc1bfef3",
+      "1f3695da4bc9f008",
+      "dd84a2c222a26a18",
+      "04db28a397cec8c3"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 1380.0,
+     "reducer_rev": 13,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"5c3413810201bd9f\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"cf159c77e1eb1688\",\"8c2c16cf4a7a6a05\",\"e468c3d64799993a\",\"611a2912deb0040d\",\"90854954adf53665\",\"ad64b7e602c8b39a\",\"1e29ac61c09164ff\",\"118c03295819285b\"],\"truncated\":false,\"ts\":1795863600000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795863780}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 1381.0,
+   "at_wall": 1795863781,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "5c3413810201bd9f",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 1556.0,
+     "episodes": {},
+     "fenced_count": 48,
+     "fenced_recent": [
+      "cf159c77e1eb1688",
+      "8c2c16cf4a7a6a05",
+      "e468c3d64799993a",
+      "611a2912deb0040d",
+      "90854954adf53665",
+      "ad64b7e602c8b39a",
+      "1e29ac61c09164ff",
+      "118c03295819285b"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 14,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"5c3413810201bd9f\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"cf159c77e1eb1688\",\"8c2c16cf4a7a6a05\",\"e468c3d64799993a\",\"611a2912deb0040d\",\"90854954adf53665\",\"ad64b7e602c8b39a\",\"1e29ac61c09164ff\",\"118c03295819285b\"],\"truncated\":false,\"ts\":1795863781000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795863961}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 1400.0,
+   "at_wall": 1795863800,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "5c3413810201bd9f",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "8127a84ae9b6622e",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 1575.0,
+     "episodes": {},
+     "fenced_count": 48,
+     "fenced_recent": [
+      "cf159c77e1eb1688",
+      "8c2c16cf4a7a6a05",
+      "e468c3d64799993a",
+      "611a2912deb0040d",
+      "90854954adf53665",
+      "ad64b7e602c8b39a",
+      "1e29ac61c09164ff",
+      "118c03295819285b"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 1580.0,
+     "reducer_rev": 15,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"8127a84ae9b6622e\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"5c3413810201bd9f\",\"4b0f54e4b0d51179\",\"1464aac329f28d09\",\"1ebabe170037a243\",\"3acc02f5d63d8282\",\"21cfae452fed9d5f\",\"05a7b49ca9e14c6c\",\"6542b1594ef09e9b\"],\"truncated\":false,\"ts\":1795863800000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795863980}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 1581.0,
+   "at_wall": 1795863981,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "8127a84ae9b6622e",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 1756.0,
+     "episodes": {},
+     "fenced_count": 56,
+     "fenced_recent": [
+      "5c3413810201bd9f",
+      "4b0f54e4b0d51179",
+      "1464aac329f28d09",
+      "1ebabe170037a243",
+      "3acc02f5d63d8282",
+      "21cfae452fed9d5f",
+      "05a7b49ca9e14c6c",
+      "6542b1594ef09e9b"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 16,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"8127a84ae9b6622e\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"5c3413810201bd9f\",\"4b0f54e4b0d51179\",\"1464aac329f28d09\",\"1ebabe170037a243\",\"3acc02f5d63d8282\",\"21cfae452fed9d5f\",\"05a7b49ca9e14c6c\",\"6542b1594ef09e9b\"],\"truncated\":false,\"ts\":1795863981000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795864161}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 1600.0,
+   "at_wall": 1795864000,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "8127a84ae9b6622e",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "5a45e33161d41876",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 1775.0,
+     "episodes": {},
+     "fenced_count": 56,
+     "fenced_recent": [
+      "5c3413810201bd9f",
+      "4b0f54e4b0d51179",
+      "1464aac329f28d09",
+      "1ebabe170037a243",
+      "3acc02f5d63d8282",
+      "21cfae452fed9d5f",
+      "05a7b49ca9e14c6c",
+      "6542b1594ef09e9b"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 1780.0,
+     "reducer_rev": 17,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"5a45e33161d41876\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"8127a84ae9b6622e\",\"63f3c6a237e6ab0a\",\"ee4b6258bc47a18d\",\"b52c206660c6c967\",\"f42a99c9a4ec28ed\",\"681c77f382589769\",\"884035be7ec90904\",\"30de439b1ddcb469\"],\"truncated\":false,\"ts\":1795864000000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795864180}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 1781.0,
+   "at_wall": 1795864181,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "5a45e33161d41876",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 1956.0,
+     "episodes": {},
+     "fenced_count": 64,
+     "fenced_recent": [
+      "8127a84ae9b6622e",
+      "63f3c6a237e6ab0a",
+      "ee4b6258bc47a18d",
+      "b52c206660c6c967",
+      "f42a99c9a4ec28ed",
+      "681c77f382589769",
+      "884035be7ec90904",
+      "30de439b1ddcb469"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 18,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"5a45e33161d41876\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"8127a84ae9b6622e\",\"63f3c6a237e6ab0a\",\"ee4b6258bc47a18d\",\"b52c206660c6c967\",\"f42a99c9a4ec28ed\",\"681c77f382589769\",\"884035be7ec90904\",\"30de439b1ddcb469\"],\"truncated\":false,\"ts\":1795864181000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795864361}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 1800.0,
+   "at_wall": 1795864200,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "5a45e33161d41876",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "f6e696aaefde6ace",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 1975.0,
+     "episodes": {},
+     "fenced_count": 64,
+     "fenced_recent": [
+      "8127a84ae9b6622e",
+      "63f3c6a237e6ab0a",
+      "ee4b6258bc47a18d",
+      "b52c206660c6c967",
+      "f42a99c9a4ec28ed",
+      "681c77f382589769",
+      "884035be7ec90904",
+      "30de439b1ddcb469"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 1980.0,
+     "reducer_rev": 19,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"f6e696aaefde6ace\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"5a45e33161d41876\",\"623e94a6b22bab94\",\"abd78edfd4ecaaae\",\"ff472b77d983c3e5\",\"8da9092a3a86e244\",\"2c3e28e97d9365f6\",\"91e56555aed5f773\",\"4f349cc75db9522f\"],\"truncated\":false,\"ts\":1795864200000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795864380}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 1981.0,
+   "at_wall": 1795864381,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "f6e696aaefde6ace",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 2156.0,
+     "episodes": {},
+     "fenced_count": 72,
+     "fenced_recent": [
+      "5a45e33161d41876",
+      "623e94a6b22bab94",
+      "abd78edfd4ecaaae",
+      "ff472b77d983c3e5",
+      "8da9092a3a86e244",
+      "2c3e28e97d9365f6",
+      "91e56555aed5f773",
+      "4f349cc75db9522f"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 20,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"f6e696aaefde6ace\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"5a45e33161d41876\",\"623e94a6b22bab94\",\"abd78edfd4ecaaae\",\"ff472b77d983c3e5\",\"8da9092a3a86e244\",\"2c3e28e97d9365f6\",\"91e56555aed5f773\",\"4f349cc75db9522f\"],\"truncated\":false,\"ts\":1795864381000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795864561}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 2000.0,
+   "at_wall": 1795864400,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "f6e696aaefde6ace",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "3c024b9db8fcfa5d",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 2175.0,
+     "episodes": {},
+     "fenced_count": 72,
+     "fenced_recent": [
+      "5a45e33161d41876",
+      "623e94a6b22bab94",
+      "abd78edfd4ecaaae",
+      "ff472b77d983c3e5",
+      "8da9092a3a86e244",
+      "2c3e28e97d9365f6",
+      "91e56555aed5f773",
+      "4f349cc75db9522f"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 2180.0,
+     "reducer_rev": 21,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"3c024b9db8fcfa5d\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"f6e696aaefde6ace\",\"70f64600be997535\",\"299d36ea8f2efa80\",\"8ce290c9c74d3af5\",\"80e15b590271f999\",\"2d7ddb718e389aad\",\"adcc08ff63c227eb\",\"6725d79608c69525\"],\"truncated\":false,\"ts\":1795864400000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795864580}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 2181.0,
+   "at_wall": 1795864581,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "3c024b9db8fcfa5d",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 2356.0,
+     "episodes": {},
+     "fenced_count": 80,
+     "fenced_recent": [
+      "f6e696aaefde6ace",
+      "70f64600be997535",
+      "299d36ea8f2efa80",
+      "8ce290c9c74d3af5",
+      "80e15b590271f999",
+      "2d7ddb718e389aad",
+      "adcc08ff63c227eb",
+      "6725d79608c69525"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 22,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"3c024b9db8fcfa5d\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"f6e696aaefde6ace\",\"70f64600be997535\",\"299d36ea8f2efa80\",\"8ce290c9c74d3af5\",\"80e15b590271f999\",\"2d7ddb718e389aad\",\"adcc08ff63c227eb\",\"6725d79608c69525\"],\"truncated\":false,\"ts\":1795864581000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795864761}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 2200.0,
+   "at_wall": 1795864600,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "3c024b9db8fcfa5d",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "cceef92ed2487a89",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 2375.0,
+     "episodes": {},
+     "fenced_count": 80,
+     "fenced_recent": [
+      "f6e696aaefde6ace",
+      "70f64600be997535",
+      "299d36ea8f2efa80",
+      "8ce290c9c74d3af5",
+      "80e15b590271f999",
+      "2d7ddb718e389aad",
+      "adcc08ff63c227eb",
+      "6725d79608c69525"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 2380.0,
+     "reducer_rev": 23,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"cceef92ed2487a89\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"3c024b9db8fcfa5d\",\"e1136c44cb4ef904\",\"9b92cc12ea98d6d2\",\"b54b6818af9246a3\",\"e654922436bf7426\",\"5b5fad257bfc0b1d\",\"b3187a7996944c5d\",\"d21e4d497008c4a5\"],\"truncated\":false,\"ts\":1795864600000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795864780}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 2381.0,
+   "at_wall": 1795864781,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "cceef92ed2487a89",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 2556.0,
+     "episodes": {},
+     "fenced_count": 88,
+     "fenced_recent": [
+      "3c024b9db8fcfa5d",
+      "e1136c44cb4ef904",
+      "9b92cc12ea98d6d2",
+      "b54b6818af9246a3",
+      "e654922436bf7426",
+      "5b5fad257bfc0b1d",
+      "b3187a7996944c5d",
+      "d21e4d497008c4a5"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 24,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"cceef92ed2487a89\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"3c024b9db8fcfa5d\",\"e1136c44cb4ef904\",\"9b92cc12ea98d6d2\",\"b54b6818af9246a3\",\"e654922436bf7426\",\"5b5fad257bfc0b1d\",\"b3187a7996944c5d\",\"d21e4d497008c4a5\"],\"truncated\":false,\"ts\":1795864781000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795864961}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 2400.0,
+   "at_wall": 1795864800,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "cceef92ed2487a89",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "71f57ef05a7aa7d1",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 2575.0,
+     "episodes": {},
+     "fenced_count": 88,
+     "fenced_recent": [
+      "3c024b9db8fcfa5d",
+      "e1136c44cb4ef904",
+      "9b92cc12ea98d6d2",
+      "b54b6818af9246a3",
+      "e654922436bf7426",
+      "5b5fad257bfc0b1d",
+      "b3187a7996944c5d",
+      "d21e4d497008c4a5"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 2580.0,
+     "reducer_rev": 25,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"71f57ef05a7aa7d1\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"cceef92ed2487a89\",\"fe1e86a0d91d9c92\",\"8d59f6f4e33abbdb\",\"4ecea8e1a0968100\",\"76df612bf8003768\",\"cf6397e8de64d99b\",\"4cf5d6ffd0b4ed1a\",\"5e29cf237b2cd391\"],\"truncated\":false,\"ts\":1795864800000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795864980}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 2581.0,
+   "at_wall": 1795864981,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "71f57ef05a7aa7d1",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 2756.0,
+     "episodes": {},
+     "fenced_count": 96,
+     "fenced_recent": [
+      "cceef92ed2487a89",
+      "fe1e86a0d91d9c92",
+      "8d59f6f4e33abbdb",
+      "4ecea8e1a0968100",
+      "76df612bf8003768",
+      "cf6397e8de64d99b",
+      "4cf5d6ffd0b4ed1a",
+      "5e29cf237b2cd391"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 26,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"71f57ef05a7aa7d1\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"cceef92ed2487a89\",\"fe1e86a0d91d9c92\",\"8d59f6f4e33abbdb\",\"4ecea8e1a0968100\",\"76df612bf8003768\",\"cf6397e8de64d99b\",\"4cf5d6ffd0b4ed1a\",\"5e29cf237b2cd391\"],\"truncated\":false,\"ts\":1795864981000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795865161}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 2600.0,
+   "at_wall": 1795865000,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "71f57ef05a7aa7d1",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "06ab575fcbdb8688",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 2775.0,
+     "episodes": {},
+     "fenced_count": 96,
+     "fenced_recent": [
+      "cceef92ed2487a89",
+      "fe1e86a0d91d9c92",
+      "8d59f6f4e33abbdb",
+      "4ecea8e1a0968100",
+      "76df612bf8003768",
+      "cf6397e8de64d99b",
+      "4cf5d6ffd0b4ed1a",
+      "5e29cf237b2cd391"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 2780.0,
+     "reducer_rev": 27,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"06ab575fcbdb8688\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"71f57ef05a7aa7d1\",\"283c8f0abc656c67\",\"75cf02fe63305ee0\",\"f1c7bc7d78aabeb6\",\"1a3a674bdb2fe0d7\",\"ee40a069864606ce\",\"bee3fa4102af8401\",\"e6bb8dc3c87421a3\"],\"truncated\":false,\"ts\":1795865000000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795865180}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 2781.0,
+   "at_wall": 1795865181,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "06ab575fcbdb8688",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 2956.0,
+     "episodes": {},
+     "fenced_count": 104,
+     "fenced_recent": [
+      "71f57ef05a7aa7d1",
+      "283c8f0abc656c67",
+      "75cf02fe63305ee0",
+      "f1c7bc7d78aabeb6",
+      "1a3a674bdb2fe0d7",
+      "ee40a069864606ce",
+      "bee3fa4102af8401",
+      "e6bb8dc3c87421a3"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 28,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"06ab575fcbdb8688\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"71f57ef05a7aa7d1\",\"283c8f0abc656c67\",\"75cf02fe63305ee0\",\"f1c7bc7d78aabeb6\",\"1a3a674bdb2fe0d7\",\"ee40a069864606ce\",\"bee3fa4102af8401\",\"e6bb8dc3c87421a3\"],\"truncated\":false,\"ts\":1795865181000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795865361}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 2800.0,
+   "at_wall": 1795865200,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "06ab575fcbdb8688",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "fc0ad82eba554c9d",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 2975.0,
+     "episodes": {},
+     "fenced_count": 104,
+     "fenced_recent": [
+      "71f57ef05a7aa7d1",
+      "283c8f0abc656c67",
+      "75cf02fe63305ee0",
+      "f1c7bc7d78aabeb6",
+      "1a3a674bdb2fe0d7",
+      "ee40a069864606ce",
+      "bee3fa4102af8401",
+      "e6bb8dc3c87421a3"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 2980.0,
+     "reducer_rev": 29,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"fc0ad82eba554c9d\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"06ab575fcbdb8688\",\"8296e2f250df474a\",\"8e5010bec9164c42\",\"9c0f3377a2c29d89\",\"f02eb07df8065489\",\"5f80e1b0b9ef1bd7\",\"4c1c2cc65b54f6a7\",\"dc7946c7bf6af65f\"],\"truncated\":false,\"ts\":1795865200000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795865380}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 2981.0,
+   "at_wall": 1795865381,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "fc0ad82eba554c9d",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 3156.0,
+     "episodes": {},
+     "fenced_count": 112,
+     "fenced_recent": [
+      "06ab575fcbdb8688",
+      "8296e2f250df474a",
+      "8e5010bec9164c42",
+      "9c0f3377a2c29d89",
+      "f02eb07df8065489",
+      "5f80e1b0b9ef1bd7",
+      "4c1c2cc65b54f6a7",
+      "dc7946c7bf6af65f"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 30,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"fc0ad82eba554c9d\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"06ab575fcbdb8688\",\"8296e2f250df474a\",\"8e5010bec9164c42\",\"9c0f3377a2c29d89\",\"f02eb07df8065489\",\"5f80e1b0b9ef1bd7\",\"4c1c2cc65b54f6a7\",\"dc7946c7bf6af65f\"],\"truncated\":false,\"ts\":1795865381000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795865561}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 3000.0,
+   "at_wall": 1795865400,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "fc0ad82eba554c9d",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "c987925b027e9bda",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 3175.0,
+     "episodes": {},
+     "fenced_count": 112,
+     "fenced_recent": [
+      "06ab575fcbdb8688",
+      "8296e2f250df474a",
+      "8e5010bec9164c42",
+      "9c0f3377a2c29d89",
+      "f02eb07df8065489",
+      "5f80e1b0b9ef1bd7",
+      "4c1c2cc65b54f6a7",
+      "dc7946c7bf6af65f"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 3180.0,
+     "reducer_rev": 31,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"c987925b027e9bda\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"fc0ad82eba554c9d\",\"c9b69b86edf5ed39\",\"fd91d7853ccaa075\",\"86bae9283bc816e6\",\"8bd92abb53dca40c\",\"2adf38930db73f76\",\"a384a2c04a1302d6\",\"cffabf263a175089\"],\"truncated\":false,\"ts\":1795865400000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795865580}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 3181.0,
+   "at_wall": 1795865581,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "c987925b027e9bda",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 3356.0,
+     "episodes": {},
+     "fenced_count": 120,
+     "fenced_recent": [
+      "fc0ad82eba554c9d",
+      "c9b69b86edf5ed39",
+      "fd91d7853ccaa075",
+      "86bae9283bc816e6",
+      "8bd92abb53dca40c",
+      "2adf38930db73f76",
+      "a384a2c04a1302d6",
+      "cffabf263a175089"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 32,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"c987925b027e9bda\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"fc0ad82eba554c9d\",\"c9b69b86edf5ed39\",\"fd91d7853ccaa075\",\"86bae9283bc816e6\",\"8bd92abb53dca40c\",\"2adf38930db73f76\",\"a384a2c04a1302d6\",\"cffabf263a175089\"],\"truncated\":false,\"ts\":1795865581000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795865761}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 3200.0,
+   "at_wall": 1795865600,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "c987925b027e9bda",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "ae32c4d7c1bf7052",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 3375.0,
+     "episodes": {},
+     "fenced_count": 120,
+     "fenced_recent": [
+      "fc0ad82eba554c9d",
+      "c9b69b86edf5ed39",
+      "fd91d7853ccaa075",
+      "86bae9283bc816e6",
+      "8bd92abb53dca40c",
+      "2adf38930db73f76",
+      "a384a2c04a1302d6",
+      "cffabf263a175089"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 3380.0,
+     "reducer_rev": 33,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"ae32c4d7c1bf7052\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"c987925b027e9bda\",\"e399496d98eddcce\",\"141da648f9e273de\",\"4bbe50400d418f2e\",\"cebd2c4c8fdde397\",\"bea11fdb13432b3d\",\"f19a86b7274101bc\",\"88a07de4701cf381\"],\"truncated\":false,\"ts\":1795865600000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795865780}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 3381.0,
+   "at_wall": 1795865781,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "ae32c4d7c1bf7052",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 3556.0,
+     "episodes": {},
+     "fenced_count": 128,
+     "fenced_recent": [
+      "c987925b027e9bda",
+      "e399496d98eddcce",
+      "141da648f9e273de",
+      "4bbe50400d418f2e",
+      "cebd2c4c8fdde397",
+      "bea11fdb13432b3d",
+      "f19a86b7274101bc",
+      "88a07de4701cf381"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 34,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"ae32c4d7c1bf7052\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"c987925b027e9bda\",\"e399496d98eddcce\",\"141da648f9e273de\",\"4bbe50400d418f2e\",\"cebd2c4c8fdde397\",\"bea11fdb13432b3d\",\"f19a86b7274101bc\",\"88a07de4701cf381\"],\"truncated\":false,\"ts\":1795865781000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795865961}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 3400.0,
+   "at_wall": 1795865800,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "ae32c4d7c1bf7052",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "1c5212e229171277",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 3575.0,
+     "episodes": {},
+     "fenced_count": 128,
+     "fenced_recent": [
+      "c987925b027e9bda",
+      "e399496d98eddcce",
+      "141da648f9e273de",
+      "4bbe50400d418f2e",
+      "cebd2c4c8fdde397",
+      "bea11fdb13432b3d",
+      "f19a86b7274101bc",
+      "88a07de4701cf381"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 3580.0,
+     "reducer_rev": 35,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"1c5212e229171277\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"ae32c4d7c1bf7052\",\"bef6258be018e7fa\",\"5465082299cc34bc\",\"592c471d6bdca96f\",\"e3b0f5b35fc1a5fc\",\"7865a4f83eacb7c2\",\"1e0eac6650d1982f\",\"8989dd24ffd9f2f9\"],\"truncated\":false,\"ts\":1795865800000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795865980}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 3581.0,
+   "at_wall": 1795865981,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "1c5212e229171277",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 3756.0,
+     "episodes": {},
+     "fenced_count": 136,
+     "fenced_recent": [
+      "ae32c4d7c1bf7052",
+      "bef6258be018e7fa",
+      "5465082299cc34bc",
+      "592c471d6bdca96f",
+      "e3b0f5b35fc1a5fc",
+      "7865a4f83eacb7c2",
+      "1e0eac6650d1982f",
+      "8989dd24ffd9f2f9"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 36,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"1c5212e229171277\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"ae32c4d7c1bf7052\",\"bef6258be018e7fa\",\"5465082299cc34bc\",\"592c471d6bdca96f\",\"e3b0f5b35fc1a5fc\",\"7865a4f83eacb7c2\",\"1e0eac6650d1982f\",\"8989dd24ffd9f2f9\"],\"truncated\":false,\"ts\":1795865981000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795866161}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 3600.0,
+   "at_wall": 1795866000,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "1c5212e229171277",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "38cb4dac15137217",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 3775.0,
+     "episodes": {},
+     "fenced_count": 136,
+     "fenced_recent": [
+      "ae32c4d7c1bf7052",
+      "bef6258be018e7fa",
+      "5465082299cc34bc",
+      "592c471d6bdca96f",
+      "e3b0f5b35fc1a5fc",
+      "7865a4f83eacb7c2",
+      "1e0eac6650d1982f",
+      "8989dd24ffd9f2f9"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 3780.0,
+     "reducer_rev": 37,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"38cb4dac15137217\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"1c5212e229171277\",\"4556a9f3a49baf62\",\"54b53e1f46595724\",\"32222c4c1b447ebb\",\"37e444af287b13c9\",\"54113cc2d83c4ca2\",\"52ad070b5a17656b\",\"261fd80c999ee28c\"],\"truncated\":false,\"ts\":1795866000000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795866180}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 3781.0,
+   "at_wall": 1795866181,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "38cb4dac15137217",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 3956.0,
+     "episodes": {},
+     "fenced_count": 144,
+     "fenced_recent": [
+      "1c5212e229171277",
+      "4556a9f3a49baf62",
+      "54b53e1f46595724",
+      "32222c4c1b447ebb",
+      "37e444af287b13c9",
+      "54113cc2d83c4ca2",
+      "52ad070b5a17656b",
+      "261fd80c999ee28c"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 38,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"38cb4dac15137217\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"1c5212e229171277\",\"4556a9f3a49baf62\",\"54b53e1f46595724\",\"32222c4c1b447ebb\",\"37e444af287b13c9\",\"54113cc2d83c4ca2\",\"52ad070b5a17656b\",\"261fd80c999ee28c\"],\"truncated\":false,\"ts\":1795866181000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795866361}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 3800.0,
+   "at_wall": 1795866200,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "38cb4dac15137217",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "43d6a4c19539e866",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 3975.0,
+     "episodes": {},
+     "fenced_count": 144,
+     "fenced_recent": [
+      "1c5212e229171277",
+      "4556a9f3a49baf62",
+      "54b53e1f46595724",
+      "32222c4c1b447ebb",
+      "37e444af287b13c9",
+      "54113cc2d83c4ca2",
+      "52ad070b5a17656b",
+      "261fd80c999ee28c"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 3980.0,
+     "reducer_rev": 39,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"43d6a4c19539e866\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"38cb4dac15137217\",\"af89778718871c10\",\"13c05b23790f0596\",\"a70188fc05e3b8dc\",\"8c541a4dbfbd3ebe\",\"c0d70ae1245256cc\",\"427a14f74fb0da7e\",\"af9a4576a6274fa0\"],\"truncated\":false,\"ts\":1795866200000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795866380}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 3981.0,
+   "at_wall": 1795866381,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "43d6a4c19539e866",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 4156.0,
+     "episodes": {},
+     "fenced_count": 152,
+     "fenced_recent": [
+      "38cb4dac15137217",
+      "af89778718871c10",
+      "13c05b23790f0596",
+      "a70188fc05e3b8dc",
+      "8c541a4dbfbd3ebe",
+      "c0d70ae1245256cc",
+      "427a14f74fb0da7e",
+      "af9a4576a6274fa0"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 40,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"43d6a4c19539e866\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"38cb4dac15137217\",\"af89778718871c10\",\"13c05b23790f0596\",\"a70188fc05e3b8dc\",\"8c541a4dbfbd3ebe\",\"c0d70ae1245256cc\",\"427a14f74fb0da7e\",\"af9a4576a6274fa0\"],\"truncated\":false,\"ts\":1795866381000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795866561}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 4000.0,
+   "at_wall": 1795866400,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "43d6a4c19539e866",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "df8a1504684a224d",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 4175.0,
+     "episodes": {},
+     "fenced_count": 152,
+     "fenced_recent": [
+      "38cb4dac15137217",
+      "af89778718871c10",
+      "13c05b23790f0596",
+      "a70188fc05e3b8dc",
+      "8c541a4dbfbd3ebe",
+      "c0d70ae1245256cc",
+      "427a14f74fb0da7e",
+      "af9a4576a6274fa0"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 4180.0,
+     "reducer_rev": 41,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"df8a1504684a224d\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"43d6a4c19539e866\",\"e6753a4f63ba40b2\",\"68c547d04c06c264\",\"d8be8664f5cba2a8\",\"3313b6043838c067\",\"92ee3c43b0993f2d\",\"c9af8ef4a1b19a2d\",\"3d227fbfd533f97e\"],\"truncated\":false,\"ts\":1795866400000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795866580}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 4181.0,
+   "at_wall": 1795866581,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "df8a1504684a224d",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 4356.0,
+     "episodes": {},
+     "fenced_count": 160,
+     "fenced_recent": [
+      "43d6a4c19539e866",
+      "e6753a4f63ba40b2",
+      "68c547d04c06c264",
+      "d8be8664f5cba2a8",
+      "3313b6043838c067",
+      "92ee3c43b0993f2d",
+      "c9af8ef4a1b19a2d",
+      "3d227fbfd533f97e"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 42,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"df8a1504684a224d\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"43d6a4c19539e866\",\"e6753a4f63ba40b2\",\"68c547d04c06c264\",\"d8be8664f5cba2a8\",\"3313b6043838c067\",\"92ee3c43b0993f2d\",\"c9af8ef4a1b19a2d\",\"3d227fbfd533f97e\"],\"truncated\":false,\"ts\":1795866581000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795866761}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 4200.0,
+   "at_wall": 1795866600,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "df8a1504684a224d",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "5598f23bb1ffba73",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 4375.0,
+     "episodes": {},
+     "fenced_count": 160,
+     "fenced_recent": [
+      "43d6a4c19539e866",
+      "e6753a4f63ba40b2",
+      "68c547d04c06c264",
+      "d8be8664f5cba2a8",
+      "3313b6043838c067",
+      "92ee3c43b0993f2d",
+      "c9af8ef4a1b19a2d",
+      "3d227fbfd533f97e"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 4380.0,
+     "reducer_rev": 43,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"5598f23bb1ffba73\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"df8a1504684a224d\",\"337636e559f92e37\",\"a35b84e449a613f2\",\"96e8fc67b25cf246\",\"a11281238e39f46e\",\"e25f6acad7693156\",\"18c965b76476f9c7\",\"083ea5a6a1795608\"],\"truncated\":false,\"ts\":1795866600000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795866780}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 4381.0,
+   "at_wall": 1795866781,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "5598f23bb1ffba73",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 4556.0,
+     "episodes": {},
+     "fenced_count": 168,
+     "fenced_recent": [
+      "df8a1504684a224d",
+      "337636e559f92e37",
+      "a35b84e449a613f2",
+      "96e8fc67b25cf246",
+      "a11281238e39f46e",
+      "e25f6acad7693156",
+      "18c965b76476f9c7",
+      "083ea5a6a1795608"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 44,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"5598f23bb1ffba73\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"df8a1504684a224d\",\"337636e559f92e37\",\"a35b84e449a613f2\",\"96e8fc67b25cf246\",\"a11281238e39f46e\",\"e25f6acad7693156\",\"18c965b76476f9c7\",\"083ea5a6a1795608\"],\"truncated\":false,\"ts\":1795866781000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795866961}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 4400.0,
+   "at_wall": 1795866800,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "5598f23bb1ffba73",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "244ac33d8ad78446",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 4575.0,
+     "episodes": {},
+     "fenced_count": 168,
+     "fenced_recent": [
+      "df8a1504684a224d",
+      "337636e559f92e37",
+      "a35b84e449a613f2",
+      "96e8fc67b25cf246",
+      "a11281238e39f46e",
+      "e25f6acad7693156",
+      "18c965b76476f9c7",
+      "083ea5a6a1795608"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 4580.0,
+     "reducer_rev": 45,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"244ac33d8ad78446\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"5598f23bb1ffba73\",\"8b4c533e1964a142\",\"a1ca4eebac393064\",\"4a2a02b601f95d85\",\"fd3378d568c33040\",\"7287aaab226dd1f3\",\"6b36bcd9571b1ff0\",\"229aec38c35f861f\"],\"truncated\":false,\"ts\":1795866800000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795866980}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 4581.0,
+   "at_wall": 1795866981,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "244ac33d8ad78446",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 4756.0,
+     "episodes": {},
+     "fenced_count": 176,
+     "fenced_recent": [
+      "5598f23bb1ffba73",
+      "8b4c533e1964a142",
+      "a1ca4eebac393064",
+      "4a2a02b601f95d85",
+      "fd3378d568c33040",
+      "7287aaab226dd1f3",
+      "6b36bcd9571b1ff0",
+      "229aec38c35f861f"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 46,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"244ac33d8ad78446\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"5598f23bb1ffba73\",\"8b4c533e1964a142\",\"a1ca4eebac393064\",\"4a2a02b601f95d85\",\"fd3378d568c33040\",\"7287aaab226dd1f3\",\"6b36bcd9571b1ff0\",\"229aec38c35f861f\"],\"truncated\":false,\"ts\":1795866981000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795867161}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 4600.0,
+   "at_wall": 1795867000,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "244ac33d8ad78446",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "7d82c63b465b2a12",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 4775.0,
+     "episodes": {},
+     "fenced_count": 176,
+     "fenced_recent": [
+      "5598f23bb1ffba73",
+      "8b4c533e1964a142",
+      "a1ca4eebac393064",
+      "4a2a02b601f95d85",
+      "fd3378d568c33040",
+      "7287aaab226dd1f3",
+      "6b36bcd9571b1ff0",
+      "229aec38c35f861f"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 4780.0,
+     "reducer_rev": 47,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"7d82c63b465b2a12\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"244ac33d8ad78446\",\"c068ad71463a93fe\",\"3fb2b083b952505a\",\"aac7c314e51c6995\",\"5e7717116453fe1a\",\"c0f3b96b153937bd\",\"e30bb2205604d5dc\",\"acbaf5d8720c2053\"],\"truncated\":false,\"ts\":1795867000000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795867180}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 4781.0,
+   "at_wall": 1795867181,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "7d82c63b465b2a12",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 4956.0,
+     "episodes": {},
+     "fenced_count": 184,
+     "fenced_recent": [
+      "244ac33d8ad78446",
+      "c068ad71463a93fe",
+      "3fb2b083b952505a",
+      "aac7c314e51c6995",
+      "5e7717116453fe1a",
+      "c0f3b96b153937bd",
+      "e30bb2205604d5dc",
+      "acbaf5d8720c2053"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 48,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"7d82c63b465b2a12\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"244ac33d8ad78446\",\"c068ad71463a93fe\",\"3fb2b083b952505a\",\"aac7c314e51c6995\",\"5e7717116453fe1a\",\"c0f3b96b153937bd\",\"e30bb2205604d5dc\",\"acbaf5d8720c2053\"],\"truncated\":false,\"ts\":1795867181000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795867361}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 4800.0,
+   "at_wall": 1795867200,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "7d82c63b465b2a12",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "760a87cca19650d2",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 4975.0,
+     "episodes": {},
+     "fenced_count": 184,
+     "fenced_recent": [
+      "244ac33d8ad78446",
+      "c068ad71463a93fe",
+      "3fb2b083b952505a",
+      "aac7c314e51c6995",
+      "5e7717116453fe1a",
+      "c0f3b96b153937bd",
+      "e30bb2205604d5dc",
+      "acbaf5d8720c2053"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 4980.0,
+     "reducer_rev": 49,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"760a87cca19650d2\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"7d82c63b465b2a12\",\"18f6531463bd5a68\",\"d8a38c8eac560a67\",\"fe48b8e12ff61596\",\"784191ef7200c384\",\"35aaf3d1bb4c7fe2\",\"c14fc1f553b033f9\",\"fda41691fcd4434f\"],\"truncated\":false,\"ts\":1795867200000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795867380}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 4981.0,
+   "at_wall": 1795867381,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "760a87cca19650d2",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 5156.0,
+     "episodes": {},
+     "fenced_count": 192,
+     "fenced_recent": [
+      "7d82c63b465b2a12",
+      "18f6531463bd5a68",
+      "d8a38c8eac560a67",
+      "fe48b8e12ff61596",
+      "784191ef7200c384",
+      "35aaf3d1bb4c7fe2",
+      "c14fc1f553b033f9",
+      "fda41691fcd4434f"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 50,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"760a87cca19650d2\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"7d82c63b465b2a12\",\"18f6531463bd5a68\",\"d8a38c8eac560a67\",\"fe48b8e12ff61596\",\"784191ef7200c384\",\"35aaf3d1bb4c7fe2\",\"c14fc1f553b033f9\",\"fda41691fcd4434f\"],\"truncated\":false,\"ts\":1795867381000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795867561}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 5000.0,
+   "at_wall": 1795867400,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "760a87cca19650d2",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "6e65eaa14265d5ab",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 5175.0,
+     "episodes": {},
+     "fenced_count": 192,
+     "fenced_recent": [
+      "7d82c63b465b2a12",
+      "18f6531463bd5a68",
+      "d8a38c8eac560a67",
+      "fe48b8e12ff61596",
+      "784191ef7200c384",
+      "35aaf3d1bb4c7fe2",
+      "c14fc1f553b033f9",
+      "fda41691fcd4434f"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 5180.0,
+     "reducer_rev": 51,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"6e65eaa14265d5ab\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"760a87cca19650d2\",\"c18b7e32a4c59470\",\"895401ae9ed20306\",\"569620f800f0aa00\",\"18da88b2639470c9\",\"fda873daef7353ea\",\"333ef6aaf79882b9\",\"36e35def98f87779\"],\"truncated\":false,\"ts\":1795867400000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795867580}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 5181.0,
+   "at_wall": 1795867581,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "6e65eaa14265d5ab",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 5356.0,
+     "episodes": {},
+     "fenced_count": 200,
+     "fenced_recent": [
+      "760a87cca19650d2",
+      "c18b7e32a4c59470",
+      "895401ae9ed20306",
+      "569620f800f0aa00",
+      "18da88b2639470c9",
+      "fda873daef7353ea",
+      "333ef6aaf79882b9",
+      "36e35def98f87779"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 52,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"6e65eaa14265d5ab\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"760a87cca19650d2\",\"c18b7e32a4c59470\",\"895401ae9ed20306\",\"569620f800f0aa00\",\"18da88b2639470c9\",\"fda873daef7353ea\",\"333ef6aaf79882b9\",\"36e35def98f87779\"],\"truncated\":false,\"ts\":1795867581000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795867761}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 5200.0,
+   "at_wall": 1795867600,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "6e65eaa14265d5ab",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "cebacf99b44eb967",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 5375.0,
+     "episodes": {},
+     "fenced_count": 200,
+     "fenced_recent": [
+      "760a87cca19650d2",
+      "c18b7e32a4c59470",
+      "895401ae9ed20306",
+      "569620f800f0aa00",
+      "18da88b2639470c9",
+      "fda873daef7353ea",
+      "333ef6aaf79882b9",
+      "36e35def98f87779"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 5380.0,
+     "reducer_rev": 53,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"cebacf99b44eb967\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"6e65eaa14265d5ab\",\"ab4951b6846c1176\",\"434c0a3fb0086d0d\",\"cc7b2a5abebc7e4f\",\"4a1c8fc680f63f91\",\"1cb52ff717fab1d6\",\"241f9db61b4b232f\",\"590862c86dcb9dc7\"],\"truncated\":false,\"ts\":1795867600000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795867780}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 5381.0,
+   "at_wall": 1795867781,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "cebacf99b44eb967",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 5556.0,
+     "episodes": {},
+     "fenced_count": 208,
+     "fenced_recent": [
+      "6e65eaa14265d5ab",
+      "ab4951b6846c1176",
+      "434c0a3fb0086d0d",
+      "cc7b2a5abebc7e4f",
+      "4a1c8fc680f63f91",
+      "1cb52ff717fab1d6",
+      "241f9db61b4b232f",
+      "590862c86dcb9dc7"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 54,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"cebacf99b44eb967\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"6e65eaa14265d5ab\",\"ab4951b6846c1176\",\"434c0a3fb0086d0d\",\"cc7b2a5abebc7e4f\",\"4a1c8fc680f63f91\",\"1cb52ff717fab1d6\",\"241f9db61b4b232f\",\"590862c86dcb9dc7\"],\"truncated\":false,\"ts\":1795867781000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795867961}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 5400.0,
+   "at_wall": 1795867800,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "cebacf99b44eb967",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "701f3aec0dd59acd",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 5575.0,
+     "episodes": {},
+     "fenced_count": 208,
+     "fenced_recent": [
+      "6e65eaa14265d5ab",
+      "ab4951b6846c1176",
+      "434c0a3fb0086d0d",
+      "cc7b2a5abebc7e4f",
+      "4a1c8fc680f63f91",
+      "1cb52ff717fab1d6",
+      "241f9db61b4b232f",
+      "590862c86dcb9dc7"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 5580.0,
+     "reducer_rev": 55,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"701f3aec0dd59acd\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"cebacf99b44eb967\",\"c88ca7943a1247af\",\"b9820efd0332e8c0\",\"297215633d4e9b4f\",\"2872ab0b15ea09fd\",\"1e542cbb3feb93d6\",\"4f07fcd64f8e79b2\",\"a856bafee8beb4b1\"],\"truncated\":false,\"ts\":1795867800000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795867980}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 5581.0,
+   "at_wall": 1795867981,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "701f3aec0dd59acd",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 5756.0,
+     "episodes": {},
+     "fenced_count": 216,
+     "fenced_recent": [
+      "cebacf99b44eb967",
+      "c88ca7943a1247af",
+      "b9820efd0332e8c0",
+      "297215633d4e9b4f",
+      "2872ab0b15ea09fd",
+      "1e542cbb3feb93d6",
+      "4f07fcd64f8e79b2",
+      "a856bafee8beb4b1"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 56,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"701f3aec0dd59acd\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"cebacf99b44eb967\",\"c88ca7943a1247af\",\"b9820efd0332e8c0\",\"297215633d4e9b4f\",\"2872ab0b15ea09fd\",\"1e542cbb3feb93d6\",\"4f07fcd64f8e79b2\",\"a856bafee8beb4b1\"],\"truncated\":false,\"ts\":1795867981000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795868161}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 5600.0,
+   "at_wall": 1795868000,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "701f3aec0dd59acd",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "b50614f2ccb8d3a4",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 5775.0,
+     "episodes": {},
+     "fenced_count": 216,
+     "fenced_recent": [
+      "cebacf99b44eb967",
+      "c88ca7943a1247af",
+      "b9820efd0332e8c0",
+      "297215633d4e9b4f",
+      "2872ab0b15ea09fd",
+      "1e542cbb3feb93d6",
+      "4f07fcd64f8e79b2",
+      "a856bafee8beb4b1"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 5780.0,
+     "reducer_rev": 57,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"b50614f2ccb8d3a4\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"701f3aec0dd59acd\",\"8e681abb5d4bbf0f\",\"b27ee54c51bf82ba\",\"da3091678231c582\",\"d8482884808bfa02\",\"479e6ff19c984ddf\",\"4e912551b5bce10a\",\"4d079316203f89ad\"],\"truncated\":false,\"ts\":1795868000000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795868180}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 5781.0,
+   "at_wall": 1795868181,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "b50614f2ccb8d3a4",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 5956.0,
+     "episodes": {},
+     "fenced_count": 224,
+     "fenced_recent": [
+      "701f3aec0dd59acd",
+      "8e681abb5d4bbf0f",
+      "b27ee54c51bf82ba",
+      "da3091678231c582",
+      "d8482884808bfa02",
+      "479e6ff19c984ddf",
+      "4e912551b5bce10a",
+      "4d079316203f89ad"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 58,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"b50614f2ccb8d3a4\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"701f3aec0dd59acd\",\"8e681abb5d4bbf0f\",\"b27ee54c51bf82ba\",\"da3091678231c582\",\"d8482884808bfa02\",\"479e6ff19c984ddf\",\"4e912551b5bce10a\",\"4d079316203f89ad\"],\"truncated\":false,\"ts\":1795868181000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795868361}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 5800.0,
+   "at_wall": 1795868200,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "b50614f2ccb8d3a4",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "8be6d4f7b43b0ad5",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 5975.0,
+     "episodes": {},
+     "fenced_count": 224,
+     "fenced_recent": [
+      "701f3aec0dd59acd",
+      "8e681abb5d4bbf0f",
+      "b27ee54c51bf82ba",
+      "da3091678231c582",
+      "d8482884808bfa02",
+      "479e6ff19c984ddf",
+      "4e912551b5bce10a",
+      "4d079316203f89ad"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 5980.0,
+     "reducer_rev": 59,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"8be6d4f7b43b0ad5\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"b50614f2ccb8d3a4\",\"a9cda904d04dc3fe\",\"d4298a7e13965a1d\",\"8b25e783b2dd7d4a\",\"05102a9fd4e63b90\",\"879f3014e57d7f1f\",\"7c5f7b0ca779aeed\",\"be5785593ee04344\"],\"truncated\":false,\"ts\":1795868200000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795868380}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 5981.0,
+   "at_wall": 1795868381,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "8be6d4f7b43b0ad5",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 6156.0,
+     "episodes": {},
+     "fenced_count": 232,
+     "fenced_recent": [
+      "b50614f2ccb8d3a4",
+      "a9cda904d04dc3fe",
+      "d4298a7e13965a1d",
+      "8b25e783b2dd7d4a",
+      "05102a9fd4e63b90",
+      "879f3014e57d7f1f",
+      "7c5f7b0ca779aeed",
+      "be5785593ee04344"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 60,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"8be6d4f7b43b0ad5\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"b50614f2ccb8d3a4\",\"a9cda904d04dc3fe\",\"d4298a7e13965a1d\",\"8b25e783b2dd7d4a\",\"05102a9fd4e63b90\",\"879f3014e57d7f1f\",\"7c5f7b0ca779aeed\",\"be5785593ee04344\"],\"truncated\":false,\"ts\":1795868381000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795868561}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 6000.0,
+   "at_wall": 1795868400,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "8be6d4f7b43b0ad5",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "5d5145a1e3fdd3fd",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 6175.0,
+     "episodes": {},
+     "fenced_count": 232,
+     "fenced_recent": [
+      "b50614f2ccb8d3a4",
+      "a9cda904d04dc3fe",
+      "d4298a7e13965a1d",
+      "8b25e783b2dd7d4a",
+      "05102a9fd4e63b90",
+      "879f3014e57d7f1f",
+      "7c5f7b0ca779aeed",
+      "be5785593ee04344"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 6180.0,
+     "reducer_rev": 61,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"5d5145a1e3fdd3fd\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"8be6d4f7b43b0ad5\",\"4aec80f4e65cedea\",\"68bdcd1a738224e7\",\"66bf8245e1112341\",\"a08ae70bb2c55337\",\"f62b6771d003ca61\",\"809b9bd4d837d7b4\",\"cf05850a67f766ea\"],\"truncated\":false,\"ts\":1795868400000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795868580}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 6181.0,
+   "at_wall": 1795868581,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "5d5145a1e3fdd3fd",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 6356.0,
+     "episodes": {},
+     "fenced_count": 240,
+     "fenced_recent": [
+      "8be6d4f7b43b0ad5",
+      "4aec80f4e65cedea",
+      "68bdcd1a738224e7",
+      "66bf8245e1112341",
+      "a08ae70bb2c55337",
+      "f62b6771d003ca61",
+      "809b9bd4d837d7b4",
+      "cf05850a67f766ea"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 62,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"5d5145a1e3fdd3fd\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"8be6d4f7b43b0ad5\",\"4aec80f4e65cedea\",\"68bdcd1a738224e7\",\"66bf8245e1112341\",\"a08ae70bb2c55337\",\"f62b6771d003ca61\",\"809b9bd4d837d7b4\",\"cf05850a67f766ea\"],\"truncated\":false,\"ts\":1795868581000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795868761}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 6200.0,
+   "at_wall": 1795868600,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "5d5145a1e3fdd3fd",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "7175ccd0f72b501b",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 6375.0,
+     "episodes": {},
+     "fenced_count": 240,
+     "fenced_recent": [
+      "8be6d4f7b43b0ad5",
+      "4aec80f4e65cedea",
+      "68bdcd1a738224e7",
+      "66bf8245e1112341",
+      "a08ae70bb2c55337",
+      "f62b6771d003ca61",
+      "809b9bd4d837d7b4",
+      "cf05850a67f766ea"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 6380.0,
+     "reducer_rev": 63,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"7175ccd0f72b501b\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"5d5145a1e3fdd3fd\",\"325079da29fcd0c6\",\"03f9a3679a735c16\",\"d1390d9dcdb46106\",\"e2bd46eca8e5db57\",\"534a289ba84e7994\",\"bde3115206fcdb1d\",\"b2c9cc9cc2b6ac5b\"],\"truncated\":false,\"ts\":1795868600000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795868780}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 6381.0,
+   "at_wall": 1795868781,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "7175ccd0f72b501b",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 6556.0,
+     "episodes": {},
+     "fenced_count": 248,
+     "fenced_recent": [
+      "5d5145a1e3fdd3fd",
+      "325079da29fcd0c6",
+      "03f9a3679a735c16",
+      "d1390d9dcdb46106",
+      "e2bd46eca8e5db57",
+      "534a289ba84e7994",
+      "bde3115206fcdb1d",
+      "b2c9cc9cc2b6ac5b"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 64,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"7175ccd0f72b501b\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"5d5145a1e3fdd3fd\",\"325079da29fcd0c6\",\"03f9a3679a735c16\",\"d1390d9dcdb46106\",\"e2bd46eca8e5db57\",\"534a289ba84e7994\",\"bde3115206fcdb1d\",\"b2c9cc9cc2b6ac5b\"],\"truncated\":false,\"ts\":1795868781000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795868961}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 6400.0,
+   "at_wall": 1795868800,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "7175ccd0f72b501b",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "638a750236e39b4a",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 6575.0,
+     "episodes": {},
+     "fenced_count": 248,
+     "fenced_recent": [
+      "5d5145a1e3fdd3fd",
+      "325079da29fcd0c6",
+      "03f9a3679a735c16",
+      "d1390d9dcdb46106",
+      "e2bd46eca8e5db57",
+      "534a289ba84e7994",
+      "bde3115206fcdb1d",
+      "b2c9cc9cc2b6ac5b"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 6580.0,
+     "reducer_rev": 65,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"638a750236e39b4a\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"7175ccd0f72b501b\",\"901ab517216c6969\",\"b730b8e6c1824ea2\",\"cc0773168b8a884c\",\"289843fb8575670a\",\"509236e5bf6d9dd5\",\"e529899755f44e49\",\"ad4ff81003d9c214\"],\"truncated\":false,\"ts\":1795868800000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795868980}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 6581.0,
+   "at_wall": 1795868981,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "638a750236e39b4a",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 6756.0,
+     "episodes": {},
+     "fenced_count": 256,
+     "fenced_recent": [
+      "7175ccd0f72b501b",
+      "901ab517216c6969",
+      "b730b8e6c1824ea2",
+      "cc0773168b8a884c",
+      "289843fb8575670a",
+      "509236e5bf6d9dd5",
+      "e529899755f44e49",
+      "ad4ff81003d9c214"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 66,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"638a750236e39b4a\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"7175ccd0f72b501b\",\"901ab517216c6969\",\"b730b8e6c1824ea2\",\"cc0773168b8a884c\",\"289843fb8575670a\",\"509236e5bf6d9dd5\",\"e529899755f44e49\",\"ad4ff81003d9c214\"],\"truncated\":false,\"ts\":1795868981000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795869161}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 6600.0,
+   "at_wall": 1795869000,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "638a750236e39b4a",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": {
+      "inc": "33490f14cc8d45cd",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 6775.0,
+     "episodes": {},
+     "fenced_count": 256,
+     "fenced_recent": [
+      "7175ccd0f72b501b",
+      "901ab517216c6969",
+      "b730b8e6c1824ea2",
+      "cc0773168b8a884c",
+      "289843fb8575670a",
+      "509236e5bf6d9dd5",
+      "e529899755f44e49",
+      "ad4ff81003d9c214"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 6780.0,
+     "reducer_rev": 67,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"33490f14cc8d45cd\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"638a750236e39b4a\",\"46ee4baa2574a519\",\"549b9e866458542d\",\"752eb4bd7bc78cb4\",\"96633235bc9e1e37\",\"ed0bc3908afa0466\",\"4615f576a8324b22\",\"aee19f141e79bc16\"],\"truncated\":false,\"ts\":1795869000000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795869180}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 6781.0,
+   "at_wall": 1795869181,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "33490f14cc8d45cd",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 6956.0,
+     "episodes": {},
+     "fenced_count": 256,
+     "fenced_recent": [
+      "638a750236e39b4a",
+      "46ee4baa2574a519",
+      "549b9e866458542d",
+      "752eb4bd7bc78cb4",
+      "96633235bc9e1e37",
+      "ed0bc3908afa0466",
+      "4615f576a8324b22",
+      "aee19f141e79bc16"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 68,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"33490f14cc8d45cd\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[\"638a750236e39b4a\",\"46ee4baa2574a519\",\"549b9e866458542d\",\"752eb4bd7bc78cb4\",\"96633235bc9e1e37\",\"ed0bc3908afa0466\",\"4615f576a8324b22\",\"aee19f141e79bc16\"],\"truncated\":false,\"ts\":1795869181000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795869361}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 6800.0,
+   "at_wall": 1795869200,
+   "dup": false,
+   "expect": {
+    "actions": [
+     {
+      "action": "stale",
+      "key": "_stale",
+      "reason": "conflict"
+     }
+    ],
+    "state": {
+     "authority": {
+      "inc": "33490f14cc8d45cd",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [
+      {
+       "inc": "1d8b8d4e07018a0f",
+       "retired": false,
+       "seq": 99
+      }
+     ],
+     "deadline": 6956.0,
+     "episodes": {},
+     "fenced_count": 256,
+     "fenced_recent": [
+      "638a750236e39b4a",
+      "46ee4baa2574a519",
+      "549b9e866458542d",
+      "752eb4bd7bc78cb4",
+      "96633235bc9e1e37",
+      "ed0bc3908afa0466",
+      "4615f576a8324b22",
+      "aee19f141e79bc16"
+     ],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "conflict",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 69,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": true,
+      "reasons": [
+       "conflict"
+      ]
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"1d8b8d4e07018a0f\",\"seq\":99},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795869200000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795869380}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  }
+ ],
+ "what": "a predecessor evicted from the 256-entry fence list reappears: a conflict"
+}

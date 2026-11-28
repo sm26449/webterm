@@ -1,0 +1,1 @@
+{"eid":"01JD0000000000000000000005","fields":{"group":"prod","host_id":12,"ip":""},"group":"security","kind":"host_enrolled","link":"","severity":"warning","src":"abcdefghijklmnopqrstuvwxyz","title":"A host was enrolled","ts":1795862415000,"type":"event","v":1}

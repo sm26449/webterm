@@ -1,0 +1,260 @@
+{
+ "config": {
+  "clock_skew_s": 60,
+  "lease_s": 180,
+  "limits": {
+   "max_conditions": 2000,
+   "max_open": 5000,
+   "max_payload": 524288,
+   "max_suppressed": 5000
+  },
+  "prefix": "evershell",
+  "quarantine_s": 180,
+  "src": "abcdefghijklmnopqrstuvwxyz",
+  "startup_grace_s": 3600,
+  "transport_margin_s": 5
+ },
+ "name": "retired-then-re-enabled",
+ "steps": [
+  {
+   "at_mono": 0.0,
+   "at_wall": 1795862400,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": null,
+     "candidate": null,
+     "contenders": [],
+     "deadline": null,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "none",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 0,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "type": "connect"
+  },
+  {
+   "at_mono": 0.0,
+   "at_wall": 1795862400,
+   "dup": false,
+   "expect": {
+    "actions": [
+     {
+      "action": "open",
+      "key": "host_offline/12",
+      "reason": "present"
+     }
+    ],
+    "state": {
+     "authority": null,
+     "candidate": {
+      "inc": "68b50dfee2c8d91d",
+      "retired": false,
+      "seq": 1
+     },
+     "contenders": [],
+     "deadline": 175.0,
+     "episodes": {
+      "host_offline/12": {
+       "muted": false,
+       "severity": "warning",
+       "unknown": false
+      }
+     },
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "quarantine",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": 180.0,
+     "reducer_rev": 1,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[{\"family\":\"host_offline\",\"fields\":{\"host\":\"web-12\",\"host_id\":12,\"reason\":\"silent\"},\"key\":\"host_offline/12\",\"kind\":\"host_offline\",\"link\":\"\",\"muted\":false,\"severity\":\"warning\",\"since\":1795861800,\"subject\":\"12\",\"title\":\"host_offline/12 is bad\"}],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":1,\"complete\":true,\"included\":1,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"68b50dfee2c8d91d\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795862400000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862580}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 181.0,
+   "at_wall": 1795862581,
+   "dup": false,
+   "expect": {
+    "actions": [],
+    "state": {
+     "authority": {
+      "inc": "68b50dfee2c8d91d",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 356.0,
+     "episodes": {
+      "host_offline/12": {
+       "muted": false,
+       "severity": "warning",
+       "unknown": false
+      }
+     },
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 2,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[{\"family\":\"host_offline\",\"fields\":{\"host\":\"web-12\",\"host_id\":12,\"reason\":\"silent\"},\"key\":\"host_offline/12\",\"kind\":\"host_offline\",\"link\":\"\",\"muted\":false,\"severity\":\"warning\",\"since\":1795861800,\"subject\":\"12\",\"title\":\"host_offline/12 is bad\"}],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":1,\"complete\":true,\"included\":1,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"68b50dfee2c8d91d\",\"seq\":2},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795862581000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862761}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 240.0,
+   "at_wall": 1795862640,
+   "dup": false,
+   "expect": {
+    "actions": [
+     {
+      "action": "retired",
+      "key": "",
+      "reason": "watermark"
+     },
+     {
+      "action": "stale",
+      "key": "_stale",
+      "reason": "retired"
+     }
+    ],
+    "state": {
+     "authority": {
+      "inc": "68b50dfee2c8d91d",
+      "retired": true,
+      "seq": 3
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": null,
+     "episodes": {
+      "host_offline/12": {
+       "muted": false,
+       "severity": "warning",
+       "unknown": false
+      }
+     },
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 2,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": true,
+      "reasons": [
+       "retired"
+      ]
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": null,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":false,\"included\":0,\"state\":\"unknown\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":false,\"included\":0,\"state\":\"unknown\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":false,\"included\":0,\"state\":\"unknown\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":false,\"included\":0,\"state\":\"unknown\",\"unknown\":0}},\"lease_s\":180,\"retired\":true,\"rev\":{\"inc\":\"68b50dfee2c8d91d\",\"seq\":3},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795862640000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862820}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 300.0,
+   "at_wall": 1795862700,
+   "dup": false,
+   "expect": {
+    "actions": [
+     {
+      "action": "close",
+      "key": "host_offline/12",
+      "reason": "recovered"
+     },
+     {
+      "action": "stale_close",
+      "key": "_stale",
+      "reason": "recovered"
+     }
+    ],
+    "state": {
+     "authority": {
+      "inc": "68b50dfee2c8d91d",
+      "retired": false,
+      "seq": 4
+     },
+     "candidate": null,
+     "contenders": [],
+     "deadline": 475.0,
+     "episodes": {},
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "normal",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 2,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": false,
+      "reasons": []
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"68b50dfee2c8d91d\",\"seq\":4},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795862700000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862880}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  }
+ ],
+ "what": "a greater-seq ordinary snapshot of the same incarnation clears retired"
+}

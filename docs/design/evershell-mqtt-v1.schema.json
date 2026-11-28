@@ -1,0 +1,352 @@
+{
+ "$defs": {
+  "condition": {
+   "properties": {
+    "family": {
+     "pattern": "^[a-z_]{1,32}$",
+     "type": "string"
+    },
+    "fields": {
+     "$ref": "#/$defs/fields"
+    },
+    "key": {
+     "$ref": "#/$defs/key"
+    },
+    "kind": {
+     "maxLength": 32,
+     "type": "string"
+    },
+    "link": {
+     "maxLength": 512,
+     "type": "string"
+    },
+    "muted": {
+     "type": "boolean"
+    },
+    "severity": {
+     "$ref": "#/$defs/sev"
+    },
+    "since": {
+     "$ref": "#/$defs/epoch_s"
+    },
+    "subject": {
+     "pattern": "^[a-z0-9._-]{1,64}$",
+     "type": "string"
+    },
+    "title": {
+     "maxLength": 160,
+     "type": "string"
+    }
+   },
+   "required": [
+    "key",
+    "family",
+    "subject",
+    "kind",
+    "severity",
+    "since",
+    "muted",
+    "title",
+    "link",
+    "fields"
+   ],
+   "type": "object"
+  },
+  "count": {
+   "maximum": 1000000,
+   "minimum": 0,
+   "type": "integer"
+  },
+  "epoch_s": {
+   "maximum": 4102444800,
+   "minimum": 0,
+   "type": "integer"
+  },
+  "event": {
+   "properties": {
+    "eid": {
+     "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+     "type": "string"
+    },
+    "fields": {
+     "$ref": "#/$defs/fields"
+    },
+    "group": {
+     "maxLength": 16,
+     "type": "string"
+    },
+    "kind": {
+     "pattern": "^[a-z0-9_]{1,32}$",
+     "type": "string"
+    },
+    "link": {
+     "maxLength": 512,
+     "type": "string"
+    },
+    "severity": {
+     "$ref": "#/$defs/sev"
+    },
+    "title": {
+     "maxLength": 160,
+     "type": "string"
+    },
+    "ts": {
+     "type": "integer"
+    },
+    "type": {
+     "const": "event"
+    },
+    "v": {
+     "const": 1
+    }
+   },
+   "required": [
+    "v",
+    "src",
+    "type",
+    "eid",
+    "kind",
+    "group",
+    "severity",
+    "ts",
+    "title",
+    "link",
+    "fields"
+   ],
+   "type": "object"
+  },
+  "family": {
+   "additionalProperties": false,
+   "properties": {
+    "bad": {
+     "$ref": "#/$defs/count"
+    },
+    "complete": {
+     "type": "boolean"
+    },
+    "included": {
+     "$ref": "#/$defs/count"
+    },
+    "state": {
+     "enum": [
+      "observed",
+      "unknown",
+      "off"
+     ]
+    },
+    "unknown": {
+     "$ref": "#/$defs/count"
+    }
+   },
+   "required": [
+    "state",
+    "complete",
+    "bad",
+    "unknown",
+    "included"
+   ],
+   "type": "object"
+  },
+  "fields": {
+   "additionalProperties": {
+    "anyOf": [
+     {
+      "maxLength": 256,
+      "type": "string"
+     },
+     {
+      "type": "integer"
+     },
+     {
+      "type": "boolean"
+     },
+     {
+      "additionalProperties": {
+       "anyOf": [
+        {
+         "maxLength": 64,
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "maxProperties": 8,
+      "type": "object"
+     }
+    ]
+   },
+   "maxProperties": 16,
+   "type": "object"
+  },
+  "inc": {
+   "pattern": "^[0-9a-f]{16}$",
+   "type": "string"
+  },
+  "key": {
+   "pattern": "^[a-z_]{1,32}/[a-z0-9._-]{1,64}$",
+   "type": "string"
+  },
+  "sev": {
+   "enum": [
+    "info",
+    "warning",
+    "critical"
+   ]
+  },
+  "snapshot": {
+   "properties": {
+    "conditions": {
+     "items": {
+      "$ref": "#/$defs/condition"
+     },
+     "maxItems": 1000,
+     "type": "array"
+    },
+    "families": {
+     "additionalProperties": false,
+     "properties": {
+      "backup": {
+       "$ref": "#/$defs/family"
+      },
+      "cert": {
+       "$ref": "#/$defs/family"
+      },
+      "health": {
+       "$ref": "#/$defs/family"
+      },
+      "host_offline": {
+       "$ref": "#/$defs/family"
+      }
+     },
+     "required": [
+      "backup",
+      "cert",
+      "health",
+      "host_offline"
+     ],
+     "type": "object"
+    },
+    "lease_s": {
+     "maximum": 3600,
+     "minimum": 30,
+     "type": "integer"
+    },
+    "retired": {
+     "type": "boolean"
+    },
+    "rev": {
+     "additionalProperties": false,
+     "properties": {
+      "inc": {
+       "$ref": "#/$defs/inc"
+      },
+      "seq": {
+       "maximum": 9007199254740991,
+       "minimum": 1,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "inc",
+      "seq"
+     ],
+     "type": "object"
+    },
+    "src": {
+     "pattern": "^[a-z2-7]{26}$",
+     "type": "string"
+    },
+    "supersedes": {
+     "items": {
+      "$ref": "#/$defs/inc"
+     },
+     "maxItems": 8,
+     "type": "array",
+     "uniqueItems": true
+    },
+    "truncated": {
+     "type": "boolean"
+    },
+    "ts": {
+     "type": "integer"
+    },
+    "type": {
+     "const": "snapshot"
+    },
+    "unknown": {
+     "items": {
+      "$ref": "#/$defs/key"
+     },
+     "maxItems": 1000,
+     "type": "array"
+    },
+    "v": {
+     "const": 1
+    },
+    "valid_until": {
+     "$ref": "#/$defs/epoch_s"
+    }
+   },
+   "required": [
+    "v",
+    "src",
+    "type",
+    "rev",
+    "supersedes",
+    "ts",
+    "valid_until",
+    "lease_s",
+    "retired",
+    "families",
+    "truncated",
+    "unknown",
+    "conditions"
+   ],
+   "type": "object"
+  },
+  "status": {
+   "properties": {
+    "name": {
+     "maxLength": 64,
+     "type": "string"
+    },
+    "reason": {
+     "enum": [
+      "lwt",
+      "shutdown",
+      "retired"
+     ]
+    },
+    "status": {
+     "enum": [
+      "online",
+      "offline"
+     ]
+    },
+    "type": {
+     "const": "status"
+    },
+    "v": {
+     "const": 1
+    },
+    "version": {
+     "maxLength": 32,
+     "type": "string"
+    }
+   },
+   "required": [
+    "v",
+    "src",
+    "type",
+    "status"
+   ],
+   "type": "object"
+  }
+ },
+ "$id": "https://evershell.dev/schemas/evershell-mqtt-v1.schema.json",
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "description": "The topic selects the schema: <prefix>/<src>/snapshot -> #/$defs/snapshot, <prefix>/<src>/events/<kind> -> #/$defs/event, <prefix>/<src>/status -> #/$defs/status. The semantic checks of KLOPOT-MQTT-INPUT.md §3.2 apply on top. Identical to the schema in KLOPOT-MQTT-INPUT.md §3.2 (tests/mqtt_contract_test.py keeps them equal).",
+ "title": "EverShell event publishing over MQTT, schema version 1"
+}

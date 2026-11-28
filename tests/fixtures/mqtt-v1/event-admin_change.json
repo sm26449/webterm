@@ -1,0 +1,1 @@
+{"eid":"01JD0000000000000000000001","fields":{"email":"","ip":"","user_id":7,"what":"An Owner role was granted","what_key":"owner_granted"},"group":"security","kind":"admin_change","link":"","severity":"critical","src":"abcdefghijklmnopqrstuvwxyz","title":"An Owner role was granted","ts":1795862411000,"type":"event","v":1}

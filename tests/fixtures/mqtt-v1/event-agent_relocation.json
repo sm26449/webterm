@@ -1,0 +1,1 @@
+{"eid":"01JD0000000000000000000003","fields":{"agent_instance":"4f1c2d3e","host":"web-03","host_id":12},"group":"security","kind":"agent_relocation","link":"","severity":"critical","src":"abcdefghijklmnopqrstuvwxyz","title":"The agent of web-03 moved to another machine","ts":1795862413000,"type":"event","v":1}

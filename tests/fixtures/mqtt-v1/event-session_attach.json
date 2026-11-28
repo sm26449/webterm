@@ -1,0 +1,1 @@
+{"eid":"01JD0000000000000000000012","fields":{"browser":"firefox","email":"","host":"web-03","host_id":12,"ip":"","os":"linux","user_id":7},"group":"account","kind":"session_attach","link":"","severity":"warning","src":"abcdefghijklmnopqrstuvwxyz","title":"A session was attached from a new place","ts":1795862422000,"type":"event","v":1}

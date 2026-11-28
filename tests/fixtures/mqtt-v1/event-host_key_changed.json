@@ -1,0 +1,1 @@
+{"eid":"01JD0000000000000000000006","fields":{"fingerprint":"SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","host":"web-03","host_id":12},"group":"security","kind":"host_key_changed","link":"","severity":"critical","src":"abcdefghijklmnopqrstuvwxyz","title":"The SSH host key of web-03 changed","ts":1795862416000,"type":"event","v":1}
