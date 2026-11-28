@@ -243,6 +243,14 @@ def contract_tests():
     pc2._sock = fs4
     pc2._packet_read()
     check("…a packet within the limit is read normally", 100 in fs4.recv_sizes and not pc2.wt_inbound_refused)
+    # L3: plafonul se aplică pachetului ÎNTREG (antet fix inclus): 16382 de rest = 16385 octeţi
+    for rem, refuse in ((16382, True), (16380, False)):
+        pcx = mqttlink._PinnedClient("evershell-l3", 8)
+        fsx = FakeSock(b"\x30" + mqtt_peer.varint(rem))
+        pcx._sock = fsx
+        pcx._packet_read()
+        check("inbound guard on the full packet: remaining %d → %s" % (rem, "refused" if refuse else "read"),
+              pcx.wt_inbound_refused == refuse, fsx.recv_sizes)
 
 
 # ── 2. validation and the address policy ──────────────────────────────────────
@@ -700,6 +708,138 @@ async def peer_tests(logbuf):
     await peer.stop()
 
 
+async def review_tests(logbuf):
+    """Phase-1 review fixes: M2 (a supervisor that cannot die silently), L1, L2, L4, L5."""
+    print("── review fixes (supervisor guard, abandonment, deadline, refusals, latch)")
+    from app import syshealth
+    peer = await mqtt_peer.Peer().start()
+    MAP["broker.test"] = ["127.0.0.1"]
+    mqttlink.CONNECT_DEADLINE = 3.0
+    await set_route(peer.port, ca=peer.ca_pem)
+
+    # M2: o excepţie într-un pas nu opreşte supervizorul
+    lk = await new_link()
+    orig_connect = lk._connect
+    boom = {"n": 0}
+
+    async def failing(*a, **k):
+        if boom["n"] < 2:
+            boom["n"] += 1
+            raise RuntimeError("injected " + SENTINEL)
+        return await orig_connect(*a, **k)
+    lk._connect = failing
+    await until(lambda: boom["n"] >= 2 and lk.status()["connected"], timeout=6)
+    check("M2: an exception in a step is logged by type, the supervisor keeps going and connects",
+          boom["n"] == 2 and lk.status()["connected"] and "supervisor step failed (RuntimeError)" in logbuf.getvalue()
+          and SENTINEL not in logbuf.getvalue(), lk.status())
+    saved = mqttlink.LINK
+    mqttlink.LINK = lk
+    try:
+        r_ok = await syshealth.c_mqtt()
+        lk._task.cancel()                          # supervizorul mort (simulat)
+        try:
+            await lk._task
+        except BaseException:
+            pass
+        lk._conn.ready = False
+        lk.state = "backoff"
+        r_dead = await syshealth.c_mqtt()
+    finally:
+        mqttlink.LINK = saved
+    check("M2: alerts.mqtt ok while connected", r_ok is not None and r_ok.key == "mqtt_ok", r_ok)
+    check("M2: enabled with a dead supervisor → alerts.mqtt critical", r_dead is not None
+          and r_dead.severity == "critical" and r_dead.key == "mqtt_supervisor_down", r_dead)
+    lk._task = None
+    await stop(lk)
+
+    # L4: orice refuz ≥ 0x80 pe status
+    peer.script.puback = lambda pub: 0x97 if pub["topic"].endswith("/status") else 0
+    lk = await new_link()
+    await until(lambda: lk.status_refused, timeout=5)
+    check("L4: a status PUBACK 0x97 (quota) counts as status_refused", lk.status_refused)
+    peer.script.puback = lambda pub: 0
+    await stop(lk)
+
+    # L2: termenul total — un peer care nu termină handshake-ul e oprit la termen, nu per recv
+    mqttlink.CONNECT_DEADLINE = 1.0
+    peer.script.stall_tls = True
+    lk = await new_link()
+    t0 = time.monotonic()
+    await until(lambda: lk.last_error, timeout=4)
+    took = time.monotonic() - t0
+    check("L2: a stalled handshake ends at the attempt deadline", lk.last_error in ("timeout", "tls")
+          and took < 2.5, (lk.last_error, took))
+    await stop(lk)
+    peer.script.stall_tls = False
+    await until(lambda: not lk.worker.busy, timeout=4)
+
+    # L1: o oprire în timpul încercării o abandonează; socketul târziu e închis de worker
+    gate = threading.Event()
+    orig_build = mqttlink._PinnedClient._wt_build
+    att = {}
+
+    def slow_build(self, deadline):
+        gate.wait(10)
+        return orig_build(self, time.monotonic() + 3)
+    mqttlink._PinnedClient._wt_build = slow_build
+    mqttlink.CONNECT_DEADLINE = 5.0
+    lk = await new_link()
+    await until(lambda: lk._attempt is not None, timeout=3)
+    att["a"] = lk._attempt
+    n_conn, n_closed = len(peer.connects), peer.closed
+    await stop(lk)
+    gate.set()
+    await until(lambda: peer.closed > n_closed, timeout=4)
+    mqttlink._PinnedClient._wt_build = orig_build
+    check("L1: a cancelled attempt is abandoned and its late socket closed, never registered",
+          att["a"] is not None and att["a"].abandoned and len(peer.connects) == n_conn and peer.closed > n_closed,
+          (att, len(peer.connects), n_conn))
+    await until(lambda: not lk.worker.busy, timeout=4)
+    mqttlink.CONNECT_DEADLINE = 3.0
+
+    # L5: preluările unei rute vechi nu contează; un zăvor nescris = tot coliziune
+    lk = fast(mqttlink.Link())
+    lk._takeovers.extend([time.monotonic()] * 2)
+    lk._takeover_route = ("old", "")
+    lk._wake = asyncio.Event()
+    await set_route(peer.port, ca=peer.ca_pem, enabled=False)
+    await lk._step()
+    check("L5: a route change clears the takeover count", len(lk._takeovers) == 0)
+    rev = await set_route(peer.port, ca=peer.ca_pem)
+    orig_exec = db.execute
+
+    async def failing_exec(sql, *a):
+        if "collision_rev=rev" in sql:
+            raise RuntimeError("disk full (injected)")
+        return await orig_exec(sql, *a)
+    db.execute = failing_exec
+    try:
+        await lk._latch(await mqttlink.load_route())
+    finally:
+        db.execute = orig_exec
+    d = await lk._step()
+    check("L5: a latch that could not be stored still stops reconnecting (collision, fail closed)",
+          lk.state == "collision" and d is None and lk.connect_paths["supervisor"] == 0, (lk.state, d))
+    check("…cleared by Reconnect", await lk.clear_collision(rev) and lk._latch_unsaved is None)
+
+    # L5: zăvorul rutei din env e legat de valorile ei
+    await db.execute("DELETE FROM mqtt_broker")
+    os.environ.update({"WEBTERM_MQTT_ENABLED": "1", "WEBTERM_MQTT_URL": "mqtts://broker.test:%d" % peer.port})
+    mqttlink.load_env()
+    r1 = await mqttlink.load_route()
+    await db.set_setting(mqttlink.K_ENV_COLLISION, mqttlink.env_digest(r1))
+    latched_before = (await mqttlink.load_route()).latched()
+    os.environ["WEBTERM_MQTT_URL"] = "mqtts://broker2.test:%d" % peer.port
+    mqttlink.load_env()
+    latched_after = (await mqttlink.load_route()).latched()
+    check("L5: the env route's latch applies to the same env values only", latched_before and not latched_after)
+    for k in ("WEBTERM_MQTT_ENABLED", "WEBTERM_MQTT_URL"):
+        os.environ.pop(k, None)
+    mqttlink.load_env()
+    await db.execute("DELETE FROM app_settings WHERE key=?", mqttlink.K_ENV_COLLISION)
+    await peer.stop()
+
+
 async def amain():
     logbuf = io.StringIO()
     h = logging.StreamHandler(logbuf)
@@ -712,6 +852,7 @@ async def amain():
     await mqtthold.derive()
     await mqtthold.ensure_identity()
     await peer_tests(logbuf)
+    await review_tests(logbuf)
     await mqtthold.WRITER.close()
     await db.close()
 

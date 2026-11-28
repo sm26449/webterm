@@ -314,6 +314,86 @@ async def hold_tests(owner, admin):
     C("…the retried decision succeeds", r.status_code == 200 and not mqtthold.STATE["held"])
 
 
+ENV_KEYS = ("WEBTERM_MQTT_ENABLED", "WEBTERM_MQTT_URL", "WEBTERM_MQTT_USERNAME", "WEBTERM_MQTT_PASSWORD")
+
+
+async def env_tests(owner):
+    """Env activation (§11.1, §11.4): only while no settings row exists, never through a hold; the
+    hold decision `copy` stops it for good (a disabled row wins over env), `replaces` resumes it."""
+    print("── env activation and the hold")
+    import socket as _socket
+    real_gai = mqttlink._getaddrinfo
+
+    def no_network(host, port):
+        raise _socket.gaierror("no network in this test")
+    mqttlink._getaddrinfo = no_network
+    try:
+        for k in (mqtthold.K_ID, mqtthold.K_BINDING, mqtthold.K_LINEAGE, mqttlink.K_ENV_COLLISION):
+            await db.execute("DELETE FROM app_settings WHERE key=?", k)
+        await db.execute("DELETE FROM mqtt_broker")
+        if receipt_path().exists():
+            receipt_path().unlink()
+        os.environ.update({"WEBTERM_MQTT_ENABLED": "1", "WEBTERM_MQTT_URL": "mqtt://broker.example.org"})
+        mqttlink.load_env()
+        C("invalid env (mqtt://) is not used and recorded", mqttlink.ENV["route"] is None
+          and mqttlink.ENV["error"] == "settings.mqttTlsRequired", mqttlink.ENV)
+        os.environ.update({"WEBTERM_MQTT_URL": "mqtts://broker.example.org", "WEBTERM_MQTT_USERNAME": "evershell",
+                           "WEBTERM_MQTT_PASSWORD": SENTINEL})
+        mqttlink.load_env()
+        await restart()
+        route = await mqttlink.load_route()
+        C("no settings row → the env route is used", route is not None and route.env and route.enabled)
+
+        async def one_step():
+            lk = mqttlink.Link()
+            lk._wake = asyncio.Event()
+            await lk._step()
+            return lk
+        lk = await one_step()
+        new_id = await db.get_setting(mqtthold.K_ID)
+        C("env activation creates the deployment id (and binding) and attempts a connection",
+          mqtthold.valid_mqtt_id(new_id) and lk.connect_paths["supervisor"] == 1 and lk.last_error == "dns",
+          (new_id, lk.connect_paths, lk.last_error))
+        C("…the binding names that id", json.loads(await db.get_setting(mqtthold.K_BINDING))["id"] == new_id)
+
+        rid = backup.write_receipt("9" * 32, "legacy")
+        st = await restart()
+        lk = await one_step()
+        C("env route under a receipt → held, no attempt at all", st["held"] and lk.state == "held"
+          and lk.connect_paths["supervisor"] == 0 and lk.worker.sockets_opened == 0, (lk.state, lk.connect_paths))
+        await db.set_setting(mqttlink.K_ENV_COLLISION, "stale-latch")
+        r = await owner.post("/api/settings/mqtt/hold", json={"hold_rev": rid, "decision": "copy",
+                                                               "current_password": U.OWNER_PW})
+        C("decision copy with an env-only route → 200", r.status_code == 200, r.text[:200])
+        row = await db.fetchone("SELECT * FROM mqtt_broker WHERE id=1")
+        C("M1: copy writes a DISABLED settings row (settings win over env wholesale), no credentials",
+          row is not None and not row["enabled"] and row["username"] is None and row["password_encrypted"] is None,
+          dict(row) if row else None)
+        C("M1: copy clears the env collision latch", await db.get_setting(mqttlink.K_ENV_COLLISION) is None)
+        route = await mqttlink.load_route()
+        lk = await one_step()
+        C("M1: after copy the env route no longer connects (state disabled, no attempt)",
+          route is not None and not route.env and not route.enabled and lk.state == "disabled"
+          and lk.connect_paths["supervisor"] == 0, (route, lk.state, lk.connect_paths))
+        C("M1: the copy got a new deployment id", await db.get_setting(mqtthold.K_ID) != new_id)
+
+        # replaces: publicarea reia „cum era configurată” — ruta din env (fără rând)
+        await db.execute("DELETE FROM mqtt_broker")
+        rid2 = backup.write_receipt("8" * 32, "legacy")
+        await restart()
+        r = await owner.post("/api/settings/mqtt/hold", json={"hold_rev": rid2, "decision": "replaces",
+                                                               "original_stopped": True, "current_password": U.OWNER_PW})
+        lk = await one_step()
+        C("replaces with an env-only route: publishing resumes as configured (env route, attempt made)",
+          r.status_code == 200 and not mqtthold.STATE["held"] and lk.connect_paths["supervisor"] == 1
+          and await db.fetchone("SELECT 1 FROM mqtt_broker") is None, (r.status_code, lk.connect_paths))
+    finally:
+        mqttlink._getaddrinfo = real_gai
+        for k in ENV_KEYS:
+            os.environ.pop(k, None)
+        mqttlink.load_env()
+
+
 async def amain():
     logbuf = io.StringIO()
     h = logging.StreamHandler(logbuf)
@@ -325,6 +405,7 @@ async def amain():
     admin = await U.login("admin@x.co")
     await routes_tests(owner, admin)
     await hold_tests(owner, admin)
+    await env_tests(owner)
     C("sentinel: the broker password is in no log line", SENTINEL not in logbuf.getvalue())
     await mqtthold.WRITER.close()
     await db.close()

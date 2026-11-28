@@ -1470,21 +1470,30 @@ def receipt_tests():
 
     # o scriere eşuată ridică şi lasă jurnalul `committed` (boot-ul se opreşte şi reia)
     backup.stage_restore(blob, PASS, keys=hk)
-    orig = backup._atomic_write
+    orig = backup._publish_receipt
 
     def boom(*a, **kw):
         raise OSError("injected receipt write failure")
-    backup._atomic_write = boom
+    backup._publish_receipt = boom
     try:
         raised = refused(lambda: backup.apply_pending_restore(keys=hk), OSError)
     finally:
-        backup._atomic_write = orig
+        backup._publish_receipt = orig
         hk = host_keys(K["mk"])
     check("receipt: scriere eşuată → apply ridică, flagul rămâne `committed`",
           raised and flag_doc()["state"] == "committed")
     backup.apply_pending_restore(keys=hk)
     hk = host_keys(K["mk"])
     check("receipt: …şi reluarea o scrie", backup.read_receipt()["kind"] == "parsed" and nothing_staged())
+    # L6: un symlink plantat la numele temporar nu e urmat (O_NOFOLLOW după unlink)
+    target = os.path.join(ROOT, "planted-target")
+    with open(target, "wb") as f:
+        f.write(b"keep")
+    os.symlink(target, str(config.DATA_DIR / (backup.RECEIPT_NAME + backup.TMP_SUFFIX)))
+    backup.write_receipt("f" * 32, "protected")
+    check("receipt: a symlink planted at the tmp name is replaced, its target untouched",
+          open(target, "rb").read() == b"keep" and backup.read_receipt()["doc"]["apply"] == "f" * 32
+          and not os.path.lexists(str(config.DATA_DIR / (backup.RECEIPT_NAME + backup.TMP_SUFFIX))))
 
     # excluderi: nu e un nume al formatului nou, nu intră în snapshot-uri / arhive
     check("receipt: nu e nume rezervat (keys.is_reserved_name)",
