@@ -632,3 +632,21 @@ PRs on `feat/mqtt-events`; nothing ships before all five and the independent sec
 7. The pinned dial overrides paho's private `_create_socket_connection` (contract-tested): accept,
    or rely on TLS name verification alone? 8. `--with-mqtt` turns publishing on at once, or only
    prepares the broker?
+
+### 16.1 Answers (Stefan, 2026-11-28)
+
+These settle §16 and win over any earlier section that differs.
+
+1. The bundled broker also uses `mqtts://` (TLS from the generated CA). There is one rule: no
+   plain `mqtt://` anywhere.
+2. The retained `ok` expiry is fixed at 7 days in 3.9.0 (not a setting).
+3. Defaults: host names on; account emails and client IPs off.
+4. Muted conditions are still published, with `muted: true`. The state stays true and consumers
+   decide what to do with it.
+5. The in-memory event queue is accepted. State is complete regardless, and events also reach the
+   existing channels (email, in-app). A crash can lose unsent events without a count; this is
+   documented.
+6. A prefix-level ACL on the bundled broker is accepted (one EverShell per bundled broker).
+7. The pinned dial through paho's `_create_socket_connection` is accepted: version-pinned, with a
+   contract test that fails on a paho upgrade that changes it.
+8. `--with-mqtt` only prepares the broker. Publishing is enabled by an Owner in Settings.
