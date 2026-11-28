@@ -590,6 +590,26 @@ CREATE TABLE IF NOT EXISTS mqtt_broker (
     collision_rev INTEGER,
     managed_dest TEXT
 );
+-- mqtt_handoff (3.9, EVENT-PUBLISHING.md §11.3): retragerea unei destinaţii abandonate (mutare sau
+-- dezactivare), O operaţie persistată: rândul îngheaţă tot ce-i trebuie retragerii (destinaţia veche,
+-- credenţialele ca *_encrypted, CA-ul), comis FULL împreună cu ruta nouă; rezultatul (done / failed)
+-- se comite tot FULL, cu ştergerea credenţialelor. Stările terminale (done, failed, dismissed,
+-- restored, voided) au mereu coloanele de credenţiale NULL; se păstrează cele mai noi 20.
+CREATE TABLE IF NOT EXISTS mqtt_handoff (
+    op_id TEXT PRIMARY KEY,                     -- 128 biţi aleatori, hex
+    mqtt_id TEXT NOT NULL,                      -- id-ul de deployment sub care s-a creat
+    from_rev INTEGER NOT NULL,
+    to_rev INTEGER NOT NULL,
+    old_url TEXT NOT NULL,
+    old_prefix TEXT NOT NULL,
+    old_username_encrypted TEXT,
+    old_password_encrypted TEXT,
+    old_ca_pem TEXT,
+    state TEXT NOT NULL DEFAULT 'pending',      -- pending | done | failed | dismissed | restored | voided
+    code TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    finished_at REAL
+);
 """
 
 # additive migrations for DBs created by an older version

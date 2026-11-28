@@ -22,7 +22,8 @@ The decision commits through **the writer**: one dedicated SQLite connection wit
 `synchronous=FULL` and `BEGIN IMMEDIATE` (the shared connection is NORMAL and shared by every
 coroutine, so `db.transaction()` is not for this), used from one coroutine at a time under
 `WRITER.lock`. Order (serialized under that lock): decision commit → re-read the receipt and unlink
-it only if its identity is still the resolved one → (phase 2: lineage) → the supervisor is told.
+it only if its identity still is the resolved one → the supervisor is told, and its first
+connect commits the new incarnation (`mqttevents.ensure_incarnation`, under the same lock).
 
 INV-15 (docs/design/INVARIANTS.md): a restored or moved instance does not connect to the broker until
 an Owner decides; every boot re-derives the hold; nothing here is cached across processes.
@@ -116,9 +117,14 @@ async def _json_setting(key: str):
 # ── the writer (§12.1) ──────────────────────────────────────────────────────
 
 
+class StaleWrite(Exception):
+    """A guarded statement of a writer transaction changed no row: rolled back, nothing stored."""
+
+
 class Writer:
     """One dedicated SQLite connection, synchronous=FULL, BEGIN IMMEDIATE; used only for the hold
-    decision and (phase 2) the lineage commit, under `lock`. Any failure raises (fail closed)."""
+    decision, the lineage commit (mqttevents) and the route revisions with their handoff
+    (mqtt_api, mqttlink), under `lock`. Any failure raises (fail closed)."""
 
     def __init__(self):
         self.lock = asyncio.Lock()
@@ -145,16 +151,20 @@ class Writer:
             conn, self._conn = self._conn, None
             await conn.close()
 
-    async def commit(self, statements) -> None:
-        """Every (sql, args) of `statements` in one BEGIN IMMEDIATE … COMMIT (FULL)."""
+    async def commit(self, statements, require=()) -> None:
+        """Every (sql, args) of `statements` in one BEGIN IMMEDIATE … COMMIT (FULL). Each index in
+        `require` must change at least one row, else the whole transaction rolls back and
+        `StaleWrite` is raised (a guarded write lost to a concurrent one)."""
         if not self.lock.locked():
             raise RuntimeError("the MQTT writer is used only under its lock")
         await self.open()
         conn = self._conn
         await conn.execute("BEGIN IMMEDIATE")
         try:
-            for sql, args in statements:
-                await conn.execute(sql, tuple(args))
+            for i, (sql, args) in enumerate(statements):
+                cur = await conn.execute(sql, tuple(args))
+                if i in require and (cur.rowcount or 0) < 1:
+                    raise StaleWrite("a guarded MQTT write changed nothing")
             await conn.execute("COMMIT")
         except BaseException:
             try:
@@ -165,6 +175,12 @@ class Writer:
 
 
 WRITER = Writer()
+
+
+HANDOFF_KEEP = 20                     # §11.3: cel mult cele mai noi 20 de rânduri terminale
+PRUNE_HANDOFFS_SQL = ("DELETE FROM mqtt_handoff WHERE state != 'pending' AND op_id NOT IN "
+                      "(SELECT op_id FROM mqtt_handoff WHERE state != 'pending' "
+                      "ORDER BY created_at DESC, op_id DESC LIMIT ?)", (HANDOFF_KEEP,))
 
 
 def set_setting_sql(key: str, value) -> tuple:
@@ -327,7 +343,18 @@ async def decide(decision: str, hold_rev: str, original_inc: str = "", on_decide
         ident = st["hold_rev"] if "receipt" in st["reasons"] else ""
         if ident:
             stmts.append(set_setting_sql(K_RESOLVED, ident))
-        # phase 2 (§11.3): restored `mqtt_handoff` rows → restored / voided, in this same commit
+        # §11.3 / §12.2 (T-H3): retragerile restaurate NU rulează niciodată singure. Orice decizie
+        # le pune în carantină (`restored`, curăţare manuală) şi le şterge credenţialele, în ACEEAŞI
+        # tranzacţie; o copie le anulează pe toate (`voided`): o copie nu retrage niciodată
+        # destinaţiile originalului, nici manual de aici.
+        now = time.time()
+        if decision == "copy":
+            stmts.append(("UPDATE mqtt_handoff SET state='voided', old_username_encrypted=NULL, "
+                          "old_password_encrypted=NULL, finished_at=COALESCE(finished_at, ?)", (now,)))
+        else:
+            stmts.append(("UPDATE mqtt_handoff SET state='restored', code='restored', old_username_encrypted=NULL, "
+                          "old_password_encrypted=NULL, finished_at=? WHERE state='pending'", (now,)))
+        stmts.append(PRUNE_HANDOFFS_SQL)
         await WRITER.commit(stmts)
         _decided_this_boot["done"] = True
         unlink_failed = False

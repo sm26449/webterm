@@ -38,7 +38,7 @@ import time
 from typing import Optional
 from urllib.parse import urlparse
 
-from . import audit, config, db, email_alerts
+from . import audit, config, db, email_alerts, fwddomain, mqttevents
 
 log = logging.getLogger("webterm")
 
@@ -452,6 +452,20 @@ async def check_all(forward_domain: str = "") -> dict:
             items[t["name"]] = item
         _status["items"] = items
         _status["checked_at"] = now
+        # 3.9 (EVENT-PUBLISHING.md §6.1, §7.1): fiecare nume scanat, ÎNAINTEA dedup-ului de alertă. O
+        # sondă eşuată (`error`, inclusiv timeout) e `unknown`: inaccesibil nu înseamnă expirat
+        for item in items.values():
+            subj = mqttevents.cert_subject(item["name"])
+            st = item.get("state")
+            if st == "error":
+                mqttevents.observe("cert", subj, "unknown")
+            elif st in ("expiring", "expiring_soon", "expired", "default", "mismatch"):
+                mqttevents.observe("cert", subj, "bad", "warning" if st in ("expiring", "expiring_soon") else "critical",
+                                   args={"name": item["name"], "scope": item.get("role", ""), "cert_state": st,
+                                         "days_left": int(item.get("days_left") or 0)})
+            else:
+                mqttevents.observe("cert", subj, "good")
+        mqttevents.pass_done("cert")
         try:
             store = await _load_alerts()
             for n in [n for n in store if n not in items]:
@@ -466,6 +480,14 @@ async def check_all(forward_domain: str = "") -> dict:
         except Exception:                   # noqa: BLE001 — the status must still update
             log.exception("certmon: alerting failed")
         return status()
+
+
+async def _mqtt_cert_authority():
+    """`cert` (§6.1): every monitored name, as the first 128 bits of its sha256."""
+    return [mqttevents.cert_subject(t["name"]) for t in targets(fwddomain.forward_domain())]
+
+
+mqttevents.register_authority("cert", _mqtt_cert_authority)
 
 
 def status() -> dict:

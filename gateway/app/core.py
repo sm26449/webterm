@@ -30,7 +30,7 @@ from typing import Dict, Optional, Set
 import asyncssh
 import telnetlib3
 
-from . import authz, bgtasks, config, conntypes, db, email_alerts, osc133, push, security, signing, telnet, txhub
+from . import authz, bgtasks, config, conntypes, db, email_alerts, mqttevents, osc133, push, security, signing, telnet, txhub
 
 log = logging.getLogger("webterm")
 
@@ -3628,6 +3628,10 @@ async def sweep_hosts_offline() -> None:
     de auditul extern (2026-08-06). Sursa de adevăr e `last_heartbeat`, nu prezenţa unui
     obiect în RAM: gateway-ul tocmai repornit n-are conexiuni, dar hosturile sunt vii."""
     now = time.time()
+    # 3.9 (EVENT-PUBLISHING.md §7.2): trecerea e numărată pentru snapshot doar după graţia de pornire
+    # (HEARTBEAT_STALE de la pornirea procesului); până atunci un host fără heartbeat în procesul ăsta
+    # e `unknown`, nu offline
+    graced = mqttevents.startup_grace_over()
     try:
         rows = await db.fetchall(
             "SELECT id, name, last_heartbeat, uninstalled_at, alerts_muted, offline_notified "
@@ -3641,6 +3645,15 @@ async def sweep_hosts_offline() -> None:
                 continue                    # niciodată conectat: nu e o cădere, e o neînrolare
             silent = now - hb
             muted = bool(row["alerts_muted"])
+            # §7.1: observaţia ÎNAINTEA mute-ului şi a dedup-ului de email (un mute nu face absent un rău)
+            if not graced and hb < mqttevents.PROCESS_START_WALL:
+                mqttevents.observe("host_offline", row["id"], "unknown")
+            elif silent > config.HEARTBEAT_STALE:
+                mqttevents.observe("host_offline", row["id"], "bad", "warning", muted=muted, since=int(hb),
+                                   args={"host_id": int(row["id"]), "host": row["name"] or "",
+                                         "reason": "uninstalled" if row["uninstalled_at"] else "silent"})
+            else:
+                mqttevents.observe("host_offline", row["id"], "good")
             # `offline_notified` = am TRIMIS deja alerta de cădere (deci datorăm una de revenire).
             # Persistat în DB (o repornire de gateway nu re-trimite pentru hosturi tăcute), cu un
             # backstop în RAM: dacă UPDATE-ul de mai jos pică (disc plin, DB blocată — exact regimul
@@ -3666,6 +3679,18 @@ async def sweep_hosts_offline() -> None:
                 await db.execute("UPDATE hosts SET offline_notified=0 WHERE id=?", row["id"])
         except Exception:                   # noqa: BLE001 — un host cu probleme nu-i blochează pe ceilalţi
             continue
+    if graced:
+        mqttevents.pass_done("host_offline")
+
+
+async def _mqtt_hosts_authority():
+    """host_offline (§6.1): every agent host that ever sent a heartbeat."""
+    rows = await db.fetchall("SELECT id FROM hosts WHERE " + conntypes.SQL_IS_AGENT +
+                             " AND last_heartbeat IS NOT NULL AND last_heartbeat > 0")
+    return [str(r["id"]) for r in rows]
+
+
+mqttevents.register_authority("host_offline", _mqtt_hosts_authority)
 
 
 async def sweep_stale_sessions() -> None:
@@ -3820,6 +3845,9 @@ async def purge_host(host_id: int, *, _depth: int = 0) -> None:
     replacements.pop(host_id, None)
     _dial_locks.pop(host_id, None)
     _offline_alerted_ram.discard(host_id)
+    # 3.9 (§7.2): hostul a ieşit din autoritate; o reîmprospătare începută ACUM îl confirmă plecat,
+    # deci dispare din snapshot (revenire prin absenţă) fără să aştepte cele 10 minute
+    mqttevents.observe("host_offline", host_id, "gone")
 
 
 async def prune_split_views() -> int:

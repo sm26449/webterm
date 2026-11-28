@@ -44,7 +44,7 @@ from typing import Awaitable, Callable, Optional
 
 # INV-10 (docs/design/INVARIANTS.md): gateway-ul nu capătă puteri noi pe host: detectează, anunță, recomandă comanda.
 from . import (agentca, alert_history, backup, bootkeys, config, conntypes, ctlsock, db, edgeguard, edgemtls, erasure,
-               migration, fwddomain, healthcmd, hoststatus, mqtthold, mqttlink, owners)
+               migration, fwddomain, healthcmd, hoststatus, mqttevents, mqtthold, mqttlink, owners)
 
 log = logging.getLogger("webterm")
 
@@ -178,6 +178,12 @@ MESSAGES = {
     "mqtt_receipt_unlink": "The resolved restore receipt could not be removed; it is removed at the next start",
     "mqtt_supervisor_down": "Event publishing (MQTT) is on, but its connection supervisor is not running",
     "mqtt_ok": "Event publishing (MQTT) is connected",
+    "mqtt_lineage_failed": "Event publishing (MQTT) cannot store this process's incarnation, so it does not connect",
+    "mqtt_snapshot_refused": "The MQTT broker refuses EverShell's snapshot publish (not authorized)",
+    "mqtt_snapshot_limit": "The MQTT broker's maximum packet size cannot hold even an empty snapshot: nothing is published",
+    "mqtt_not_retired": "{count} old MQTT destination(s) were not retired: clean them up by hand, then dismiss",
+    "mqtt_handoff_blocked": "An MQTT destination retirement belongs to another deployment id and does not run",
+    "mqtt_incomplete": "The MQTT snapshot has been incomplete for over 10 minutes: {families}",
     "no_channel": "No external alert channel (email or webhook) is configured",
     "channel_ok": "An external alert channel is configured",
     "agents_outdated": "{count} agent(s) have been behind v{version} for more than {days} days",
@@ -619,15 +625,24 @@ async def c_delivery() -> Optional[Result]:
 
 
 async def c_mqtt() -> Optional[Result]:
-    """alerts.mqtt (EVENT-PUBLISHING.md §11.5). None when publishing is disabled (phase 2 adds the
-    unresolved-retirement warning, shown also when disabled)."""
+    """alerts.mqtt (EVENT-PUBLISHING.md §11.5). None when publishing is disabled and no retirement
+    is unresolved (an old destination that was not retired warns even with publishing off)."""
     st = mqttlink.LINK.status()
     if st["env_error"] and not await db.fetchone("SELECT 1 FROM mqtt_broker WHERE id=1"):
         return Result("critical", "mqtt_env_invalid", {"code": st["env_error"]}, rec="fix_mqtt",
                       action="settings:notifications")
     route = await mqttlink.load_route()
+    # §11.3 / §11.5: o destinaţie veche neretrasă avertizează şi cu publicarea oprită
+    row = await db.fetchone("SELECT COUNT(*) AS n FROM mqtt_handoff WHERE state IN ('failed','restored')")
+    unretired = int(row["n"]) if row else 0
+    late = None
+    if unretired:
+        late = Result("warning", "mqtt_not_retired", {"count": unretired}, rec="fix_mqtt",
+                      action="settings:notifications")
+    elif st["handoff_blocked"]:
+        late = Result("warning", "mqtt_handoff_blocked", rec="fix_mqtt", action="settings:notifications")
     if route is None or not route.enabled:
-        return None
+        return late
     hold = mqtthold.STATE
     if hold.get("held") or not hold.get("derived"):
         if hold.get("unreadable"):
@@ -642,6 +657,12 @@ async def c_mqtt() -> Optional[Result]:
         return Result("critical", "mqtt_collision", rec="mqtt_reconnect", action="settings:notifications")
     if st["status_refused"]:
         return Result("critical", "mqtt_status_refused", rec="fix_mqtt", action="settings:notifications")
+    if st["lineage_failed"]:
+        return Result("critical", "mqtt_lineage_failed", rec="fix_mqtt", action="settings:notifications")
+    if st["snapshot"]["refused"]:
+        return Result("critical", "mqtt_snapshot_refused", rec="fix_mqtt", action="settings:notifications")
+    if st["snapshot"]["broker_limit"]:
+        return Result("critical", "mqtt_snapshot_limit", rec="fix_mqtt", action="settings:notifications")
     if not st["connected"] and st["last_error"] in mqttlink.PERMANENT_ERRORS:
         return Result("critical", "mqtt_refused", {"code": st["last_error"]}, rec="fix_mqtt",
                       action="settings:notifications")
@@ -651,6 +672,11 @@ async def c_mqtt() -> Optional[Result]:
                       rec="fix_mqtt", action="settings:notifications")
     if st["connect_stuck"]:
         return Result("warning", "mqtt_connect_stuck", rec="fix_mqtt", action="settings:notifications")
+    if late is not None:
+        return late
+    slow = mqttevents.incomplete_too_long()
+    if slow and st["connected"]:
+        return Result("warning", "mqtt_incomplete", {"families": ", ".join(slow)}, action="settings:notifications")
     if hold.get("unlink_failed"):
         return Result("warning", "mqtt_receipt_unlink", action="settings:notifications")
     if st["cert_not_after"]:
@@ -1492,9 +1518,62 @@ def _is_muted(row: dict, now: float) -> bool:
     return mu > now
 
 
+# ── 3.9: the `health` family of the MQTT snapshot (EVENT-PUBLISHING.md §6.1) ─────────────────
+# Un singur proprietar per subiect: certs.* → familia `cert` (certmon), backup.* → `backup` (tick-ul de
+# backup), iar verificările care au propriul canal de alertă sau sunt despre publicare nu se publică.
+MQTT_NOT_HEALTH = frozenset({"signing.state", "agents.update_blocked", "update.available", "alerts.mqtt"})
+_MQTT_TIER_WINDOW = {"fast": 120.0, "config": 2 * HOURLY, "hourly": 2 * HOURLY, "daily": 2 * DAILY}
+
+
+def mqtt_family_of(check_id: str) -> Optional[str]:
+    if check_id.startswith("certs."):
+        return "cert"
+    if check_id.startswith("backup."):
+        return "backup"
+    if check_id in MQTT_NOT_HEALTH:
+        return None
+    return "health"
+
+
+def _mqtt_title(res: Result) -> str:
+    """The check's FIXED message with only its integer parameters (§5.2): a template that needs a
+    text parameter falls back to a generic line, so no free text reaches the broker."""
+    ints = {k: v for k, v in (res.params or {}).items() if isinstance(v, int) and not isinstance(v, bool)}
+    try:
+        return MESSAGES.get(res.key, "").format(**ints)
+    except (KeyError, IndexError, ValueError):
+        return ""
+
+
+def _mqtt_observe(check: Check, res: Optional[Result], row: dict, now: float) -> None:
+    """§7.1: what the check just measured, BEFORE the mute / transition gate of _maybe_alert."""
+    if mqtt_family_of(check.id) != "health":
+        return
+    window = _MQTT_TIER_WINDOW.get(check.tier, 120.0)
+    if res is None:
+        mqttevents.observe("health", check.id, "good", window=window)   # nu se aplică acum = nimic rău
+    elif res.key == "check_failed":
+        mqttevents.observe("health", check.id, "unknown", window=window)  # nu a putut rula
+    elif RANK.get(res.severity, 0) >= RANK["warning"]:
+        mqttevents.observe("health", check.id, "bad", res.severity, kind=check.kind, window=window,
+                           muted=_is_muted(row, now), since=int(row.get("first_failed_at") or now),
+                           args={"title": _mqtt_title(res), "params": dict(res.params or {})})
+    else:
+        mqttevents.observe("health", check.id, "good", window=window)
+
+
+async def _mqtt_health_authority():
+    """`health` (§6.1): every check of the catalogue it owns."""
+    return [c.id for c in CHECKS if mqtt_family_of(c.id) == "health"]
+
+
+mqttevents.register_authority("health", _mqtt_health_authority)
+
+
 async def _apply(check: Check, res: Optional[Result], now: float) -> None:
     """Store one result, then alert on the transition (never for a muted check)."""
     if res is None:
+        _mqtt_observe(check, None, {}, now)
         if check.id in _rows:
             _rows.pop(check.id, None)
             _persisted_at.pop(check.id, None)
@@ -1545,6 +1624,7 @@ async def _apply(check: Check, res: Optional[Result], now: float) -> None:
             row.update(muted_until=0, muted_sig=None, muted_by=None)
     elif float(row.get("muted_until") or 0) > 0 and float(row["muted_until"]) <= now:
         row.update(muted_until=0, muted_sig=None, muted_by=None)
+    _mqtt_observe(check, res, row, now)
     alerted = await _maybe_alert(check, res, row, now)
     _rows[check.id] = row
     # `params` alone (a measurement moved, the signature did not) is not worth a write every

@@ -26,7 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import backup, backup_dest, config, db, email_alerts, erasure, security
+from . import backup, backup_dest, config, db, email_alerts, erasure, mqttevents, security
 
 log = logging.getLogger("webterm")
 
@@ -322,6 +322,23 @@ def _is_direct(provider: str) -> bool:
     return provider in ("sftp", "ftps")
 
 
+def target_identity(c: dict) -> str:
+    """3.9 (EVENT-PUBLISHING.md §7.2): which off-host target a result record (K_LAST) belongs to — a
+    hash of provider, host and path (direct) or provider and account (OAuth), never a secret. A
+    record of another target is `unknown` in the snapshot."""
+    if _is_direct(c.get("provider") or ""):
+        return mqttevents.backup_target_identity(c.get("provider"), c.get("host"), c.get("port"), c.get("path"))
+    return mqttevents.backup_target_identity(c.get("provider"), c.get("account") or "", 0, "")
+
+
+def is_connected(c: dict) -> bool:
+    if not c.get("provider"):
+        return False
+    if _is_direct(c["provider"]):
+        return bool(c.get("host") and (c.get("ssh_key") or c.get("password")))
+    return bool(c.get("refresh"))
+
+
 async def _direct_cfg(c: dict) -> dict:
     """Config gata de folosit de backup_dest (secretele deja decriptate din seif)."""
     return {"host": c["host"], "port": c["port"] or (22 if c["provider"] == "sftp" else 21),
@@ -585,7 +602,7 @@ async def upload_backup(data: bytes | None = None, name: str = "") -> str:
         raise CloudError("upload to %s did not finish in %d s" % (c["provider"], UPLOAD_TOTAL_TIMEOUT))
     now = time.time()
     await _set(K_LAST, json.dumps({"ts": now, "ok": True, "name": name,
-                                   "size": len(data), "error": ""}))
+                                   "size": len(data), "error": "", "target": target_identity(c)}))
     # orice succes (manual SAU programat) resetează contorul de eşecuri şi marchează vârsta copiei
     await _set(K_LAST_OK, str(now))
     await _set(K_UPLOAD_FAILS, "0")
@@ -635,7 +652,7 @@ async def upload_scheduled(local_name: str) -> str:
     except Exception as e:                  # noqa: BLE001 — orice eșec e informativ, nu fatal
         log.warning("cloud upload failed: %s", e)
         await _set(K_LAST, json.dumps({"ts": time.time(), "ok": False, "name": local_name,
-                                       "error": str(e)[:300]}))
+                                       "error": str(e)[:300], "target": target_identity(c)}))
         # Eşecul pe calea PROGRAMATĂ era COMPLET tăcut (doar K_LAST pt. UI): OAuth expirat sau
         # passphrase greşit → operatorul crede că are copii off-host pe care nu le are. Alertăm
         # după 2 eşecuri consecutive (un blip de reţea nu deranjează), throttle-uit în email_alerts.

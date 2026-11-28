@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from .errors import ApiError
 from . import (api, audit, authz, backup_api, bootkeys, certmon, config, conntypes, core, ctlsock, db, edgeguard, edgelists, edgemtls,
                deploy_keys_api, docker_api, email_alerts, files_api, forward_api, fwddomain, health,
-               hosts_api, idlesess, mqtt_api, mqtthold, mqttlink, oidc_api, scim, security, services_api, share_api,
+               hosts_api, idlesess, mqtt_api, mqttevents, mqtthold, mqttlink, oidc_api, scim, security, services_api, share_api,
                signing, ssomap, syshealth, txhub, webauthn_api)
 
 logging.basicConfig(level=logging.INFO,
@@ -339,9 +339,17 @@ async def lifespan(app: FastAPI):
         await mqtthold.WRITER.open()
     except Exception as e:                     # noqa: BLE001 — fără scriitor: nicio decizie, nicio conexiune nouă
         log.error("mqtt: the dedicated writer could not be opened (%s)", type(e).__name__)
+    # faza 2: cache-ul autorităţii snapshot-ului (la pornire, la 10 min, la cerere) şi prima citire a
+    # înregistrărilor de backup (§6.1: „read at startup and after each run”)
+    await mqttevents.start()
+    try:
+        await backup_api.observe_backup_records()
+    except Exception as e:                     # noqa: BLE001 — familia rămâne unknown până la tick
+        log.error("mqtt: the backup records could not be observed (%s)", type(e).__name__)
     await mqttlink.LINK.start()
     yield
     await mqttlink.LINK.stop()    # oprire curată: offline + PUBACK, altfel DISCONNECT 0x04 (Will)
+    await mqttevents.stop()
     await mqtthold.WRITER.close()
     await ctlsock.stop()
     await txhub.shutdown()        # no-op când înregistrările criptate sunt oprite

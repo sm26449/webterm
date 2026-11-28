@@ -16,8 +16,8 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel
 
 from .errors import ApiError
-from . import (audit, authz, backup, bgtasks, cloudbackup, config, db, email_alerts, erasure, security, stepup,
-               syshealth, txhub)
+from . import (audit, authz, backup, bgtasks, cloudbackup, config, db, email_alerts, erasure, mqttevents, security,
+               stepup, syshealth, txhub)
 from . import snapshot as wts
 
 log = logging.getLogger("webterm")
@@ -124,6 +124,82 @@ _backup_lock = asyncio.Lock()           # niciodată două backup-uri simultan (
 
 
 async def scheduled_backup_tick(now: float | None = None, force: bool = False) -> dict:
+    """The tick, then (3.9) the backup family of the MQTT snapshot re-read from both result
+    records (EVENT-PUBLISHING.md §6.1: read at startup and after each run)."""
+    try:
+        return await _scheduled_backup_tick(now, force)
+    finally:
+        try:
+            await observe_backup_records()
+        except Exception as e:              # noqa: BLE001 — observabilitatea nu rupe programarea
+            log.error("mqtt: the backup records could not be observed (%s)", type(e).__name__)
+
+
+async def _mqtt_backup_authority():
+    """`backup` (§6.1): `local` while a schedule exists, `offhost` while a target is configured."""
+    out = []
+    if await db.get_setting("backup_schedule", "off") in backup.SCHEDULE_PERIODS:
+        out.append("local")
+    if cloudbackup.is_connected(await cloudbackup.get_config()):
+        out.append("offhost")
+    return out
+
+
+mqttevents.register_authority("backup", _mqtt_backup_authority)
+
+
+async def observe_backup_records(now: float | None = None) -> None:
+    """§7.2: the producers' own last-result records, each qualified by its identity — `local` by
+    the schedule it ran under, `offhost` by its target. A record of another schedule / target, none
+    at all, or a next run overdue by more than one interval → `unknown`; never the error text."""
+    now = time.time() if now is None else now
+    sched = await db.get_setting("backup_schedule", "off")
+    period = backup.SCHEDULE_PERIODS.get(sched)
+    if period:
+        rec = await db.get_json_setting("backup_last_run")
+        last_ok = int(float(await db.get_setting("backup_last", "0") or 0))
+        if not rec or rec.get("sched") != mqttevents.backup_schedule_identity(sched):
+            mqttevents.observe("backup", "local", "unknown")
+        elif now > float(rec.get("ts") or 0) + 2 * period:
+            mqttevents.observe("backup", "local", "unknown")
+        elif rec.get("ok"):
+            mqttevents.observe("backup", "local", "good")
+        else:
+            mqttevents.observe("backup", "local", "bad", "critical", since=int(float(rec.get("ts") or now)),
+                               args={"code": mqttevents.backup_code(str(rec.get("error") or "")), "last_ok": last_ok})
+    else:
+        mqttevents.observe("backup", "local", "gone")
+    c = await cloudbackup.get_config()
+    if cloudbackup.is_connected(c):
+        rec = await db.get_json_setting(cloudbackup.K_LAST)
+        fails = int(await db.get_setting(cloudbackup.K_UPLOAD_FAILS, "0") or 0)
+        last_ok = int(float(await db.get_setting(cloudbackup.K_LAST_OK, "0") or 0))
+        if not rec or rec.get("target") != cloudbackup.target_identity(c):
+            mqttevents.observe("backup", "offhost", "unknown")
+        elif period and now > float(rec.get("ts") or 0) + 2 * period:
+            mqttevents.observe("backup", "offhost", "unknown")
+        elif rec.get("ok") or fails < 2:
+            # un eşec izolat nu e încă rău: pragul e cel al emailului (2 eşecuri la rând, §6.1)
+            mqttevents.observe("backup", "offhost", "good")
+        else:
+            mqttevents.observe("backup", "offhost", "bad", "critical", since=int(float(rec.get("ts") or now)),
+                               args={"code": mqttevents.backup_code(str(rec.get("error") or "")), "last_ok": last_ok,
+                                     "provider": c["provider"], "fails": fails})
+    else:
+        mqttevents.observe("backup", "offhost", "gone")
+    mqttevents.pass_done("backup")
+
+
+async def _mqtt_backup_changed() -> None:
+    """3.9: an off-host target that changed (or went) is re-observed now, not at the next tick."""
+    mqttevents.request_refresh("backup")
+    try:
+        await observe_backup_records()
+    except Exception as e:                  # noqa: BLE001
+        log.error("mqtt: the backup records could not be observed (%s)", type(e).__name__)
+
+
+async def _scheduled_backup_tick(now: float | None = None, force: bool = False) -> dict:
     """Un „tick" al scheduler-ului: dacă backup-ul programat e scadent, îl face ACUM.
 
     Scadenţa = faţă de ultimul backup REUŞIT (`backup.is_due`), nu faţă de boot — deci o
@@ -149,7 +225,8 @@ async def scheduled_backup_tick(now: float | None = None, force: bool = False) -
             err = str(e)[:300] or e.__class__.__name__
             log.exception("the scheduled backup failed")
             await db.set_setting("backup_last_run", json.dumps(
-                {"ts": now, "ok": False, "name": "", "error": err}))
+                {"ts": now, "ok": False, "name": "", "error": err,
+                 "sched": mqttevents.backup_schedule_identity(sched)}))
             await db.set_setting("backup_last_error", json.dumps(
                 {"ts": now, "error": err, "stage": "snapshot"}))
             try:
@@ -159,7 +236,7 @@ async def scheduled_backup_tick(now: float | None = None, force: bool = False) -
             return {"error": err}
         await db.set_setting("backup_last", str(now))
         await db.set_setting("backup_last_run", json.dumps(
-            {"ts": now, "ok": True, "name": name, "error": ""}))
+            {"ts": now, "ok": True, "name": name, "error": "", "sched": mqttevents.backup_schedule_identity(sched)}))
         log.info("scheduled backup (%s) written: %s", sched, name)
         # copie off-host, dacă e configurat un cloud: criptată cu parola userului; eşecul
         # NU invalidează backup-ul local, dar apare ca eroare (cu destinaţia) şi în secţiunea
@@ -325,6 +402,9 @@ async def backup_schedule(body: BackupScheduleIn, user=Depends(authz.perm('backu
         raise ApiError(400, "backup.badSchedule", "invalid schedule (off/daily/weekly)")
     await db.set_setting("backup_schedule", body.schedule)
     await db.set_setting("backup_include_tx", "1" if body.include_transcripts else "0")
+    # 3.9: o programare nouă = o altă identitate: rezultatul vechi devine `unknown` acum, nu la tick
+    mqttevents.request_refresh("backup")
+    await observe_backup_records()
     return await backup_status(user)
 
 
@@ -405,6 +485,7 @@ async def cloud_config(body: CloudConfigIn, user=Depends(authz.perm('backups.man
                                       body.passphrase, body.keep, body.include_transcripts)
     except cloudbackup.CloudError as e:
         raise _cloud_api_error(e)
+    await _mqtt_backup_changed()
     return await cloudbackup.status()
 
 
@@ -438,6 +519,7 @@ async def cloud_config_direct(body: DirectConfigIn, request: Request,
     await audit.record(time.time(), user["email"], security.client_ip(request), "POST",
                        "/api/backup/cloud/direct", 200,
                        "destinaţie backup %s setată: %s@%s" % (body.kind, body.user, body.host))
+    await _mqtt_backup_changed()
     return await cloudbackup.status()
 
 
@@ -486,4 +568,5 @@ async def cloud_upload_now(user=Depends(authz.perm('backups.manage'))):
 @router.post("/api/backup/cloud/disconnect")
 async def cloud_disconnect(user=Depends(authz.perm('backups.manage'))):
     await cloudbackup.disconnect()
+    await _mqtt_backup_changed()
     return await cloudbackup.status()
