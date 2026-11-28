@@ -45,8 +45,8 @@ Why the system is shaped the way it is. Written for someone about to change it.
 - [SESSION-LIFECYCLE](design/SESSION-LIFECYCLE.md) — session states, reconciliation, transcripts, and why the screen is not the source of truth
 - [SPLIT-VIEWS](design/SPLIT-VIEWS.md) — named multi-pane layouts, the "only the active view is mounted" invariant, and why the same session can appear in many places safely
 - [GIT-PANEL-SUPERVISION](design/GIT-PANEL-SUPERVISION.md) — the Git supervision lens: whose identity a read runs as, why reads run in full config isolation (can't execute repo code), and the access-diagnosis safety gate (the one fix we propose, and everything we refuse to)
-- [EVENT-PUBLISHING](design/EVENT-PUBLISHING.md) — event publishing over MQTT (3.9, design): retained state topics, one-shot events and a status/Last Will; the reconcile on every connect, the restore hold, the optional Mosquitto broker
-- [KLOPOT-MQTT-INPUT](design/KLOPOT-MQTT-INPUT.md) — spec for the Klopot side: a "state topics" MQTT input that turns EverShell's topics into episodes, one-shot alerts and an "EverShell unreachable" alert
+- [EVENT-PUBLISHING](design/EVENT-PUBLISHING.md) — event publishing over MQTT (3.9, design): one authoritative retained snapshot (versioned, leased, with coverage), one-shot events and an informational status/Last Will; EverShell never reads from the broker; the restore hold, route retirement, the optional Mosquitto broker
+- [KLOPOT-MQTT-INPUT](design/KLOPOT-MQTT-INPUT.md) — spec for the Klopot side: a native `mqtt_snapshot` input (like the Alertmanager input) that reduces EverShell's snapshot into episodes, dedupes events, and raises one "EverShell data stale" alert
 - [TELNET-BASTION](design/TELNET-BASTION.md) — reaching network equipment through a host
 - [DESIGN-SYSTEM](design/DESIGN-SYSTEM.md) — UI tokens (type scale, radii, semantic colours), the shared components, icon and size rules, the themes, and the guard that enforces them
 - [FUTURE-DIRECTIONS](design/FUTURE-DIRECTIONS.md) — sketches that are deliberately not built

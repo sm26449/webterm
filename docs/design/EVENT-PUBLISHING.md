@@ -1,125 +1,211 @@
 # Event publishing over MQTT (design, 3.9)
 
-**Status:** design only, nothing implemented. Branch `feat/mqtt-events`. Replaces the Klopot
-HTTP-push design (branch `archive/klopot-http-push-design`, `docs/design/KLOPOT.md`; reviews in
-`.audit/2026-11-28-klopot-design-codex.md`). The Klopot consumer is specified in
-[KLOPOT-MQTT-INPUT.md](KLOPOT-MQTT-INPUT.md).
+**Status:** design only, nothing implemented. Branch `feat/mqtt-events`. **Revision 2
+(2026-11-28): the snapshot model**, decided by Stefan after the independent review
+(`.audit/2026-11-28-mqtt-design-codex.md`; how each finding is handled: §17). Revision 1
+(per-condition retained topics + reconcile-on-connect, `3ee1831`…`a7bfa5e`) is superseded. The
+Klopot consumer is specified in [KLOPOT-MQTT-INPUT.md](KLOPOT-MQTT-INPUT.md).
 
 EverShell keeps its alert system as it is (email, webhook, Web Push, in-app bell, per-user
 preferences). **Event publishing** is one more destination, off by default, that publishes to an
-MQTT broker:
+MQTT 5 broker on three topics:
 
-- **state**: one retained topic per condition (host offline, a System health check, a backup, a
-  certificate), so a consumer that subscribes sees the current picture at once;
-- **events**: one-shots (security and account events), not retained, QoS 1, each with a unique id;
-- **status**: whether this EverShell is connected, with a Last Will saying when it is not.
+- **snapshot** (retained): the one authoritative list of every condition that is bad right now,
+  with a causal version, a freshness lease and per-family coverage. **Absence from a fresh,
+  complete snapshot is recovery.** Republished on every change and every 60 s.
+- **events** (not retained, QoS 1): one-shots (security and account events), each with an `eid`.
+- **status** (retained, with a Last Will): informational only; freshness comes from the lease.
 
-Klopot is one consumer among others (Home Assistant, Node-RED, Telegraf, scripts). EverShell knows
-nothing about Klopot templates, episodes or keys.
+**EverShell never reads from the broker.** It never subscribes, so there is no reconcile, no read
+ACL, no write-only fallback and no local "published set": every publish of the snapshot replaces
+the whole remote state with current truth. Klopot is one consumer among others (Home Assistant,
+Node-RED, Telegraf, scripts); EverShell knows nothing about Klopot templates or episodes.
 
-Why this is simpler than the HTTP design: the broker's retained set *is* the remote state, and
-EverShell can read it back. On every (re)connect it compares its own retained state with what it
-observes now and publishes the difference. Reused from that design: the `KINDS` mapping,
-observation points, typed fields and sentinel tests, canonical links, the restore receipt, the
-permission model, the `*_encrypted` credential, HTTPS-only. Dropped: the episode ledger and
-closure obligations, the outbox, Klopot A.1–A.4, destination generations, the hand-written HTTP
-transport, the template pack.
+Kept from revision 1: the `KINDS` mapping, observation points, typed fields and sentinel tests,
+canonical links, the metadata switches, the restore receipt and hold, the permission model, the
+`*_encrypted` credential, `mqtts://` only, the pinned dial. Dropped: per-condition retained topics,
+`ok` with 7-day expiry, tombstones, reconcile and the `sync` nonce, the `mqtt_published` table,
+write-only mode, `ts`-based ordering, "online means current".
 
 ## 1. Decisions
 
 | Question | Decision |
 |---|---|
-| Protocol | **MQTT 5** for EverShell's connection (§7.1). Consumers may use 3.1.1 or 5. |
-| Transport | `mqtts://` only, every network, verification always on; optional CA bundle that replaces the system store (§9.3). The bundled broker gets a generated private CA (§13). |
-| `<id>` | Deployment id: 26 lower-case base32 characters (130 random bits), made on first enable; a copy gets a new one (§3.2, §11). |
-| Recovery | A retained `{"state":"ok"}` with a **7-day message expiry**, not a tombstone (§4.4). |
-| Reconcile | On every connect: read own `state/#` (bounded, completion marker), diff with truth, publish corrections, then `status = online` (§7.3). |
-| ACL forbids the read | Write-only mode against a local **published set**, always kept as a cache, never an obligation (§7.4). |
-| Broker down | Events queue **in memory** (1 000 / 2 MiB, drop-oldest); every loss counted and announced by an `events_lost` event (§8). |
-| Library | **paho-mqtt 2.2.x** alone, under its BSD-3-Clause option, on the asyncio loop with a pinned dial (§9). |
-| Payloads | Versioned (`v: 1`), typed allowlisted fields, local English text, ≤ 4 KiB; never secrets or terminal content. Host names on, account emails and client IPs **off** by default (§4). |
-| Restore / clone | A restore receipt holds publishing (no connection at all) until an Owner says "replaces the original" or "separate copy" (new `<id>`) (§11). |
-| Permissions | `settings.manage` + `stepup.reauth_for_access_change` for every change; Owner level for the hold decision (§10.3). |
-| Bundled broker | Mosquitto, compose profile `mqtt`, pinned, auth + ACL + TLS, internal network, no Traefik labels, own volume, not backed up (§13). |
+| Protocol | **MQTT 5** for EverShell and for the Klopot input (3.1.1 consumers may read the snapshot but get no ordering or limit guarantees from the broker) (§8). |
+| Transport | `mqtts://` only, every network, the bundled broker included; verification always on; optional CA bundle that replaces the system store (§10). |
+| `<id>` | Deployment id: 26 lower-case base32 characters (130 random bits), made on first enable; a copy gets a new one (§3.2, §12). |
+| State | One retained `snapshot` = every bad condition + `unknown` keys + per-family coverage; absence = recovery only where the family is `observed` and `complete` (§4). |
+| Version | `rev = {boot, inc, seq}`: durable boot counter, random incarnation, in-memory sequence. Never wall clock (§4.2). |
+| Freshness | `valid_until` lease = publish time + 180 s; heartbeat 60 s. A passed lease means "stale", never "recovered" (§4.3). |
+| Broker down | Events queue **in memory** (1 000 / 2 MiB, drop-oldest), bound to the route revision; losses counted; a crash loses unsent events uncounted (§9). |
+| Retry owner | The application. A new paho client per connection generation, so paho never replays (§8.3). |
+| Library | **paho-mqtt 2.2.x**, exact pin, BSD-3-Clause option, on the asyncio loop with a pinned dial (§10). |
+| Payloads | Versioned (`v: 1`), typed allowlisted fields gated by the privacy switches *before* rendering; never secrets or terminal content. Host names on, emails and client IPs **off** by default (§5). |
+| Restore / clone | The restore receipt holds publishing (no connection at all) until an Owner decides "replaces the original" or "separate copy" (new `<id>`, publishing off) (§12). |
+| Destination change | Serialized route revisions; the old destination gets a final `retired` snapshot or a documented manual clean-up (§11.3). |
+| Permissions | `settings.manage` + `stepup.reauth_for_access_change` for every change; **Owner level** to enable publishing and for the hold decision (§11.4). |
+| Bundled broker | Mosquitto, compose profile `mqtt`, exact pin, TLS, auth, write-only ACL for EverShell, internal network, no ports, no Traefik labels; `--with-mqtt` only prepares it (§14). |
 
 ## 2. Scope
 
-**3.9.0:** settings, routes, Settings card, `alerts.mqtt`; the link, reconcile and event queue;
-state for host offline, System health, backup (local, off-host), TLS certificates; the events of
-§5.2; the restore receipt and hold; candidate INV-15; the optional Mosquitto service.
+**3.9.0:** settings, routes, Settings card, `alerts.mqtt`; the link (§8, §10); the snapshot for
+host offline, System health, backup (local, off-host), TLS certificates; the events of §6.2; the
+event queue; the restore receipt and hold; route revisions and retirement; candidate INV-15; the
+optional Mosquitto service; the Klopot input spec and golden fixtures.
 
-**Later:** state for `resource` (in memory today), `update_refused`, `signing_locked`,
-`host_key_changed`; client certificates to the broker; MQTT over WebSockets; a configurable `ok`
-expiry; acknowledgements back from consumers; Romanian text.
+**Later:** per-condition retained topics as an optional best-effort extra for simple consumers
+(never authoritative); a bounded "recently withdrawn" hint list in the snapshot; snapshot entries
+for `resource`, `update_refused`, `signing_locked`, `host_key_changed`; client certificates; MQTT
+over WebSockets; acknowledgements from consumers; Romanian text.
 
-**Separate item:** webhook hardening (pinned dial, no redirects / proxies, the grandfathering of
-the HTTP design §8.5 and R3-M3). This design neither needs it nor changes the webhook.
+**Cut (review L1):** write-only mode (nothing to fall back from: EverShell never reads);
+per-condition topics in 3.9.0; a Klopot MQTT 3.1.1 mode. **Separate item:** webhook hardening.
 
 ## 3. Topics
 
 ### 3.1 Grammar (version 1)
 
 ```
-prefix  = seg *2( "/" seg )                  ; 1–3 segments, default "evershell"
-seg     = 1*32( a-z / 0-9 / "_" / "-" )      ; never starts with "$"
-id      = 26( a-z / 2-7 )                    ; RFC 4648 base32, lower case
-state   = prefix "/" id "/state/" family "/" subject
-family  = "host_offline" | "health" | "backup" | "cert"
-subject = host_offline: <host id, decimal>
-        | health:       <syshealth check id, [a-z0-9._-]{1,40}>
-        | backup:       "local" | "offhost"
-        | cert:         <32 hex = first 128 bits of sha256(certificate name)>
-event   = prefix "/" id "/events/" kind      ; a KINDS key, "test" or "events_lost"
-status  = prefix "/" id "/status"
-sync    = prefix "/" id "/sync/" 32HEXDIG    ; reconcile marker only (§7.3)
+prefix   = seg *2( "/" seg )                 ; 1–3 segments, default "evershell"
+seg      = 1*32( a-z / 0-9 / "_" / "-" )     ; never starts with "$"
+id       = 26( a-z / 2-7 )                   ; RFC 4648 base32, lower case
+snapshot = prefix "/" id "/snapshot"
+event    = prefix "/" id "/events/" kind     ; a KINDS key, "test" or "events_lost"
+status   = prefix "/" id "/status"
 ```
 
-- Subjects are never free text (certificate names are hashed): no topic has `+`, `#`, an extra
-  `/`, NUL or a leading `$`. Longest topic **179 bytes**; `mqttevents.topic()` asserts the grammar
-  and a 256-byte cap.
-- **Versioning:** a mapping change that alters a topic's meaning uses a new family name; the old
-  one goes into `RETIRED_FAMILIES`, whose topics the reconcile withdraws.
+Consumers parse **relative to their configured prefix** (it may have up to 3 segments), never by
+segment position. Longest topic 149 bytes; `mqttevents.topic()` asserts the grammar and a 256-byte
+cap. A mapping change that alters a condition's meaning uses a new family name.
 
 ### 3.2 The deployment id
 
 `app_settings.mqtt_id`, from `secrets.token_bytes` the first time publishing is enabled. It names
 this deployment on the broker (`PUBLIC_URL` is display only), is shown read-only in Settings with
-the ACL lines to paste (§13.2), and changes only through the "separate copy" decision (§11.2).
+the ACL lines to paste (§14.2), and changes only through the "separate copy" decision (§12.2).
 
-## 4. Payloads (schema version 1)
+## 4. The snapshot
 
-### 4.1 Envelope
+### 4.1 Payload
 
-UTF-8 JSON, compact, keys sorted, **≤ 4 096 bytes**. Common fields: `v` (`1`; a consumer ignores a
-`v` it does not know), `src` (the `<id>`, to check against the topic), `kind` (a `KINDS` key),
-`severity` (`info` | `warning` | `critical`), `ts` (publish time, epoch ms; consumers drop a
-message older than the last one seen on that topic), `title` (≤ 160, fixed English text from a
-local catalogue filled only with typed parameters), `link` (§4.3), `fields` (the typed fields of
-§5, all present, `""` / `0` when empty, ≤ 16).
+`<p>/<id>/snapshot`, **retained, QoS 1, no Message Expiry** (an old snapshot with a passed lease
+tells a consumer more than no snapshot; both mean "stale", neither means "recovered"). UTF-8 JSON,
+compact, keys sorted, conditions sorted by `key`.
 
 ```jsonc
-// <p>/<id>/state/host_offline/12   retain, QoS 1, no expiry while bad
-{"v":1,"src":"…","kind":"host_offline","family":"host_offline","subject":"12","state":"bad",
- "severity":"warning","since":1795862400,"muted":false,"ts":1795862461123,
- "title":"web-03 is offline","link":"https://wt.example.org/#/h/12",
- "fields":{"host_id":12,"host":"web-03","silent_s":91,"reason":"silent"}}
-// recovery: same topic, retain, QoS 1, Message Expiry 604800 s
-{"v":1,…,"state":"ok","reason":"recovered","severity":"warning","since":1795866000,…}
-// <p>/<id>/events/new_login         not retained, QoS 1, Message Expiry 86400 s
-{"v":1,"src":"…","eid":"01JD…","kind":"new_login","group":"account","severity":"warning","ts":…,
- "title":"New sign-in","link":"…","fields":{"user_id":7,"email":"","ip":"","browser":"firefox","os":"linux"}}
-// <p>/<id>/status                   retain, QoS 1; the Will: "offline", "reason":"lwt", no ts
-{"v":1,"src":"…","status":"online","since":…,"ts":…,"version":"3.9.0","name":"wt.example.org","bad":3}
+{"v":1,"src":"<id>","type":"snapshot",
+ "rev":{"boot":41,"inc":"9f2c4e1a7b3d5e60","seq":1873},
+ "ts":1795862461123,"valid_until":1795862641,"lease_s":180,"retired":false,
+ "families":{
+   "backup":      {"state":"observed","complete":true,"bad":0,"unknown":0,"included":0},
+   "cert":        {"state":"unknown", "complete":true,"bad":0,"unknown":0,"included":0},
+   "health":      {"state":"observed","complete":true,"bad":1,"unknown":1,"included":2},
+   "host_offline":{"state":"observed","complete":true,"bad":1,"unknown":0,"included":1}},
+ "truncated":false,
+ "unknown":["health/agents.unreachable"],
+ "conditions":[
+  {"key":"health/gateway.disk","family":"health","subject":"gateway.disk","kind":"health",
+   "severity":"critical","since":1795860000,"muted":false,"title":"Gateway disk is 96% full",
+   "link":"https://wt.example.org/#/settings/health","fields":{"check":"gateway.disk","params":{"pct":96}}},
+  {"key":"host_offline/12","family":"host_offline","subject":"12","kind":"host_offline",
+   "severity":"warning","since":1795862400,"muted":true,"title":"web-03 is offline",
+   "link":"https://wt.example.org/#/h/12","fields":{"host":"web-03","host_id":12,"reason":"silent"}}]}
 ```
 
-- **State** adds `family`, `subject`, `state` (`bad` | `ok`), `since` (start of the bad episode, or
-  the recovery time), `muted` (§6.2), and on `ok` a `reason`: `recovered` (seen healthy) or
-  `withdrawn` (subject gone or unwatched, family off). `ok` keeps the last bad severity.
-- **Event** adds `eid` (a ULID, 26 characters, time-sortable, 80 random bits) and `group`.
-- **Status** adds `status`, `reason` on offline (`lwt` | `shutdown`), `since`, `version`, `name`
-  (§10.1) and `bad` (the count of bad state topics).
+- **`families`** lists every family of this schema version, always. `state`: `observed` (the
+  producer has completed a full pass since boot, §7.2), `unknown` (not yet, or its producer stopped
+  reporting) or `off` (its switch is off in Settings). `bad` / `unknown` count the family's true
+  totals; `included` counts what is in this message; `complete` is false when anything of that
+  family was left out (§4.4).
+- **`conditions`**: the bad conditions, each with `key = family "/" subject` (subjects as in §6.1,
+  never free text), `kind`, `severity` (`info` | `warning` | `critical`), `since` (start of the bad
+  episode, epoch s, presentation only), `muted` (§7.1), `title`, `link`, `fields`.
+- **`unknown`**: keys whose current state EverShell cannot tell (a health check that could not
+  run, a certificate probe `error`, a host that has never sent a heartbeat).
+  A consumer keeps an episode open for such a key and opens nothing for it.
+- **`retired: true`** only on the final snapshot to an abandoned destination (§11.3):
+  `conditions` and `unknown` empty, every family `unknown`.
 
-### 4.2 Field kinds (HTTP design §5.2; H4 / R-M4)
+### 4.2 Version
+
+`rev` orders snapshots causally; `ts` and `since` are for display.
+
+- **`boot`**: `app_settings.mqtt_boot`, incremented and committed (on a connection with
+  `synchronous=FULL`, §12.1) once per process before its first connect. It only grows on one
+  database; a restored database can be lower than what the broker last saw.
+- **`inc`**: 64 random bits (16 hex) per process start; tells two processes with the same `boot`
+  apart (a raw copy, a restore).
+- **`seq`**: in memory, starts at 1, +1 on every snapshot publish of this process.
+
+The consumer rule (Klopot §5.2 specifies it exactly): same `inc` → newer iff `seq` is greater; a
+new `inc` with a greater `boot` → a restart, accept; a new `inc` with `boot` ≤ the last one → a
+restore or a second writer: the snapshot may **open** but not **close**, the consumer raises its
+single "data not trustworthy" condition (`conflict`), and adopts the new incarnation only after
+the old one has been silent for two leases. EverShell needs no wall clock and no broker read for
+any of this.
+
+### 4.3 Freshness and cadence
+
+- **Lease:** `valid_until = now + lease_s` (180 s = three heartbeats; epoch s). Past it (plus the
+  consumer's skew tolerance) the consumer marks the data stale and closes nothing. On a live
+  message a consumer also caps the deadline at receipt + `lease_s`, so an EverShell clock running
+  ahead cannot stretch it; a clock running behind causes a false stale (noise, not a missed
+  alarm), shown in the consumer's input status.
+- **When:** on every change of the stable content (families, conditions, unknown, retired; not
+  `ts`, `rev`, `valid_until`), coalesced to at most 1/s (1 per 5 s above 64 KiB encoded), and
+  every **60 s** as a heartbeat. Conditions carry no volatile counters (no `silent_s`), so a
+  steady outage does not rewrite the snapshot every sweep.
+- **Clean stop** does not shorten the lease: an upgrade restart (< 3 min) stays fresh; a longer
+  stop goes stale on its own.
+
+### 4.4 Bounds and truncation
+
+At most **1 000 conditions + 1 000 unknown keys**, ≤ 2 KiB per condition, ≤ **256 KiB** encoded
+and ≤ the broker's CONNACK Maximum Packet Size − 1 KiB, whichever is smaller. Over a bound,
+EverShell keeps conditions by severity (critical first), then oldest `since`, then `key`; unknown
+keys by `key`; every family that lost an entry gets `complete: false`, and top-level `truncated:
+true`. **A consumer never closes on absence in an incomplete family** and raises its "data
+incomplete" condition (`truncated`); omitted episodes stay open. A snapshot that cannot fit even
+with no conditions (impossible by construction; asserted by a test) is not sent and
+`alerts.mqtt` is critical.
+
+### 4.5 What a consumer may conclude
+
+| Snapshot (accepted, lease valid, not `retired`) | Key present | Key in `unknown` | Key absent |
+|---|---|---|---|
+| family `observed`, `complete` | bad | keep as is | **recovered** |
+| family `observed`, not `complete` | bad | keep as is | keep as is |
+| family `unknown` or `off` | bad | keep as is | keep as is |
+
+Not accepted (older `rev`), stale, `retired` or `conflict`: open-only or nothing (Klopot §5).
+`off` deliberately closes nothing: switching a family off is an administrative act that leaves the
+consumer's episodes to its operator (open question §16.2-1).
+
+## 5. Payloads
+
+### 5.1 Common fields and limits
+
+UTF-8 JSON, compact, keys sorted. `v` (`1`; a consumer ignores a `v` it does not know), `src`
+(the `<id>`, checked against the topic), `type` (`snapshot` | `event` | `status`), `ts` (publish
+time, epoch ms, display). Events ≤ 4 KiB; snapshot §4.4; status ≤ 1 KiB.
+
+```jsonc
+// <p>/<id>/events/new_login   not retained, QoS 1, Message Expiry = remaining TTL (§9)
+{"v":1,"src":"…","type":"event","eid":"01JD…","kind":"new_login","group":"account",
+ "severity":"warning","ts":…,"title":"New sign-in","link":"…",
+ "fields":{"browser":"firefox","email":"","ip":"","os":"linux","user_id":7}}
+// <p>/<id>/status             retained, QoS 1
+{"v":1,"src":"…","type":"status","status":"online","since":…,"ts":…,"version":"3.9.0","name":""}
+// the Will, same topic, retained, QoS 1 (built once per connection, no name, no ts)
+{"v":1,"src":"…","type":"status","status":"offline","reason":"lwt"}
+```
+
+Events add `eid` (a ULID, 26 characters, reused on every retry), `kind`, `group`, `severity`,
+`title`, `link`, `fields`. Status: `status`, `reason` on offline (`lwt` | `shutdown` | `retired`),
+`since`, `version`, `name` (§5.3). Status says whether EverShell is connected; it never certifies
+the snapshot.
+
+### 5.2 Field kinds
 
 `mqttevents.SCHEMA` lists each family's and kind's fields with a kind; nothing else reaches a
 payload. A value that fails its kind becomes `""` / `0` and is counted (`field_rejected`).
@@ -130,7 +216,7 @@ payload. A value that fails its kind becomes `""` / `0` and is counted (`field_r
 | `name` | cut to 256, characters outside `[A-Za-z0-9 ._:@/+-]` dropped, ≤ 64 |
 | `ip` | parsed with `ipaddress`, printed canonically |
 | `email` | `^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,189}$` after lower-casing, ≤ 254 |
-| `browser` | `enum(chrome, firefox, safari, edge, other)` + `os` enum from the local UA classifier; never the raw User-Agent |
+| `browser` / `os` | enums from the local UA classifier; never the raw User-Agent |
 | `fingerprint` | `^SHA256:[A-Za-z0-9+/]{43}$` |
 | `text(<key>)` | from a fixed catalogue keyed by message key / `what_key`; unknown key → a fixed generic text |
 
@@ -138,59 +224,57 @@ No remote or free text: backup, provider and agent errors become a `code` enum; 
 check's fixed message with its `int`/`enum` parameters; never terminal content (session titles,
 replay labels, commands), credentials, tokens, keys, URLs with userinfo or the webhook URL.
 **Scrubbing** (`alert_history.scrub`) runs over the encoded payload as a second control; a hit
-means a field kind is wrong, so the message is **not sent** and `scrub_hit` is counted.
+means a field kind is wrong, so the message (or, for the snapshot, that condition, counted and
+listed as `unknown`) is **not sent** and `scrub_hit` is counted.
 
-### 4.3 Links and metadata switches
+### 5.3 Privacy gates (review M5)
 
-Links: the canonical origin of `PUBLIC_URL` (computed at boot) + a fixed path: `/#/h/<id>`,
-`/#/settings/health`, `/#/settings/backup`, `/#/settings/certificates`,
-`/#/settings/notifications` (the `#/settings/<section>` hash route is added to `App.tsx parseHash`
-if missing). Three switches decide the personal and infrastructure data on the broker:
+Order is fixed: typed producer arguments → **gates** → `title` / `link` / `fields` rendering →
+scrub. The renderer never sees a gated value, so a title cannot leak what a field hides.
 
 | Switch | Default | Off means |
 |---|---|---|
-| Host and certificate names (`host`, group, cert `name`, agent IPs, `link`) | **on** | ids only, `link = ""` |
+| Host and certificate names (`host`, group, cert `name`, agent IPs, `link`, status `name`) | **on** | ids only, `link = ""`, `name = ""`, titles use "host 12" |
 | Account emails | **off** | `email = ""`; `user_id` stays |
 | Client IP addresses (sign-in, lockout, enrollment source, replay) | **off** | `ip = ""` |
 
-### 4.4 Retained semantics: what a consumer sees
+- **Status `name`** defaults to the host of `PUBLIC_URL` only while host names are on; the Will
+  never carries a name, so a switch change needs no reconnect.
+- **Always leave** (documented in Settings): the deployment id, host / user / link ids, check ids,
+  certificate-name hashes, `agent_instance`, SSH key and host-key fingerprints, eids, versions.
+- **What opt-out rewrites:** the next snapshot (≤ 1 s) and status replace the retained copies on
+  the broker. Events already delivered, consumer databases and broker logs keep what they got.
+- **Producer arguments become typed** (today free-form): `notify_host_key_changed` gains
+  `fingerprint`; the SSH-key deploy producer gains `source_id` and `target_id`; enrollment passes
+  the enrollment source IP separately from the agent IP. Capture happens in `email_alerts._fire`'s
+  fan-out before `alert_history` writes and independent of their success and of per-user
+  preferences; the other channels' own delivery rules are unchanged.
 
-- **On subscribe** to `<p>/<id>/state/#`: every condition bad now, plus every condition recovered
-  or withdrawn in the last 7 days (as `ok`); nothing for subjects that were always healthy.
-- **`ok`, not a tombstone, on recovery:** a consumer learns *why* it ended (`recovered` vs
-  `withdrawn`) and when, and one that joins within 7 days can still close an episode it holds; a
-  tombstone says none of that and looks like "someone cleared the broker". The Message Expiry
-  lets the broker forget old `ok` topics, so deleted hosts do not accumulate. Bad states never
-  expire: staleness is told by `status` (§7.2).
-- **Tombstones** (empty retained payload) come only from the reconcile, for an invalid payload on a
-  valid topic (§7.3); consumers read one as "closed, withdrawn". **Events are never retained**;
-  their 24 h expiry keeps a day-old security event from a persistent consumer session.
+## 6. Mapping (every `alert_history.KINDS` entry)
 
-## 5. Mapping (every `alert_history.KINDS` entry)
+### 6.1 Snapshot families
 
-### 5.1 State families
+| Family (kind) | Observed in | In `conditions` | In `unknown` | Severity | Fields |
+|---|---|---|---|---|---|
+| `host_offline` (`host_offline`) | `core.sweep_hosts_offline`, every pass, every host that ever sent a heartbeat | silent > `HEARTBEAT_STALE` | never sent a heartbeat (the family itself is `unknown` until `HEARTBEAT_STALE` after boot) | warning | `host_id`, `host` name, `reason` enum(`silent`, `uninstalled`) |
+| `health` (`health`; `gateway.disk` → `gateway_disk`, `alerts.delivery` → `alert_delivery`) | `syshealth` after each run, **before** `_maybe_alert` | warning / critical | could not run; not run within 2× its interval | the check's | `check` enum, `params` ≤ 8 `int`/`enum` |
+| `backup/local` (`backup_failed`) | `backup_api` scheduled tick | snapshot failed | — | critical | `target`, `code` enum(`no_space`, `auth`, `network`, `timeout`, `integrity`, `other`), `last_ok` |
+| `backup/offhost` (`backup_failed`) | `cloudbackup` after each upload | fails ≥ the email threshold | — | critical | as local + `provider` enum, `fails` |
+| `cert` (`tls_cert`) | `certmon` per scan and name | `expiring`, `expiring_soon` (warning); `expired`, `default`, `mismatch` (critical) | `error`: the probe failed (unreachable is not expired) | per state | `name`, `scope` enum(`main`, `forward`), `cert_state`, `days_left` |
 
-| Family (kind) | Observed in | `bad` | `ok/recovered` | unknown (no change) | `ok/withdrawn` | Severity | Fields |
-|---|---|---|---|---|---|---|---|
-| `host_offline` (`host_offline`) | `core.sweep_hosts_offline`, every pass, every host that ever sent a heartbeat | silent > `HEARTBEAT_STALE` | heartbeat fresh | never connected; `HEARTBEAT_STALE` after boot | host deleted | warning | `host_id`, `host` name, `silent_s`, `reason` enum(`silent`, `uninstalled`) |
-| `health` (`health`; `gateway.disk` → `gateway_disk`, `alerts.delivery` → `alert_delivery`) | `syshealth` after each run, **before** `_maybe_alert` | warning / critical | ok | could not run; not run within 2× its interval | check removed, disabled, or owned elsewhere | the check's | `check` enum, `params` ≤ 8 `int`/`enum` |
-| `backup/local` (`backup_failed`) | `backup_api` scheduled tick | snapshot failed | succeeded | — | schedule disabled | critical | `target`, `code` enum(`no_space`, `auth`, `network`, `timeout`, `integrity`, `other`), `last_ok` |
-| `backup/offhost` (`backup_failed`) | `cloudbackup` after each upload | fails ≥ the email threshold | an upload succeeded | — | off-host off | critical | as local + `provider` enum, `fails` |
-| `cert` (`tls_cert`) | `certmon` per scan and name | `expiring`, `expiring_soon` (warning); `expired`, `default`, `mismatch` (critical) | `ok` | **`error`**: the probe failed; unreachable is not expired | name unmonitored | per state | `name`, `scope` enum(`main`, `forward`), `cert_state`, `days_left` |
+Subjects: host id (decimal); syshealth check id `[a-z0-9._-]{1,40}`; `local` | `offhost`; 32 hex =
+first 128 bits of sha256(certificate name). A deleted host, a removed check or an unmonitored
+name simply leaves the snapshot (recovery). **One owner per subject:** a test walks the syshealth
+catalogue and asserts each check id is in `health` or owned elsewhere (`certs.*` → `cert`,
+`backup.*` → `backup`; `signing.state`, `agents.update_blocked`, version checks and `alerts.mqtt` →
+none). `alerts.delivery` **is** published; `alerts.mqtt` (§11.5) never is.
 
-- Every family is also `ok/withdrawn` when its switch is turned off. A severity change while bad
-  republishes the same topic (the topic is the condition, not a tier).
-- **One owner per subject:** a test walks the syshealth catalogue and asserts each check id is in
-  `health` or owned elsewhere (`certs.*` → `cert`, `backup.*` → `backup`; `signing.state`,
-  `agents.update_blocked`, version checks and `alerts.mqtt` → none).
-- `alerts.delivery` (SMTP / webhook failing) **is** published; `alerts.mqtt` (§10.4) never is.
+### 6.2 Events
 
-### 5.2 Events
-
-| Kind | Group | Severity | Fields (`*` = cleared by a §4.3 switch) | Default |
+| Kind | Group | Severity | Fields (`*` = cleared by a §5.3 switch) | Default |
 |---|---|---|---|---|
 | `agent_relocation` | security | critical | `host_id`, `host`*, `agent_instance` | on |
-| `host_enrolled` | security | warning | `host_id`, `group`*, `ip`* | on |
+| `host_enrolled` | security | warning | `host_id`, `group`*, `ip`* (enrollment source) | on |
 | `admin_change` | security | critical / warning by `what_key` | `what_key`, `what` text, `user_id`, `email`*, `ip`* | on |
 | `ssh_key` | security | warning | `action` enum(`deployed`, `revoked`), `source_id`, `source`*, `target_id`, `target`*, `fingerprint`, `user_id`, `email`* | on |
 | `host_key_changed` | security | critical | `host_id`, `host`*, `fingerprint` (new) | on |
@@ -204,449 +288,532 @@ if missing). Three switches decide the personal and infrastructure data on the b
 | `agent_ip_change` | hosts | info | `host_id`, `host`*, `old_ip`*, `new_ip`* | off |
 | `update_refused` | hosts | warning | `host_id`, `host`*, `code` enum | on |
 | `signing_locked` | gateway | critical | `behind` | on |
-| `test` / `events_lost` | system | info / warning | `user_id` / `count`, `since`, `reasons` (§8) | — / always |
+| `test` / `events_lost` | system | info / warning | `user_id` / `count`, `since`, `reasons` (§9) | — / always |
 
-- **Never:** `session_idle` (a reminder, not an incident), `system`, anything about MQTT itself.
+- **Never:** `session_idle`, `system`, anything about MQTT itself.
 - **Dispatch** is in `email_alerts._fire`'s fan-out, on (kind, message key, severity, `what_key`
   for `security_change`). A tuple not in the table is not sent and is counted (`unmapped`); a test
-  drives every call site and asserts zero, and asserts that the message keys owned by a state
-  family (`host_offline*`, `host_online`, `health*`, `backup_*`, `cert_*`) never become events.
+  drives every call site and asserts zero, and that message keys owned by a snapshot family
+  (`host_offline*`, `host_online`, `health*`, `backup_*`, `cert_*`) never become events.
 - **Per-user preferences** (`alert_prefs`) never decide what reaches the broker: it is an
-  organisation channel (one account muting `host_offline` must not silence everyone's consumer).
-  The switches in Settings decide.
+  organisation channel. The switches in Settings decide.
 
-## 6. Observations
+## 7. Observations
 
-- **`observe`.** Producers call `mqttevents.observe(family, subject, state, severity=None,
-  fields=…)` with what they just measured, **before** any email mute, dedup or "already notified"
-  gate (review M1): `bad` → desired bad; `good` → `ok/recovered`; `gone` → `ok/withdrawn`;
-  `unknown` → **no change**. It only updates an in-memory `truth` map and marks the topic dirty: no
-  network, no blocking, no exception into the producer; it returns at once when disabled.
-- **Mutes** (`alerts_muted`, a System health mute) do not stop publication: state topics are facts.
-  The payload carries `"muted": true` and consumers decide (Klopot opens nothing for a muted bad).
-  A mute never turns bad into `ok`.
-- **Boot.** Observations from before this process are not used. A family is **observed since
-  boot** only after its producer's first complete pass (every host swept after `HEARTBEAT_STALE`,
-  every enabled check run once, one certmon scan, the first backup result or schedule read); until
-  then the reconcile leaves its topics alone. Time-based conditions use `time.monotonic()` and are
-  re-evaluated after a restart, never assumed.
-- **Authority sweep.** Every 10 minutes, and once per family when it becomes observed, each bad
-  topic EverShell knows (published set + last snapshot) is checked against its family's authority
-  (hosts, syshealth catalogue, backup settings, certmon's names, the switches); missing → `gone`.
-  It covers a lost `observe(gone)`, a check removed by an upgrade, a change made while down.
+### 7.1 `observe`
 
-## 7. Connection and reconcile
+Producers call `mqttevents.observe(family, subject, state, severity=None, fields=…)` with what they
+just measured, **before** any email mute, dedup or "already notified" gate: `bad` → in
+`conditions`; `good` / `gone` → removed; `unknown` → moved to `unknown` (a previous bad keeps its
+`since` for when it comes back bad). It only updates the in-memory `truth` map and marks the
+snapshot dirty: no network, no blocking, no exception into the producer; it returns at once when
+disabled. **Mutes** (`alerts_muted`, a System health mute) do not remove a condition: it carries
+`"muted": true` and consumers decide; a mute never turns bad into absent.
 
-### 7.1 Session
+### 7.2 Boot and coverage
 
-- **MQTT 5**, because refusals are then visible (PUBACK `0x87`; in 3.1.1 an ACL-denied QoS 1
-  publish is acknowledged as if it worked), plus SUBACK codes, Message Expiry, DISCONNECT reasons.
-- Client id `evershell-<id>` (fixed, §7.5); **Clean Start 1, Session Expiry 0**. **Will:**
-  `<p>/<id>/status`, retained, QoS 1, Will Delay 0. Keepalive 30 s, connect timeout 10 s, ≤ 20 in
-  flight.
+Nothing observed before this process is used. A family becomes `observed` after its producer's
+first complete pass (every host swept after `HEARTBEAT_STALE`, every enabled check run once, one
+certmon scan, the first backup result or schedule read). A family whose producer has not completed
+a pass in 3× its interval goes back to `unknown` (a stuck scheduler is not health).
+Time-based conditions use `time.monotonic()` and are re-evaluated after a restart.
+
+### 7.3 Authority sweep and bounds (review M8)
+
+Every 10 minutes, and once per family when it becomes observed, each entry of `truth` is checked
+against its family's authority (hosts, syshealth catalogue, backup settings, certmon's names, the
+switches); missing → removed. `truth` holds only bad and unknown entries (healthy = absent), capped
+at **10 000**; above the cap new entries of that family are counted and the family is marked
+`complete: false` until it shrinks, so overflow can only hold episodes open.
+
+## 8. Connection
+
+### 8.1 Session
+
+- **MQTT 5**: refusals are visible (PUBACK `0x87`; 3.1.1 acknowledges an ACL-denied QoS 1 publish
+  as if it worked), plus Message Expiry, CONNACK limits, DISCONNECT reasons.
+- Client id `evershell-<id>`; **Clean Start 1, Session Expiry 0**; Will = §5.1 offline on
+  `<p>/<id>/status`, retained, QoS 1, Will Delay 0. Keepalive 30 s.
+- **CONNECT properties:** Maximum Packet Size 16 KiB and Receive Maximum 1 (EverShell never
+  subscribes, so it only receives acknowledgements). **CONNACK checks:** Retain Available 0 or
+  Maximum QoS 0 → refused (`alerts.mqtt` critical); Receive Maximum caps in-flight (≤ 20);
+  Maximum Packet Size caps the snapshot (§4.4) and drops events above it (`too_large`).
+- **Order after CONNACK:** status `online` → snapshot → queued events. Nothing waits on a read.
 - **Reconnect:** backoff 1 s → 5 min with full jitter, reset after 60 s connected. A refusal that
   will not fix itself (CONNACK `0x86` / `0x87` / `0x8C`, TLS verification, address policy) goes
   straight to 5 min and raises `alerts.mqtt` critical.
-- **Clean stop:** publish `offline, reason shutdown` (retained), drain events ≤ 3 s, DISCONNECT
-  `0x00` (the broker drops the will).
 
-### 7.2 Order on connect
+### 8.2 Clean stop and collisions (review M2)
 
-CONNACK → reconcile (§7.3), corrections acknowledged or budget spent → `status online` (retained)
-→ dirty state topics → queued events. `online` means "the retained state below is current";
-consumers treat state under an `offline` status as last known.
+- **Clean stop:** publish `offline, reason shutdown` (retained), wait for its PUBACK and drain
+  events, ≤ 3 s together; then DISCONNECT `0x00`. Without that PUBACK, DISCONNECT `0x04`
+  ("disconnect with Will"), so the broker still publishes the offline Will.
+- **Takeover:** the broker disconnects the older holder of a client id with `0x8E`. Three
+  takeovers in 10 minutes → **automatic reconnect stops** (`collision`), `alerts.mqtt` critical
+  "another EverShell publishes as this deployment". It resumes only on an explicit **Reconnect**
+  in Settings (§11.4) or a process restart (one attempt, then the same rule).
+- **Not a fence.** A second writer with another client id and the same credentials causes no
+  takeover; consumers see it as an `inc` conflict (§4.2). Shared brokers get one account per
+  deployment scoped to its id, with the client id bound to the account where the broker supports
+  it (Mosquitto dynamic security `clientid`; verified in phase 5). INV-15 says "detected", not
+  "prevented".
 
-### 7.3 Reconcile
+### 8.3 Acknowledgements and the retry owner (review M4)
 
-On every connect, and every 6 h while connected (broker-side expiry, tampering, a broker restored
-from an old volume).
+- **One retry owner, the application.** Each connection attempt is a new `_PinnedClient` with a
+  new **generation**; the old client and its in-flight QoS 1 state are discarded, so paho never
+  replays across reconnects. Every publish is tracked by (generation, mid) → operation, through
+  the reason-bearing MQTT 5 callbacks; a callback of an older generation is ignored.
+- **PUBACK:** `0x00` and `0x10` (no matching subscribers) are success: the broker accepted it,
+  nothing more (not subscriber delivery, not fsync). `0x87` on the snapshot or status → critical;
+  on an event → counted `rejected`, not retried. Other `≥ 0x80` → counted, not retried.
+- **Snapshot:** never retried as such; after a reconnect the *current* snapshot is sent (new
+  `seq`), so an old one can never be replayed after a newer state.
+- **Events:** unacknowledged ones go back to the head of the queue with the same `eid` (§9).
 
-1. **Read.** SUBSCRIBE `<p>/<id>/state/#` (QoS 1, Retain Handling 0, Retain As Published, No Local
-   0). After its SUBACK, SUBSCRIBE `<p>/<id>/sync/<nonce>` (128 random bits) and publish the nonce
-   there, not retained. Collect until the nonce has come back **and** 500 ms passed without a state
-   message. Limits: **15 s, 10 000 messages, 16 MiB**, 4 096 bytes per payload (larger = invalid);
-   a limit hit makes the snapshot **incomplete**. Then UNSUBSCRIBE both.
-2. **SUBACK ≥ `0x80`** on `state/#` → write-only mode (§7.4), `alerts.mqtt` warning.
-3. **Parse.** "Mine" = the topic parses as grammar v1 under *this* `<id>` and the payload is JSON
-   with `v == 1`, `src == <id>`, `state` ∈ {`bad`, `ok`}. Kept, in memory only: `topic → (state,
-   severity, muted, digest of the stable fields)` (all but `ts`, `title`, `since`). Remote payloads
-   are never logged, stored or displayed.
-4. **Foreign** topics (under this `<id>`, not grammar v1, or `v > 1`) are left alone, counted and
-   shown, so a newer EverShell's topics survive a downgrade. `RETIRED_FAMILIES` topics are withdrawn.
-5. **Diff**, per topic of a family observed since boot; other families wait for their first pass,
-   which reruns the diff against the cached remote view:
+## 9. The event queue
 
-   | Desired \ Remote | missing | `bad`, same digest | `bad`, other | `ok` | invalid |
-   |---|---|---|---|---|---|
-   | `bad` | publish bad | — | publish bad | publish bad | publish bad |
-   | `ok/recovered` | — | publish ok | publish ok | — | tombstone |
-   | `ok/withdrawn` | — | publish ok withdrawn | publish ok withdrawn | — | tombstone |
-   | unknown only | — | — | — | — | — |
+- **In memory**, ≤ **1 000 events / 2 MiB**, drop-oldest; nothing queued while held, disabled or in
+  `collision`. Not persisted: a persisted outbox replays after a restore. The same events reach
+  email, webhook, Web Push and the in-app history, which persist.
+- An entry is (route revision, kind, eid, monotonic creation time, **typed producer arguments**).
+  It is **rendered at send time** under the current switches, so a privacy change applies to what
+  is still queued and a kind switched off is dropped (`disabled`).
+- **Route binding (review H5):** a route change (§11.3) drops every queued entry (`route_changed`);
+  nothing authorized for the old destination reaches the new one.
+- **Expiry:** Message Expiry = 86 400 s − age; an entry older than 24 h is dropped (`expired`), so
+  retries never renew it.
+- **Loss accounting** by reason (`queue_full`, `rate_limited`, `rejected`, `too_large`,
+  `scrub_hit`, `field_rejected`, `held`, `disabled`, `route_changed`, `expired`, `shutdown` = left
+  at a clean stop, saved for the next boot), shown in Settings and `alerts.mqtt`, and sent as one
+  `events_lost` after the next connect. **A crash loses unsent events uncounted** (accepted,
+  §16.1-5); the next boot finds no clean-stop marker and says "events since the last start may be
+  missing".
+- **Duplicates** are possible (lost PUBACK); consumers dedupe by (`src`, `eid`), window ≥ 48 h.
+- **Rate limit** before enqueue: 60/min, burst 120, and 20/min per kind.
+- **Combined network budget per connection** (review M8): snapshot ≤ 1/s (≤ 1/5 s above 64 KiB),
+  events ≤ 2/s, status on change, test 1 / 5 s per user; ≤ 20 in flight. The snapshot is never
+  behind events, so a recovery cannot starve behind a storm; it is one message, so no severity
+  ordering can delay a lower-severity recovery.
 
-6. **Incomplete snapshot:** every desired bad is republished and only topics *seen* are corrected;
-   absence never causes anything.
-7. **Publish** at ≤ 50/s, highest severity first; update the published set.
+## 10. Library and transport (review M3)
 
-A correction lost to a disconnect is found again by the next reconcile: nothing is an obligation.
+### 10.1 Choice
 
-### 7.4 Published set and write-only mode
+- **paho-mqtt 2.2.x, exact pin** in `requirements.lock`. The Eclipse reference client, MQTT
+  3.1.1 / 5, `Requires-Python >= 3.9`, no runtime dependencies. Licence `EPL-2.0 OR
+  BSD-3-Clause`; EverShell takes BSD-3-Clause. aiomqtt (wraps paho, no place for the pinned dial)
+  and an in-house client: rejected. Adding it: `scripts/relock-reqs.py paho-mqtt==2.2.<x>`,
+  install the lock, `pip-audit`, full gate.
 
-`mqtt_published(topic PRIMARY KEY, state, digest, expires_at, updated_at)`, ≤ 10 000 rows: what
-EverShell last published retained under its current `<id>`, written after each PUBACK; the janitor
-drops expired `ok` rows. In **read mode** the snapshot is the authority and the table is rewritten
-to match it after a complete reconcile; losing the table costs nothing. In **write-only mode** the
-remote view := the table: each connect republishes every desired bad and sends `ok` for each row
-whose subject is healthy or gone; what another writer put on the prefix cannot be removed, and the
-status says so. Above 5 000 desired-bad topics the excess (lowest severity first) is not published
-and `alerts.mqtt` warns `capacity`.
+### 10.2 On the event loop (`gateway/app/mqttlink.py`)
 
-### 7.5 Two writers on one `<id>`
-
-The fixed client id makes a second writer visible: the broker disconnects the older connection
-with `0x8E Session taken over`. Three takeovers in 10 minutes → `alerts.mqtt` critical "another
-EverShell publishes as this deployment" and a 5-minute backoff, so two instances do not flap each
-other's state at full speed. Detection, not a fence (§11.3).
-
-## 8. The event queue
-
-- **In memory**, ≤ **1 000 events / 2 MiB**, drop-oldest; nothing queued while held or disabled.
-  Not persisted: a persisted outbox is what made restores dangerous in the HTTP design (R-H2, a
-  restored outbox replays what the original sent). The same events reach email, webhook, Web Push
-  and the in-app history, which persist; state is re-derived; only one-shots can be lost here.
-- **Loss accounting** by reason (`queue_full`, `rate_limited`, `rejected` = PUBACK ≥ `0x80`,
-  `scrub_hit`, `field_rejected`, `held`, `shutdown` = left at a clean stop, saved for the next
-  boot), shown in Settings and `alerts.mqtt`, and sent as one `events_lost` after the next `status
-  online`. A crash loses unsent events uncounted; the next boot finds no clean-stop marker and
-  says "events since the last start may be missing".
-- **Duplicates:** unacknowledged events go back to the head of the queue on disconnect and are
-  resent after the reconcile. Consumers dedupe by `eid`, recommended window **48 h**.
-- **Rate limit** before enqueue: 60/min, burst 120, and 20/min per kind (a lockout storm cannot
-  starve a host-key alarm). State is coalesced per topic (latest wins); a topic changing > 10 times
-  in 10 min is published at most once a minute, ending on its current value.
-
-## 9. Library and transport
-
-### 9.1 Choice
-
-- **paho-mqtt 2.2.x: chosen.** The Eclipse reference client, MQTT 3.1.1 / 5, `Requires-Python >=
-  3.9` (the image runs 3.12), no runtime dependencies (`pysocks` only for the unused `proxy`
-  extra). Licence `EPL-2.0 OR BSD-3-Clause` (2.2.0 wheel metadata); EverShell takes BSD-3-Clause.
-- **aiomqtt 2.5 (BSD-3-Clause): rejected.** It wraps paho-mqtt (`>=2.1,<3`), so the licence is the
-  same question plus a dependency, and it builds its paho client internally (no clean place for
-  the pinned dial). **In-house: rejected**, a protocol to maintain and review (R-H4, R3-M2).
-- Adding it: `scripts/relock-reqs.py paho-mqtt==2.2.<x>`, install the lock, `pip-audit`, full gate.
-
-### 9.2 On the event loop (`gateway/app/mqttlink.py`)
-
-- **DNS is EverShell's:** `loop.getaddrinfo` on a **dedicated one-thread executor**, 5 s
-  `wait_for`; a stalled lookup holds that one thread and the next attempt waits for it, so at most
-  one thread is ever stuck (`resolver_stalled` warning after 60 s). **Every candidate** must pass
-  the address policy (§9.4) or the whole answer is refused.
+- **One supervisor task** owns the link; every step (DNS, connect, publish, callback, timer)
+  carries the route revision and generation, and does nothing when either is no longer current.
+- **Resolver:** its own one-thread executor, submitted explicitly with `run_in_executor`
+  (`loop.getaddrinfo` takes no executor). While a lookup is outstanding a new one is **not
+  queued**: the attempt fails `resolver_busy`, so nothing waits behind a stalled thread
+  (`resolver_stalled` warning after 60 s). At shutdown `shutdown(wait=False,
+  cancel_futures=True)`; a stuck thread is abandoned (daemon) and never touches the client.
+- **Address policy (§10.4) on every candidate**, or the whole answer is refused.
 - **Pinned dial:** `class _PinnedClient(paho.Client)` overrides `_create_socket_connection` (the
-  only TCP dial in paho 2.2) with `socket.create_connection((<validated IP literal>, port),
-  timeout)`. `self._host` stays the configured name, so `_ssl_wrap_socket` uses it for SNI and
-  hostname verification; `_get_proxy` is never called (`mqtt_proxy` / `all_proxy` ignored). A
-  private method of a pinned version: a contract test fails if paho stops calling it.
-- **Connect** blocks in paho, so it runs on the same executor, bounded by 10 s socket timeouts;
-  then paho's external-loop API (`add_reader` → `loop_read`, `add_writer` → `loop_write`, a 1 s
-  timer → `loop_misc`). Callbacks only enqueue; no producer awaits the broker.
+  only TCP dial in paho 2.2) to connect to the validated **numeric sockaddr** (family, literal,
+  port; flowinfo and scope 0). `self._host` stays the configured name for SNI and hostname
+  verification; `_get_proxy` is never called. A contract test fails if paho stops calling it.
+- **End-to-end deadline 15 s** for DNS + TCP + TLS + CONNACK (`asyncio.wait_for` over the whole
+  attempt; socket timeouts alone are not a deadline). The blocking TCP/TLS part runs on a second
+  one-thread executor; when it returns, the loop thread owns the socket and the worker never
+  touches it again. If the generation changed meanwhile, the loop closes the socket and registers
+  no watcher. Then paho's external-loop API (`add_reader` → `loop_read`, `add_writer` →
+  `loop_write`, a 1 s timer → `loop_misc`). Callbacks only enqueue; no producer awaits the broker.
+- **Receive bound:** a contract test sends a packet above the advertised Maximum Packet Size; if
+  pinned paho does not refuse it, the socket wrapper closes the connection when a fixed header
+  announces more than 16 KiB (fail closed).
 
-### 9.3 TLS
+### 10.3 TLS
 
-- `mqtts://host[:port]` only (default 8883), every network, the bundled broker included; `mqtt://`
-  is refused (`settings.mqttTlsRequired`). The HTTP design's lesson (§11.2): credentials, host
-  names and security events never cross a network in clear, and the reconcile reads only from an
-  authenticated broker.
-- `ssl.SSLContext(PROTOCOL_TLS_CLIENT)` (`CERT_REQUIRED`, `check_hostname`, TLS ≥ 1.2), then
-  `load_default_certs()` or, with a CA bundle, `load_verify_locations(cadata=…)` **only** (a private
-  CA replaces the system store). Bundle on save: ≤ 64 KiB, 1–16 PEM `CERTIFICATE` blocks and
-  nothing else, accepted by `load_verify_locations`, else `settings.mqttCaInvalid`. Verification
-  cannot be turned off. The peer certificate's `notAfter` < 30 days → warning.
+`mqtts://host[:port]` only (default 8883); `mqtt://` is refused (`settings.mqttTlsRequired`).
+`ssl.SSLContext(PROTOCOL_TLS_CLIENT)` (`CERT_REQUIRED`, `check_hostname`, TLS ≥ 1.2), then
+`load_default_certs()` or, with a CA bundle, `load_verify_locations(cadata=…)` **only**. Bundle on
+save: ≤ 64 KiB, 1–16 PEM `CERTIFICATE` blocks and nothing else, else `settings.mqttCaInvalid`.
+Verification cannot be turned off. Peer certificate `notAfter` < 30 days → warning.
 
-### 9.4 Broker address policy
+### 10.4 Broker address policy
 
-The broker is set by an administrator after re-auth and nothing is sent before the peer proves the
-configured name, so the SSRF surface is small. Still refused for every candidate (IPv4-mapped,
-NAT64 and 6to4 normalised first): loopback, link-local (incl. `169.254.169.254`,
-`fd00:ec2::254`), unspecified, multicast, broadcast. Private (RFC 1918, ULA, CGNAT) and public
-addresses are allowed: brokers live on the LAN. Checked at save (when the name resolves) and before
-every connect (`settings.mqttAddressRefused`, `alerts.mqtt` critical).
+Refused for every candidate, after classifying embedded IPv4 (IPv4-mapped, 6to4, NAT64
+`64:ff9b::/96`; the classification never rewrites the address that is dialled, so a valid NAT64
+endpoint stays usable): loopback, link-local (incl. `169.254.169.254`, `fd00:ec2::254`),
+unspecified, multicast, broadcast, and any **scoped** IPv6 address (`%zone`). Private (RFC 1918,
+ULA, CGNAT) and public addresses are allowed: brokers live on the LAN. Checked at save (when the
+name resolves) and before every connect (`settings.mqttAddressRefused`, `alerts.mqtt` critical).
 
-## 10. Configuration, Settings, routes, health
+## 11. Configuration, Settings, routes, health
 
-### 10.1 Settings and environment
+### 11.1 Settings and environment
 
-Settings win over env **as a whole**, never field by field (HTTP design §3.2). Env is validated at
-boot by the save's function; an invalid env value is not used and `alerts.mqtt` is critical.
+Settings win over env **as a whole**, never field by field. Env is validated at boot by the save's
+function; an invalid env value is not used and `alerts.mqtt` is critical.
 
 | Setting | Env | Stored in | Notes |
 |---|---|---|---|
-| enabled | `WEBTERM_MQTT_ENABLED` | `mqtt_broker.enabled` | default off |
+| enabled | `WEBTERM_MQTT_ENABLED` | `mqtt_broker.enabled` | default off; §11.4 |
 | broker URL | `WEBTERM_MQTT_URL` | `mqtt_broker.url` | `mqtts://host[:port]`; no userinfo, path, query, fragment; ≤ 255 |
 | username | `WEBTERM_MQTT_USERNAME` | `mqtt_broker.username` | ≤ 128, no control characters |
-| password | `WEBTERM_MQTT_PASSWORD` / `_FILE` | `mqtt_broker.password_encrypted` | `security.encrypt_secret`; a `*_encrypted` column, so `legacyvault`'s inventory covers it (R-M4); the UI gets `has_password` only |
+| password | `WEBTERM_MQTT_PASSWORD` / `_FILE` | `mqtt_broker.password_encrypted` | `security.encrypt_secret`; `legacyvault`'s inventory covers it; the UI gets `has_password` only; a `_FILE` is re-read at each connect (rotation) |
 | CA bundle | `WEBTERM_MQTT_CA_FILE` | `mqtt_broker.ca_pem` | optional, not secret |
-| prefix, name | `WEBTERM_MQTT_PREFIX`, `_NAME` | `mqtt_broker.prefix`, `.name` | §3.1 (default `evershell`); `status.name` (default the host of `PUBLIC_URL`) |
-| switches | — | `app_settings.mqtt_kinds`, `mqtt_meta` | deviations from the §5 defaults; the §4.3 switches |
-| id, binding | — | `app_settings.mqtt_id`, `mqtt_binding` | §3.2, §11.1 |
+| prefix, name | `WEBTERM_MQTT_PREFIX`, `_NAME` | `mqtt_broker.prefix`, `.name` | §3.1; §5.3 |
+| switches | — | `app_settings.mqtt_kinds`, `mqtt_meta` | deviations from §6 defaults; §5.3 |
+| id, binding, boot | — | `app_settings.mqtt_id`, `mqtt_binding`, `mqtt_boot` | §3.2, §12.1, §4.2 |
 
-`mqtt_broker` (one row, `CHECK (id = 1)`, with `rev`, `updated_at`) and `mqtt_published` are new
-tables in `db.SCHEMA`.
+`mqtt_broker` (one row, `CHECK (id = 1)`, with `rev`, `updated_at`) is a new table in `db.SCHEMA`.
 
-### 10.2 Settings card
+### 11.2 Settings card
 
-A fourth card in `AlertDeliveryTab.tsx`, **Event publishing (MQTT)**: on/off, URL, username,
-password ("set" / replace), CA bundle (advanced), prefix, name, the deployment id (copy, ACL
-snippet), the metadata switches, per-family / per-kind switches grouped like `KINDS`, **Test
-publish**, status lines (connected since or last error code; read or write-only; last reconcile,
-corrected N, foreign N; bad topics; queued events; losses in 24 h; broker certificate expiry), and
-the hold banner (§11.2). i18n `settings.mqtt.*` and `err.settings.mqtt*` in `en.ts` and `ro.ts`;
+A fourth card in `AlertDeliveryTab.tsx`, **Event publishing (MQTT)**: on/off (Owner), URL,
+username, password ("set" / replace), CA bundle (advanced), prefix, name, the deployment id (copy,
+ACL snippet), the metadata switches with the "always leave" list, per-family / per-kind switches,
+**Test publish**, **Reconnect** (shown in `collision`), status lines (connected since or last
+error code; snapshot rev, size, last PUBACK; conditions / unknown / truncated; queued events;
+losses in 24 h; broker certificate expiry), the retirement result (§11.3) and the hold banner
+(§12.2). i18n `settings.mqtt.*` and `err.settings.mqtt*` in `en.ts` and `ro.ts`;
 `lib/settingsIndex.ts` entry `mqtt` (keywords `mqtt broker mosquitto events publish home assistant
 klopot evenimente`); pure logic in `lib/mqttEvents.ts` with its vitest.
 
-### 10.3 Routes
+### 11.3 Route revisions and retirement (review H5)
 
-Each gets its Appendix A row in `ROLES-AND-SSH.md` and its `err.*` keys (lockstep); the frontend
-wraps mutations in `withAccessReauth`.
+The **route** = (URL, username, password, CA, prefix, `<id>`, enabled). `mqtt_broker.rev` grows on
+every change; the save holds the link's lock, so a route change is serialized with DNS, connect,
+sends and callbacks (§10.2). On a change, in order:
+
+1. If connected to the old route: publish the **retired snapshot** (§4.1, next `seq`) and status
+   `offline, reason retired`, wait ≤ 5 s for both PUBACKs, DISCONNECT `0x00`.
+2. Drop the event queue (`route_changed`); bump the generation.
+3. Connect to the new route (if enabled).
+
+When step 1 cannot complete (old broker unreachable, refused), Settings shows "the old destination
+was not retired" with the exact clean-up (`mosquitto_pub … -r -n -t <old p>/<old id>/snapshot` and
+`…/status`), and `alerts.mqtt` warns until an administrator dismisses it. Until then consumers of
+the old destination see the lease expire: **stale, not recovered**. A metadata switch change is not
+a route change: the next snapshot simply re-renders.
+
+### 11.4 Routes
+
+Each gets its Appendix A row in `ROLES-AND-SSH.md` and its `err.*` keys; the frontend wraps
+mutations in `withAccessReauth`.
 
 | Route | Method | Perm | Re-auth | Guard | Does |
 |---|---|---|---|---|---|
-| `/api/settings/mqtt` | GET | `settings.manage` | — | — | Config without the password; status; hold. |
-| `/api/settings/mqtt` | POST | `settings.manage` | `reauth_for_access_change` | `rev` | Save, including disable and switches (silencing alerts is an attacker goal). Validates URL, address policy, CA, prefix; reachability not required. `notify_security_change(…, fleet=True, what_key="mqtt_changed")`; `audit.detail`: broker host, changed field names, enabled old → new. |
-| `/api/settings/mqtt/test` | POST | `settings.manage` | — | — | One `events/test`, waits ≤ 5 s for the PUBACK; answers `ok`, `not_connected`, `not_authorized`, `timeout` or `held`. 1 / 5 s per user. |
-| `/api/settings/mqtt/hold` | POST | `settings.manage` + Owner level (`authz.owner_level`) | yes | `hold_rev` | `{decision: "replaces", original_stopped: true}` or `{decision: "copy"}` (§11.2). |
+| `/api/settings/mqtt` | GET | `settings.manage` | — | — | Config without the password; status; hold; retirement result. |
+| `/api/settings/mqtt` | POST | `settings.manage`; **Owner level** when `enabled` goes false → true | `reauth_for_access_change` | `rev` | Save, including disable and switches (silencing alerts is an attacker goal). Validates URL, address policy, CA, prefix. `notify_security_change(…, fleet=True, what_key="mqtt_changed")`; `audit.detail`: broker host, changed field names, enabled old → new. |
+| `/api/settings/mqtt/test` | POST | `settings.manage` | — | — | One `events/test`, waits ≤ 5 s for the PUBACK: `ok`, `not_connected`, `not_authorized`, `timeout`, `held`. 1 / 5 s per user. |
+| `/api/settings/mqtt/reconnect` | POST | `settings.manage` | `reauth_for_access_change` | `rev` | Leaves `collision` (§8.2); audited. |
+| `/api/settings/mqtt/retired` | POST | `settings.manage` | — | `rev` | Dismisses the "not retired" warning after a manual clean-up; audited. |
+| `/api/settings/mqtt/hold` | POST | `settings.manage` + Owner level (`authz.owner_level`) | yes | `hold_rev` | `{decision: "replaces", original_stopped: true}` or `{decision: "copy"}` (§12.2). |
 
-Codes (under `settings.`): `mqttUrlInvalid`, `mqttTlsRequired`, `mqttAddressRefused`,
-`mqttCaInvalid`, `mqttPrefixInvalid`, `mqttStale`, `mqttHeld`, `mqttBusy`, `mqttOwnerOnly`. The
-password is never revealed, so `require_reauth_for_secret` has nothing to guard.
+**Env activation:** `WEBTERM_MQTT_ENABLED=1` is honoured (whoever sets the container's env already
+controls the install), but only while no settings row exists, never through a hold, and never
+written by `--with-mqtt` (§14.3). Codes (under `settings.`): `mqttUrlInvalid`, `mqttTlsRequired`,
+`mqttAddressRefused`, `mqttCaInvalid`, `mqttPrefixInvalid`, `mqttStale`, `mqttHeld`, `mqttBusy`,
+`mqttOwnerOnly`.
 
-### 10.4 System health: `alerts.mqtt`
+### 11.5 System health: `alerts.mqtt`
 
 `Check("alerts.mqtt", "fast", …, kind="alert_delivery", critical=True)`, delivered to every channel
-**except** MQTT; `alerts.channel` counts MQTT as a configured channel. **Critical:** held; enabled
-and disconnected > 5 min; credentials, TLS or address refused; a state publish refused by the ACL;
-repeated takeover; invalid env. **Warning:** write-only mode; incomplete reconcile; foreign topics;
-capacity; event losses in 24 h; resolver stalled; broker certificate < 30 days; previous stop not
-clean. **None** when disabled.
+**except** MQTT. **Critical:** held; enabled and disconnected > 5 min; credentials, TLS, address
+or CONNACK capability refused; a snapshot or status PUBACK refused; `collision`; invalid env.
+**Warning:** truncated snapshot; old destination not retired; event losses in 24 h; resolver
+stalled; broker certificate < 30 days; previous stop not clean. **None** when disabled.
 
-## 11. Restore, copies, INV-15
+## 12. Restore, copies, INV-15 (review M1)
 
-A restored or moved database must not publish as the original: two writers on one `<id>`
-overwrite each other's retained state, and a copy describes another fleet. With nothing to
-reconcile but current truth, the HTTP design's restore problem reduces to one question.
+A restored or moved database must not publish as the original: two writers on one `<id>` replace
+each other's snapshot, and a copy describes another fleet.
 
-### 11.1 Hold triggers
+### 12.1 Hold triggers and the receipt
 
-- **Restore receipt** (HTTP design §7.2, R3-L1): `DATA_DIR/restore-receipt.json` (≤ 1 KiB,
-  `{"v":1,"id":<128-bit hex>,"at":…,"path":"legacy"|"protected"}`), written with
-  `backup._atomic_write` + `_fsync_dir(DATA_DIR)` where a restore becomes irreversible: in
-  `backup._apply_protected` after `_write_flag(state="committed")`, before `_finish_restore`, on the
-  normal and the committed-resume branch (an existing receipt is kept, the directory re-fsynced);
-  in the legacy `apply_pending_restore` after the DB copy is made durable (a file fsync is added)
-  and before staging and flag go. A failed write raises first: the boot stops as
-  `operation-incomplete` and resumes. Excluded from `keys.is_reserved_name`, `find_reserved`,
-  `volume_kind()`, the migration inventory, snapshots and archives. **INV-14 is untouched:** a
-  wrong or missing key stops the boot before any apply, so this code never runs.
-- **Binding** `mqtt_binding = {id, installation, origin}` (the re-opened keyring's
-  `installation_id` or `legacy`; the canonical origin of `PUBLIC_URL`), written when the id is made
-  and when a hold is resolved. A boot where either differs holds. `bootkeys.STATE
-  ["restore_applied"]` holds the current boot too.
+- **Receipt** `DATA_DIR/restore-receipt.json` (≤ 1 KiB, `{"v":1,"id":<128-bit hex>,
+  "apply":<staged apply id>,"at":…,"path":"legacy"|"protected"}`), written with
+  `backup._atomic_write` + `_fsync_dir(DATA_DIR)` where a restore becomes irreversible:
+  - protected: in `backup._apply_protected` after `_write_flag(state="committed")`, before
+    `_finish_restore`, on the normal and the committed-resume branch;
+  - legacy: in `apply_pending_restore`, under its existing process lock (it does not take
+    `_restore_lock`; lock order unchanged), after the DB copy is made durable: `_atomic_copy` is
+    rename-only today, so the copy gains a file fsync before `os.replace` and `_fsync_dir` after
+    it, then the receipt, then staging and flag go.
+  - **Identity per staged apply:** an existing receipt is kept only when its `apply` equals the
+    apply being resumed (the directory is re-fsynced); any other apply writes a new receipt with a
+    new `id`, so a decision made for an earlier restore cannot authorize this one.
+  - A failed write raises: the boot stops as `operation-incomplete` and resumes.
+  - Excluded by name (the receipt and its `*.tmp*` names) from `keys.is_reserved_name`,
+    `find_reserved`, `volume_kind()` format detection, the migration inventory, snapshots and
+    archives.
+- **Binding** `mqtt_binding = {id, installation, origin}`: the installation id of the keyring that
+  `bootkeys` re-opens with the existing master key before any DB access (or `legacy`), and the
+  canonical origin of `PUBLIC_URL`; written when the id is made and when a hold is resolved. A boot
+  where either differs holds. `bootkeys.STATE["restore_applied"]` holds the current boot too.
+- **INV-14 is untouched:** a wrong or missing key stops the boot before any apply or receipt
+  operation; a test boots with the wrong master key and asserts the data directory is
+  byte-identical and no receipt was read or written.
+- **Bounded read:** `O_NOFOLLOW`, regular file, ≤ 1 KiB, JSON with the fields above. An unreadable,
+  oversized or malformed receipt **is** a receipt; its `hold_rev` is a fresh random token per boot,
+  so no earlier decision can match it.
 
-**The receipt is the hold.** It stays until an Owner decides and every boot re-derives the hold
-from it, which removes R3-H2's power-loss ordering problem: the decision commits with `PRAGMA
-synchronous=FULL` for that transaction, then the receipt is unlinked and the directory fsynced; if
-power loss undoes the unlink, the hold comes back (fail closed). An unreadable receipt is a receipt.
-A binding mismatch is likewise re-derived each boot until the decision rewrites the binding.
-`hold_rev` = the receipt id, or a digest of the mismatching binding.
+**The receipt is the hold.** Every boot re-derives the hold from it. The decision: on its
+connection, `PRAGMA synchronous=FULL` (set outside the transaction, under the DB write lock so no
+other write interleaves), commit (binding, `mqtt_resolved_receipt = id`, and for a copy the new id
+with `enabled = 0`), back to `NORMAL`, then unlink the receipt and fsync the directory. If power
+loss undoes the unlink, the next boot finds a receipt whose `id` equals `mqtt_resolved_receipt`
+and only completes the unlink; any other receipt holds. A binding mismatch is likewise re-derived
+until the decision rewrites the binding. `hold_rev` = the receipt id, the per-boot token, or a
+digest of the mismatching binding.
 
-### 11.2 The hold and the decision
+**Every connect path is behind the gate:** `mqttlink` has one `_may_connect()` consulted by the
+supervisor, the test route, the retirement step and the reconnect route; env-activated
+configuration and a restored pre-3.9 backup pass through the same gate (the receipt is written by
+the 3.9 restore code whether or not MQTT was configured). Tests have no bypass.
 
-While held, EverShell **does not connect to the broker at all** (no status, will, reconcile, test
-or event; events are counted as `held`). Producers keep observing. Saves and tests answer 409
-`settings.mqttHeld`; `alerts.mqtt` is critical on the other channels. The banner offers, with Owner
-level + re-auth + `hold_rev`, audited and with `notify_security_change`:
+### 12.2 The hold and the decision
+
+While held, EverShell **does not connect to the broker at all** (no status, Will, snapshot, test,
+retirement or event; events are counted as `held`). Producers keep observing. Saves and tests
+answer 409 `settings.mqttHeld`; `alerts.mqtt` is critical on the other channels. The banner
+offers, with Owner level + re-auth + `hold_rev`, audited and with `notify_security_change`:
 
 - **"This instance replaces the original"** (`original_stopped: true`): the Owner confirms the
-  instance the backup came from has stopped for good. The receipt is retired, the binding
-  rewritten, and the normal reconcile replaces the original's retained state with this instance's
-  truth, family by family. Nothing from the restored DB is replayed: the queue is in memory and the
-  published set is a cache.
-- **"This is a separate copy"**: a new `<id>`, the published set emptied, the old id's topics left
-  untouched (they belong to the original). The banner shows the old id so an operator whose
-  original is gone can clear it; with per-id ACLs the card shows the new lines to add.
+  source instance has stopped for good. Binding rewritten; publishing resumes as configured. The
+  restored `mqtt_boot` may be lower than what consumers saw: they treat it as a `conflict` and
+  adopt the new incarnation once the original has been silent for two leases (§4.2).
+- **"This is a separate copy"**: a new `<id>`, **publishing off** until an Owner enables it
+  (§11.4), the old id's topics left untouched (they belong to the original). The banner shows the
+  new ACL lines.
 
 The UI suggests `copy` when the origin changed and `replaces` otherwise; it never decides.
-**Out of scope:** an identical raw copy of a live volume (no restore, same keyring and origin)
-cannot be told apart locally; on a shared broker §7.5 detects it and alarms.
+**Out of scope:** an identical raw copy of a live volume cannot be told apart locally; §8.2 and
+the consumers' `inc` conflict detect it.
 
-### 11.3 Candidate INV-15 (to `INVARIANTS.md` with anchors in the implementation PR)
+### 12.3 Candidate INV-15 (to `INVARIANTS.md` with anchors in the implementation PR)
 
-> **INV-15: published state is current truth, from this instance only (3.9).**
+> **INV-15: the published snapshot is current truth from this instance only (3.9).**
 > - A restored or moved instance (restore receipt, another installation id or origin) does not
 >   connect to the broker until an Owner, after re-auth, confirms it replaces the original or
->   declares it a copy, which gives it a new deployment id. Every boot re-derives the hold from the
->   receipt until then.
-> - Retained state comes only from observations of the running process; `unknown` never changes a
->   topic, and nothing stored in the database is replayed to the broker.
-> - Payloads carry only allowlisted typed fields with locally generated text: never a secret,
+>   declares it a copy (new deployment id, publishing off). Every boot re-derives the hold.
+> - The snapshot comes only from observations of the running process. Absence means healthy only
+>   for a family marked `observed` and `complete`; `unknown` never closes anything; nothing stored
+>   in the database is replayed to the broker.
+> - Payloads carry only allowlisted typed fields, gated before rendering: never a secret,
 >   credential, remote error text or terminal content.
-> - Out of scope: an identical raw copy of a live volume.
+> - A second writer on the same deployment id is detected (takeover, `inc` conflict), not
+>   prevented. Out of scope: an identical raw copy of a live volume.
 
-## 12. Security
+## 13. Security
 
 - **The broker is a trust boundary.** Readers of `<p>/<id>/#` learn fleet health, host names
-  (unless off) and the security stream; consumers get read-only accounts. A writer on the prefix
-  could forge state or events for consumers, so only EverShell's account may write there. What
-  EverShell reads back is untrusted: size caps, a parser that keeps only enums and a digest,
-  nothing logged, stored or displayed; a forged retained message costs one correction.
-- **Never sent:** secrets, terminal content, remote error text, raw User-Agents (§4.2); personal
-  data only on opt-in (§4.3). Credentials are encrypted at rest and appear only in CONNECT.
-- **Sentinel tests** (H4 / R-M4): sentinel broker password, CA, webhook and SMTP secrets, host
-  credential and session title, and sentinels planted in producer parameters (backup error,
-  host-key detail, health parameter, email, User-Agent, replay label); after every path the test
-  greps payloads, the published set, the DB (`*_encrypted` decrypted), log, audit, status JSON and
-  exceptions. A fake broker echoes sentinels in reason strings and user properties.
-- **Audit:** every save and decision (actor, changed field names, broker host, result; never the
-  password). Rate limits: §8, and 1 test / 5 s per user. **Bundled broker:** §13 (internal
-  network, no published port, no Traefik labels, TLS only, no anonymous access).
+  (unless off) and the security stream; consumers get read-only accounts. Only EverShell's account
+  may write the prefix, and it may **only write**: EverShell reads nothing back, so a forged
+  message can mislead consumers until the next snapshot (≤ 60 s) but never EverShell.
+- **Never sent:** secrets, terminal content, remote error text, raw User-Agents (§5.2); personal
+  data only on opt-in (§5.3). Credentials are encrypted at rest and appear only in CONNECT.
+- **Sentinel tests:** sentinel broker password, CA, webhook and SMTP secrets, host credential and
+  session title, and **bare** sentinels (no `key=` context) planted in every producer parameter
+  (backup error, host-key detail, health parameter, email, User-Agent, replay label, host name with
+  the switch off). After every path the test greps payloads, Will, status, log, audit, status JSON,
+  exceptions and the DB; the decrypted `*_encrypted` columns are exempt only for the secret they
+  are meant to hold. A fake broker echoes sentinels in reason strings and user properties.
+- **Audit:** every save, reconnect, dismissal and decision (actor, changed field names, broker
+  host, result; never the password).
 
-## 13. Compose and the bundled broker
+## 14. Compose and the bundled broker (review M6)
 
-### 13.1 Service (`docker-compose.prod.yml`; `docker-compose.yml` for development)
+### 14.1 Service (`docker-compose.prod.yml`; `docker-compose.yml` for development)
 
 ```yaml
   mosquitto:
-    image: docker.io/library/eclipse-mosquitto:2.0.<x>  # minor-pinned, like Postgres/Redis
+    image: docker.io/library/eclipse-mosquitto:2.0.<x>@sha256:<digest>   # exact pin
     profiles: [mqtt]
     restart: unless-stopped
-    user: "1883:1883"           # + read_only, cap_drop ALL, no-new-privileges, like the others
-    volumes:  # no published port and no labels: on purpose (§12)
+    user: "1883:1883"            # + read_only, cap_drop ALL, no-new-privileges, mem/pids limits
+    volumes:                      # no `ports:` and no `labels:`, on purpose (§13)
       - ./deploy/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
-      - ./secrets/mosquitto:/mosquitto/secrets:ro       # passwd, acl, server.crt/.key
+      - ./secrets/mosquitto/broker:/mosquitto/secrets:ro   # passwd, acl, server.crt, server.key
       - mosquitto-data:/mosquitto/data
     networks: [mqtt]
+  app:                            # additions only
+    volumes: [./secrets/mqtt-client:/run/webterm-mqtt:ro]  # password, ca.pem; empty = unset
+    networks: [webterm, mqtt]
 networks:
-  mqtt: {internal: true}   # app ↔ broker only
+  mqtt: {internal: true}
 volumes:
   mosquitto-data:
 ```
 
-`app` joins `mqtt` and reads `secrets/mqtt_password` and `secrets/mosquitto/ca.pem` as compose
-secrets. A compose test asserts the service has no `labels`, no `ports` and a minor-pinned image.
-`deploy/mosquitto/` holds `mosquitto.conf` (`allow_anonymous false`, `per_listener_settings
-false`, `password_file` and `acl_file` from `/mosquitto/secrets`, `persistence true`, one
-`listener 8883` with `certfile` / `keyfile` and `tls_version tlsv1.2`, `max_packet_size 65536`,
-`max_queued_messages 1000`, `max_keepalive 300`, log to stdout), `acl.example` and a `README.md`
-(add a consumer, publish a port, rotate).
+- **Profile-aware wiring.** Compose refuses a missing `secrets:` file, so the app reads its broker
+  password and CA from a **directory** mount (the `secrets/master-key` pattern), which
+  `install.sh` / `deploy.sh` always create (0700, owner 10001) and leave empty until `--with-mqtt`.
+  The app joins the empty internal `mqtt` network even without the profile; a test renders both
+  stacks (`docker compose config` with and without `--profile mqtt`) and asserts that the app's
+  default route and DNS are unchanged.
+- **Keys and permissions.** `secrets/mosquitto/ca/` (the CA key, 0400 root) is **outside** both
+  mounts. `secrets/mosquitto/broker/` is 0500, owner 1883; `server.key` and `passwd` 0400, owner
+  1883; `mosquitto-data` is writable by 1883 (an init step chowns a new volume).
+- **No plaintext in arguments or logs:** passwords are written to 0600 files with `umask 077` and
+  hashed in place with `mosquitto_passwd -U`, never `-b`; the generator prints file paths only.
+- **`deploy/mosquitto/mosquitto.conf`:** `allow_anonymous false`, `per_listener_settings false`,
+  `password_file` and `acl_file` from `/mosquitto/secrets`, `persistence true`, one `listener
+  8883` with `certfile` / `keyfile` and `tls_version tlsv1.2`, `max_packet_size 524288`,
+  `max_connections 32`, `max_queued_messages 1000`, `max_queued_bytes 16777216`,
+  `persistent_client_expiration 2d`, `max_keepalive 300`, `memory_limit 134217728`, log to stdout.
+  Retained storage is bounded by the ACL: only EverShell writes, two retained topics.
+- A compose test asserts: no `ports`, no `labels`, an exact `@sha256` pin, the profile, the
+  internal network, no secret referenced outside the profile.
 
-### 13.2 ACLs
+### 14.2 ACLs
 
-Bundled (one EverShell per broker): `user evershell` / `topic readwrite evershell/#`, and
-`user consumer` / `topic read evershell/#`. On a shared broker, one account per deployment scoped
-to its id, which the Settings card prints with the real prefix and id: `user evershell-<id>` /
-`topic readwrite <prefix>/<id>/#`; consumers get `topic read <prefix>/#` or `<prefix>/<id>/#`.
-Nobody gets `$SYS/#`.
+Bundled (one EverShell per broker, §16.1-6): `user evershell` / `topic write evershell/#`;
+`user consumer` / `topic read evershell/#`. Shared broker: one account per deployment, printed by
+the Settings card with the real prefix and id: `user evershell-<id>` / `topic write
+<prefix>/<id>/#`; consumers `topic read <prefix>/<id>/#`. Nobody gets `$SYS/#`. EverShell needs
+**no read permission**.
 
-### 13.3 Install, deploy, upgrade, backup
+### 14.3 Install, deploy, upgrade, backup
 
-- `install.sh --with-mqtt` / `deploy.sh --with-mqtt` add `mqtt` to `COMPOSE_PROFILES` (today
-  `deploy.sh` sets it to `authentik` outright; that becomes a merge) and, once per install,
-  generate `secrets/mosquitto/`: a private CA (10 years) and a server certificate for `mosquitto`
-  plus any `--mqtt-name` (2 years) via `docker run --rm <WebTerm image> python -m app.admin
-  mqtt-certs --out …` (the image has `cryptography`; the host needs no openssl; the command touches
-  no data directory or key, so INV-14's admin-command rule is unaffected), random passwords for
-  `evershell` and `consumer`, the `passwd` file via the broker image's `mosquitto_passwd -b`, and
-  the ACL. They set `WEBTERM_MQTT_URL=mqtts://mosquitto:8883`, the username, `_PASSWORD_FILE`,
-  `_CA_FILE` and `WEBTERM_MQTT_ENABLED=1`.
-- `upgrade.sh` passes profiles through as today (`--profile '*'` in the plan guard), never makes
-  secrets, and refuses with the command to run when `mqtt` is on but `secrets/mosquitto/` is
-  missing. `deploy.sh --mqtt-renew-cert` re-issues the server certificate. **Exposing the broker**
-  on the LAN is the operator's override (a non-internal network, port 8883, never 1883).
-- **Backup:** `mosquitto-data` needs none: retained topics are re-derived on connect and events are
-  transient. `secrets/mosquitto/` is part of the install directory like the other secrets.
+- `install.sh --with-mqtt` / `deploy.sh --with-mqtt` **merge** `mqtt` into `COMPOSE_PROFILES`
+  (today `deploy.sh` line ~268 sets it to `authentik` outright, and the check near line ~836 reads
+  it: both become a set merge) and, once per install, generate `secrets/mosquitto/`: a private CA
+  (10 years) and a server certificate for `mosquitto` plus any `--mqtt-name` (2 years) via
+  `docker run --rm <WebTerm image> python -m app.admin mqtt-certs --out …` (touches no data
+  directory or key, so INV-14's admin-command rule is unaffected), the passwords, `passwd`, the ACL,
+  and `secrets/mqtt-client/{password,ca.pem}`. They set `WEBTERM_MQTT_URL=mqtts://mosquitto:8883`,
+  the username, `_PASSWORD_FILE`, `_CA_FILE`, **never `WEBTERM_MQTT_ENABLED`**: an Owner enables
+  publishing in Settings (§16.1-8).
+- `deploy.sh --mqtt-renew-cert` re-issues the server certificate and restarts `mosquitto` (a
+  restart is cheap: EverShell reconnects and republishes); `--mqtt-rotate` regenerates both
+  passwords, restarts the broker, and the app re-reads its password file at the next connect.
+- `upgrade.sh` passes profiles through (`--profile '*'` in the plan guard), never makes secrets,
+  and refuses with the command to run when `mqtt` is on but `secrets/mosquitto/` is missing.
+- **Klopot joining:** on the same host, Klopot's compose declares `networks: {mqtt: {external:
+  true, name: <project>_mqtt}}` and uses `mqtts://mosquitto:8883` with the generated CA; from
+  another host, the operator's override publishes 8883 on a LAN address (never 1883, never through
+  Traefik). `deploy/mosquitto/README.md` shows both, plus adding a consumer and rotating.
+- **Backup:** `mosquitto-data` needs none (the snapshot is re-sent within 1 s of connect, events
+  are transient). `secrets/mosquitto/` is part of the install directory like the other secrets.
 
-### 13.4 External broker
+### 14.4 External broker
 
-Leave the profile off; give Settings (or env) the `mqtts://` URL, an account that may publish and
-subscribe on `<prefix>/<id>/#` with retain, MQTT 5 and QoS 1, and the CA if private. A broker that
-refuses the subscription works in write-only mode (§7.4); one that loses retained messages on
-restart gets them back at the next reconcile (its restart disconnects EverShell).
+Leave the profile off; give Settings (or env) the `mqtts://` URL, an account that may **publish**
+on `<prefix>/<id>/#` with retain, MQTT 5 and QoS 1, and the CA if private. A broker that loses its
+retained store gets the snapshot back at the next heartbeat; until then consumers see no snapshot
+(stale), never a recovery.
 
-## 14. Test plan
+## 15. Tests, release acceptance, phasing
 
-New hermetic suites (in `CI_TESTS`, count in `CONTRIBUTING.md`): `tests/mqtt_events_test.py`
-(mapping, payloads, reconcile, queue, hold) and `tests/mqtt_link_test.py` (transport).
+### 15.1 Hermetic suites
 
-- **Brokers.** amqtt (pure Python) speaks MQTT 3.1.1 only (no reason codes, expiry or `0x87`), so
-  hermetic tests use a **fake MQTT 5 broker** helper (`tests/mqtt_fake_broker.py`, asyncio on
-  127.0.0.1, test CA, the loopback ban relaxed by one injected policy) with configurable CONNACK /
-  SUBACK / PUBACK codes, a retained store with expiry, will, takeover and faults (drop, stall,
-  oversized, malformed). A gate step `mqtt` (`scripts/ci-local.sh`, plus a CI job) runs the pinned
-  `eclipse-mosquitto` with the shipped config on a private docker network (no port, no labels):
-  TLS refusals, ACLs (`consumer` cannot publish; Mosquitto 2.0 really returns `0x87`), the will on
-  `docker kill`, `ok` expiry, persistence across a broker restart, reconcile after tampering.
-- **Contract:** golden payloads in `tests/fixtures/mqtt-v1/` (every family state, event kind,
-  status, will), checked byte for byte and against `docs/design/evershell-mqtt-v1.schema.json`
-  (written in phase 3); Klopot's tests reuse them. Grammar: longest topic per family, no `+ # $`.
-- **Observations / reconcile:** enabling mid-outage; mutes; unobserved families untouched; cert
-  `error`; lost deletes withdrawn by the sweep; every cell of §7.3's table; foreign and `v = 2`
-  untouched; incomplete snapshots never act on absence; `online` only after corrections. **ACL
-  fallback:** SUBACK `0x87` → write-only mode; a state PUBACK `0x87` → critical. **Queue:** caps,
-  per-kind limits, requeue (duplicate `eid`), `events_lost`, shutdown count.
-- **Transport:** every forbidden address class (mapped, NAT64, 6to4); the socket factory asserts
-  the dial targets the validated literal, with no lookup or proxy read by paho; SNI and hostname on
-  the name; CA bundle replaces the system store; `mqtt://` refused; a stalled resolver holds one
-  thread; takeover storm.
-- **Restore and hold** (INV-14): receipt in both protected branches and the legacy path, crashes
-  around each fsync; held → no socket at all; binding changes hold; decision needs Owner, re-auth,
-  `hold_rev`, `original_stopped`; `copy` gives a new id; power loss between decision and unlink
-  holds again; a wrong-key boot leaves the data directory byte-identical.
-- **Also:** the sentinel tests (§12) and each field kind's rejection; the lockstep suites
-  (`route_auth`, `i18n_catalog`, `rbac_matrix`, `audit_reads`, `import_layers`,
-  `migration_failfast`, `invariants`); vitest for `lib/mqttEvents.ts`. **Manual before the tag:**
-  Home Assistant (a 3.1.1 client); Klopot's input against a staging EverShell (disposable
-  compose, no Traefik labels); a restore onto a second instance, both decisions.
+New suites (in `CI_TESTS`, count in `CONTRIBUTING.md`): `tests/mqtt_events_test.py` (mapping,
+gates, snapshot, queue, hold) and `tests/mqtt_link_test.py` (transport), with a small **fake MQTT 5
+broker** (`tests/mqtt_fake_broker.py`, asyncio on 127.0.0.1, test CA, configurable CONNACK
+properties and PUBACK codes, drop / stall / oversize / takeover faults; no retained store or
+expiry emulation needed, since EverShell never reads).
 
-## 15. Phasing for 3.9.0
+- **Contract:** golden fixtures in `tests/fixtures/mqtt-v1/` (snapshot variants, every event kind,
+  status, Will) checked byte for byte and against `docs/design/evershell-mqtt-v1.schema.json`;
+  **reducer fixtures** (message sequences → expected consumer actions) shared with Klopot (Klopot
+  §9). Grammar: longest topic, no `+ # $`.
+- **Snapshot:** families `unknown` until the first pass and after a stalled producer; `unknown`
+  keys; mutes; truncation order and per-family `complete`; the broker's Maximum Packet Size
+  honoured; coalescing and heartbeat; `rev` growth across a restart and with a clock stepped back;
+  no volatile field changes the digest.
+- **Queue and acks:** caps, per-kind limits, requeue with the same `eid`, remaining-TTL expiry,
+  privacy change re-renders, route change drops, `0x87` / `0x10`, generation fencing of callbacks,
+  no paho replay across reconnect.
+- **Transport:** every forbidden address class (mapped, NAT64, 6to4, scoped); the dial targets the
+  validated literal with no lookup or proxy read by paho; SNI on the name; CA bundle replaces the
+  system store; `mqtt://` refused; the 15 s deadline; a stalled resolver blocks no later attempt;
+  oversize inbound packet; takeover storm → `collision`; clean stop with and without the PUBACK.
+- **Route and hold:** retirement on route change (reachable / unreachable); copy starts disabled;
+  Owner-only enable. Receipt in both protected branches and the legacy path, crashes around each
+  fsync; a second restore while held gets a new id; malformed receipt; held → no socket at all, for
+  every connect path; decision needs Owner, re-auth, `hold_rev`, `original_stopped`; power loss
+  between decision and unlink; wrong-key boot leaves the data directory byte-identical.
+- **Also:** sentinels (§13); the lockstep suites (`route_auth`, `i18n_catalog`, `rbac_matrix`,
+  `audit_reads`, `import_layers`, `migration_failfast`, `invariants`); vitest for
+  `lib/mqttEvents.ts`.
+
+### 15.2 Release acceptance (gate step `mqtt`, before the tag)
+
+`scripts/ci-local.sh mqtt` (plus a CI job) runs the **pinned paho wheel** against the **pinned
+Mosquitto image** with the shipped config and ACLs, on a private docker network (no port, no
+labels): TLS refusals; `consumer` cannot publish and EverShell's denied publish returns `0x87`;
+the Will on `docker kill`; a broker restart with and without its volume (snapshot back within one
+heartbeat, consumer stale meanwhile); a broker volume rolled back to an old snapshot (older `rev`
+ignored); a lost PUBACK followed by a recovery; Klopot's reducer fixtures replayed against live
+delivery, including consumer downtime of hours; two writers (takeover and different client id);
+an EverShell clock stepped back. The restore receipt and SQLite barriers at the real apply
+boundaries; a route change and a privacy change with events queued and a snapshot retained.
+**Manual:** Home Assistant reading the snapshot; Klopot's input against a staging EverShell
+(disposable compose, no Traefik labels); a restore onto a second instance, both decisions.
+
+### 15.3 Phasing for 3.9.0
 
 PRs on `feat/mqtt-events`; nothing ships before all five and the independent security review.
 
-1. **Link and settings:** dependency, `mqttlink.py`, `mqtt_broker`, routes, card with Test publish,
-   `alerts.mqtt`, i18n, settingsIndex, Appendix A rows. Publishes only `status` and `test`.
+1. **Link and settings:** dependency, `mqttlink.py`, `mqtt_broker`, routes, card with Test
+   publish, `alerts.mqtt`, route revisions, i18n, settingsIndex, Appendix A rows. Publishes only
+   `status` and `test`.
 2. **Receipt and hold**, before any state is published: receipt, binding, decision route, INV-15.
-3. **State:** `observe` in the four producers, authority sweep, reconcile, published set,
-   write-only mode, JSON Schema and fixtures.
-4. **Events:** dispatch from `_fire`, queue, rate limits, metadata switches, sentinel tests.
+3. **Snapshot:** `observe` in the four producers, coverage, authority sweep, truncation,
+   retirement, JSON Schema, golden and reducer fixtures.
+4. **Events:** typed producer arguments, dispatch from `_fire`, queue, rate limits, gates,
+   sentinel tests.
 5. **Bundled broker:** compose, `deploy/mosquitto/`, `app.admin mqtt-certs`, install / deploy /
    upgrade, the `mqtt` gate step; docs (`ALERTS.md`, `CONFIGURATION.md`, `INSTALL.md`,
    `RUNBOOK.md`), CHANGELOG.
 
-## 16. Open questions for Stefan
+## 16. Decisions record
 
-1. `mqtts://` everywhere, including the bundled broker on the internal network, or plain `mqtt://`
-   to the bundled `mosquitto` service only?
-2. Recovery as retained `ok` with a fixed 7-day expiry, rather than a tombstone or a setting?
-3. Host names on, account emails and client IPs off by default? 4. Mutes publish facts
-   (`muted: true`) rather than suppressing the topic? 5. In-memory event queue (a crash loses
-   unsent events uncounted)? 6. Bundled ACL at prefix level rather than per id?
-7. The pinned dial overrides paho's private `_create_socket_connection` (contract-tested): accept,
-   or rely on TLS name verification alone? 8. `--with-mqtt` turns publishing on at once, or only
-   prepares the broker?
+### 16.1 Stefan's answers to revision 1 (2026-11-28), status in revision 2
 
-### 16.1 Answers (Stefan, 2026-11-28)
+1. **Kept.** `mqtts://` everywhere, the bundled broker included; no plain `mqtt://` anywhere.
+2. **Superseded (moot).** The 7-day `ok` expiry: there are no `ok` topics; recovery is absence
+   from the snapshot, freshness is the 60 s heartbeat and 180 s lease.
+3. **Kept.** Host names on; account emails and client IPs off (now gated before rendering, §5.3).
+4. **Kept.** Muted conditions are published with `muted: true`, now per snapshot condition.
+5. **Kept.** In-memory event queue; a crash can lose unsent events uncounted (documented, §9).
+6. **Kept, narrowed.** Prefix-level ACL on the bundled broker, now **write-only** for EverShell.
+7. **Kept.** The pinned dial through paho's `_create_socket_connection`, exact version pin, contract
+   test.
+8. **Kept, enforced.** `--with-mqtt` only prepares the broker; enabling needs Owner level in the
+   route (§11.4); a copy starts disabled.
 
-These settle §16 and win over any earlier section that differs.
+Also decided by Stefan on 2026-11-28 (this revision): the snapshot model; EverShell never reads
+from the broker; per-condition topics deferred; the restore receipt kept.
 
-1. The bundled broker also uses `mqtts://` (TLS from the generated CA). There is one rule: no
-   plain `mqtt://` anywhere.
-2. The retained `ok` expiry is fixed at 7 days in 3.9.0 (not a setting).
-3. Defaults: host names on; account emails and client IPs off.
-4. Muted conditions are still published, with `muted: true`. The state stays true and consumers
-   decide what to do with it.
-5. The in-memory event queue is accepted. State is complete regardless, and events also reach the
-   existing channels (email, in-app). A crash can lose unsent events without a count; this is
-   documented.
-6. A prefix-level ACL on the bundled broker is accepted (one EverShell per bundled broker).
-7. The pinned dial through paho's `_create_socket_connection` is accepted: version-pinned, with a
-   contract test that fails on a paho upgrade that changes it.
-8. `--with-mqtt` only prepares the broker. Publishing is enabled by an Owner in Settings.
+### 16.2 Open questions for Stefan
+
+1. A family switched **off** closes nothing at the consumer (fail closed; the operator closes the
+   episodes). Alternative: `off` closes them as `withdrawn` silently.
+2. Lease 180 s / heartbeat 60 s, fixed in 3.9.0, or a setting?
+3. Snapshot cap 1 000 conditions / 256 KiB: enough for the largest fleet you expect?
+4. Restore "replaces": accept that consumers show `conflict` for two leases (≈ 6 min) after the
+   decision, rather than a wall-clock floor in `boot`?
+5. `collision` stops reconnecting until an explicit Reconnect: acceptable, or a slow automatic
+   retry (e.g. 1/hour)?
+
+## 17. Review dispositions (`.audit/2026-11-28-mqtt-design-codex.md`)
+
+| Finding | Disposition | Where |
+|---|---|---|
+| **H1** quiet / echo prove nothing | **Resolved by construction.** No consumer or producer infers completeness from timing: the snapshot is one retained message that *is* the inventory, with per-family `observed` / `complete` and a `truncated` flag. EverShell never subscribes, so there is no scan to be incomplete; a delayed older snapshot loses on `rev`. Absence closes only under §4.5's table. | §4, Klopot §5 |
+| **H2** recovery lost when the broker forgets the bad | **Resolved by construction.** Recovery no longer needs the broker to remember a previous bad or `ok`: the next snapshot (≤ 60 s) omits it. A lost retained store → no snapshot → stale, nothing closes, the heartbeat repairs it. A rolled-back store → older `rev`, ignored; a new consumer sees a passed lease → stale. No expiry horizon: consumer downtime of any length is safe. An invalid payload is ignored, never a withdrawal. | §4.2–4.5, §14.4, §15.2 |
+| **H3** file ACLs hide retained reads | **Removed.** EverShell needs and has no read ACL; nothing depends on SUBACK or visibility. | §8.1, §14.2 |
+| **H4** wall-clock order, online certifies | **Resolved.** `rev = {boot, inc, seq}`, wall time only for display and the lease; coverage per family; stale distinct from recovered; status is informational. | §4.2, §4.3, §5.1 |
+| **H5** destination edit / copy | **Resolved.** Serialized route revisions; retired snapshot + status or manual clean-up; queued events bound to the route and rendered at send time; copy starts disabled; Owner-only enable; env activation clarified. | §9, §11.3, §11.4, §12.2 |
+| **M1** receipt durability | **Accepted, specified.** FULL decision commit under the write lock, receipt per staged apply, per-boot token for malformed receipts, legacy fsync without lock changes, keyring installation id, exclusions, one gate for every connect path. | §12.1 |
+| **M2** takeover is detection | **Accepted.** Stop reconnecting on a takeover loop; offline PUBACK or DISCONNECT `0x04`; consumers detect `inc` conflicts; INV-15 says "detected". | §8.2, §12.3 |
+| **M3** transport bounds | **Accepted.** Exact pin, numeric sockaddr, NAT64 without rewrite, scoped refused, 15 s end-to-end deadline, non-queuing resolver, socket ownership, Maximum Packet Size / Receive Maximum both ways. | §8.1, §10 |
+| **M4** one retry owner | **Accepted.** The application; new client per generation; (generation, mid) tracking; `0x10` success; same `eid`; remaining-TTL expiry; Klopot acks after durable admission. | §8.3, §9, Klopot §7 |
+| **M5** privacy gates, producer inputs | **Accepted.** Gates before rendering incl. status / Will; "always leave" list; typed `fingerprint`, `source_id` / `target_id`, enrollment IP; bare sentinels; encrypted-column exemption. | §5.3, §13 |
+| **M6** bundled wiring | **Accepted.** Directory mount instead of compose secrets, CA key outside, UID 1883 perms, limits, exact digest pin, `mosquitto_passwd -U`, profile merge in `deploy.sh`, Klopot network join, both renders tested. | §14 |
+| **M7** Klopot reducer / schema | **Accepted; replaced** by the native `mqtt_snapshot` input with an exact reducer, schemas and fixtures. | Klopot (whole page) |
+| **M8** bounded maps, budget | **Simplified.** `truth` holds only bad / unknown, capped, overflow → incomplete; one coalesced snapshot cannot starve a recovery; combined budget stated; no volatile fields. | §7.3, §9 |
+| **L1** scope | **Accepted.** No write-only mode, no per-condition topics, no Klopot 3.1.1 mode in 3.9.0. Bundled broker stays (optional profile). | §2 |
+| **L2** expiry / setup wording | **Moot / fixed.** No state expiry; events' expiry is remaining TTL; crash loss documented; setup no longer enables publishing. | §9, §14.3 |
