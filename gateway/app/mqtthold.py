@@ -308,9 +308,14 @@ async def decide(decision: str, hold_rev: str, original_inc: str = "", on_decide
             mqtt_id = new_mqtt_id()
             stmts.append(set_setting_sql(K_ID, mqtt_id))
             stmts.append(set_setting_sql(K_LINEAGE, "[]"))
-            stmts.append(("UPDATE mqtt_broker SET enabled=0, password_encrypted=NULL, username=NULL, "
-                          "source='stored', collision_rev=NULL, managed_dest=NULL, rev=rev+1, updated_at=? "
-                          "WHERE id=1", (time.time(),)))
+            # M1: un rând DEZACTIVAT chiar dacă nu exista (ruta venea doar din env): setările câştigă în
+            # faţa env-ului ca întreg (§11.1), deci o copie activată din env nu mai poate porni singură
+            stmts.append(("INSERT INTO mqtt_broker(id, enabled, source, url, prefix, name, rev, updated_at) "
+                          "VALUES(1, 0, 'stored', '', 'evershell', '', 1, ?) "
+                          "ON CONFLICT(id) DO UPDATE SET enabled=0, password_encrypted=NULL, username=NULL, "
+                          "source='stored', collision_rev=NULL, managed_dest=NULL, rev=rev+1, "
+                          "updated_at=excluded.updated_at", (time.time(),)))
+            stmts.append(del_setting_sql("mqtt_env_collision"))
         else:
             if original_inc or lineage is not None:
                 stmts.append(set_setting_sql(K_LINEAGE, _canon(lineage_with_original(lineage, original_inc))))
