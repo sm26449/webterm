@@ -981,6 +981,16 @@ These settle §16.2 and win over any earlier text that differs.
    automatic retry). Revision 3 enforces it: the latch is persisted per route and the route needs
    Owner level (§8.2, §11.4).
 
+### 16.4 Answers (Stefan, 2026-11-28, revision 3)
+
+1. The §16.3-4 amendment is confirmed: no automatic adoption after silent leases. A "replaces the
+   original" restore is adopted at once only when the Owner enters the original's current
+   incarnation; otherwise a person adopts in Klopot.
+2. A conflict never ends on its own, even if the contender goes silent: an operator chooses Adopt
+   or Keep current.
+3. After a "separate copy" decision on the same install, the bundled broker refuses the copy until
+   `--mqtt-reprovision --mqtt-id <id>` is run.
+
 ## 17. Review dispositions (`.audit/2026-11-28-mqtt-design-codex.md`)
 
 ### 17.1 First review (revision 1 → 2)
