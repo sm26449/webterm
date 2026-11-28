@@ -788,7 +788,8 @@ def read_receipt(path=None) -> dict:
 
 
 def write_receipt(apply_id: str, path_kind: str) -> str:
-    """At the point where a restore became irreversible (§12.1). An existing receipt of the SAME
+    """INV-15 (docs/design/INVARIANTS.md): the receipt is the MQTT hold of a restored instance.
+    At the point where a restore became irreversible (§12.1). An existing receipt of the SAME
     apply is kept (the directory is fsynced again); anything else (another apply, a malformed or
     unreadable file) is replaced by a new receipt with a new id. Returns the receipt id."""
     if not _GEN_HEX.match(apply_id or "") or path_kind not in ("legacy", "protected"):

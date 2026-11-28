@@ -27,6 +27,7 @@ The rules are ordered from "a mistake leaks a secret or grants access" to "a mis
 | [INV-12](#inv-12) | An agent host that has connected with its client certificate never goes back to the token alone |
 | [INV-13](#inv-13) | Idle sessions are only announced, never closed automatically (3.7.1) |
 | [INV-14](#inv-14) | A protected volume never opens without its own key, and never falls back to the old one (3.8) |
+| [INV-15](#inv-15) | The published snapshot is current truth from this instance only (3.9) |
 
 ---
 
@@ -408,3 +409,35 @@ snapshots and the boot; session recordings are encrypted only when the operator 
 
 **Enforced in**: `keys.py` `boot`, `classify`, `resolve_master_key`, `migrate_legacy`, `open_protected`, `acquire_lock`, `acquire_maint_lock`; `bootkeys.py` `prepare`, `check_legacy_staging`; `legacyvault.py` `prove_legacy_key`, `legacy_inventory`; `backup.py` `prove_legacy_secret`, `verify_legacy_import`, `verify_legacy_volume`, `restore_route`, `_extract_legacy_strict`, `StageProgress`; `hostops.py` `cmd_stage`, `_route`; `db.py` `connect_maintenance`, `_schema_of`, `_table_ddl`, `_conflicts`; the host scripts deploy.sh, rollback.sh and upgrade.sh (guard_pre38, render_checked, guard_recheck, up_checked: one identical block, shell, not scanned by the anchor test); `main.py` `lifespan`; `security.py` `init_crypto_keyring`, `decrypt_secret`; `backup.py` `set_boot_protected`, `volume_kind`, `raw_key_copies`; `admin.py` `NEEDS_LOCK`, `DB_ONLY`; `syshealth.py` `c_crypto_protection`, `c_crypto_legacy_copies`; `erasure.py` `_record_conflict`, `observe_destinations`, `_adopt_locked`, `_quarantine_ahead_locked`, `resolve_conflict`, `_release_check`, `_journal_recovery_proof`, `decide_restore`, `try_prove`, `boot`.
 **Tests**: `boot_keys`, `keys`, `backup_protected`, `snapshot`, `host_backup_script`, `deploy_script`, `upgrade_script`, `schema_history`, `erasure`.
+
+<a id="inv-15"></a>
+## INV-15: the published snapshot is current truth from this instance only (3.9)
+
+**Rule** (event publishing over MQTT, [EVENT-PUBLISHING.md](EVENT-PUBLISHING.md) §12.3; phase 1
+of §18 enforces the hold and the connection gate, phases 2–3 the snapshot and payload bullets).
+- A restored or moved instance (a restore receipt, another installation id or origin) does not
+  connect to the broker until an Owner, after re-auth, confirms it replaces the original or
+  declares it a copy (new deployment id, publishing off). Every boot re-derives the hold from the
+  receipt and the binding; nothing is remembered across processes. While held there is no socket
+  to any broker at all: no status, Will, snapshot, test, retirement or event. One gate is consulted
+  before any socket is opened, on every path (supervisor, test, reconnect, retirement), with no
+  bypass, tests included. The receipt is written where a restore becomes irreversible (the
+  protected journal's `committed`, the legacy apply after its durable copies), bound to that apply;
+  an oversized or malformed receipt holds with a stable identity, an unreadable one holds and cannot
+  be decided until it is repaired by hand. A wrong-key boot (INV-14) neither reads nor writes it.
+- Restored retirement intents never run on their own: every hold decision quarantines them; a
+  copy voids them and wipes the inherited route credentials before it can connect.
+- The snapshot comes only from observations of the running process (and the producers' own
+  last-result records). Absence means healthy only for a family marked `observed` and
+  `complete`, which requires every subject accounted for; `unknown` never closes anything;
+  nothing previously published is replayed to the broker.
+- Payloads carry only allowlisted typed fields, gated before rendering: never a secret,
+  credential, remote error text or terminal content.
+- A second writer on the same deployment id is not prevented. It is detected only where it is
+  observed: by the broker (client-id takeover, or a client id the account may not use) or by a
+  consumer (an incarnation that does not supersede its authority). Out of scope: an identical
+  raw copy of a live volume until both copies publish. Three takeovers in 10 minutes latch the
+  route (persisted, cleared only by an Owner's Reconnect or a route change).
+
+**Enforced in**: `mqttlink.py` `_may_connect`, `Link._connect`, `test_publish`, `clear_collision`, `_latch`; `mqtthold.py` `derive`, `decide`, `ensure_identity`, `Writer`; `backup.py` `write_receipt`, `_legacy_apply_id`, `read_receipt`; `keys.py` `RESTORE_META_NAMES`; `mqtt_api.py` `save_mqtt`, `decide_hold`, `reconnect_mqtt`; `main.py` `lifespan`.
+**Tests**: `mqtt_events`, `mqtt_link`, `backup`, `backup_protected`, `boot_keys`.
