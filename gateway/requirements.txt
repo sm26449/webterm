@@ -16,3 +16,8 @@ PyJWT[crypto]==2.15.1
 # PyJWT de mai sus, POST-ul cu urllib (stdlib) — deci NU tragem pywebpush/requests/aiohttp.
 # Vezi gateway/app/push.py. Suprafață minimă, deliberat (ethos: puține dependințe).
 http-ece==1.2.1
+# Publicarea evenimentelor pe MQTT 5 (3.9, docs/design/EVENT-PUBLISHING.md §10.1): clientul de
+# referinţă Eclipse, fără dependenţe la rulare. Licenţa e dublă `EPL-2.0 OR BSD-3-Clause`;
+# EverShell o ia pe BSD-3-Clause. Pin EXACT: tests/mqtt_link_test.py fixează apelurile private
+# pe care le folosim (_create_socket, _ssl_wrap_socket…) — o versiune nouă doar cu testul verde.
+paho-mqtt==2.2.0
