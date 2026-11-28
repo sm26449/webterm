@@ -1,6 +1,7 @@
 """Event publishing over MQTT — the restore hold and the Settings routes (3.9, phase 1 of
-docs/design/EVENT-PUBLISHING.md §18; §11.4, §12). Later phases add mapping, coverage, snapshot and
-queue sections to this suite.
+docs/design/EVENT-PUBLISHING.md §18; §11.4, §12), and phase 2: coverage, the snapshot, lineage,
+route revisions and the retirement handoff (§4, §7, §11.3), restore / copy with a pending handoff.
+Phase 3 adds the queue section.
 
 Verifică: oprirea derivată la fiecare boot din chitanţă / legătură / restore_applied; nicio conexiune
 cât timp e oprită (supervizor, test, conectare directă); decizia (Owner, re-auth, hold_rev,
@@ -16,6 +17,7 @@ import json
 import logging
 import os
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -23,9 +25,12 @@ os.environ["WEBTERM_PUBLIC_URL"] = "http://localhost:8000"
 import rbac_util as U  # noqa: E402  (pune WEBTERM_DATA_DIR / PUBLIC_URL înainte de app)
 
 from app import backup, bootkeys, config, db, mqtthold, mqttlink  # noqa: E402
+from app import mqttevents as ME  # noqa: E402
+from app import security  # noqa: E402
 
 C = U.Checker()
 SENTINEL = "SENTINEL-MQTT-PW-41c7"
+ERR_SENTINEL = "SENTINEL-BACKUP-ERR-77"   # un text de eroare: pe fir doar ca un cod
 ORIGIN_URL = config.PUBLIC_URL
 
 
@@ -394,6 +399,785 @@ async def env_tests(owner):
         mqttlink.load_env()
 
 
+# ── phase 2: coverage, snapshot, lineage (EVENT-PUBLISHING.md §4, §7) ─────────────────────────────
+
+SRC = "abcdefghijklmnopqrstuvwxyz"
+INC1 = "9f2c4e1a7b3d5e60"
+TOPIC = "evershell/%s/snapshot" % SRC
+
+
+def provider(members):
+    async def fn():
+        if isinstance(members, Exception):
+            raise members
+        return list(members() if callable(members) else members)
+    return fn
+
+
+async def fresh(providers):
+    """A clean observation state with the given authorities, refreshed once."""
+    ME.reset_for_tests()
+    for fam in ME.FAMILIES:
+        ME.PROVIDERS_FN[fam] = provider(providers.get(fam, []))
+    for fam in ME.FAMILIES:
+        await ME.refresh(fam)
+
+
+def snap(now=None, wall=None, limit=256 * 1024, seq=1):
+    b = ME.build(SRC, INC1, seq, [], TOPIC, limit, now=now, wall=wall)
+    return b, (json.loads(b.payload) if b else None)
+
+
+def all_passes():
+    for fam in ("host_offline", "backup", "cert"):
+        ME.pass_done(fam)
+
+
+async def coverage_tests():
+    print("── coverage: families, passes, authority, overflow, encoding (§7)")
+    saved = dict(ME.PROVIDERS_FN)
+    try:
+        await fresh({"host_offline": ["12", "13"], "health": ["gateway.disk"], "backup": ["local", "offhost"],
+                     "cert": []})
+        b, d = snap()
+        C("before any pass every family is unknown, never complete",
+          all(v["state"] == "unknown" and not v["complete"] for v in d["families"].values()), d["families"])
+        C("…and the families object lists exactly the four v1 families", sorted(d["families"]) == list(ME.FAMILIES))
+        ME.observe("host_offline", 12, "bad", "warning", args={"host_id": 12, "host": "web-03", "reason": "silent"},
+                   since=1795862400)
+        ME.observe("host_offline", 13, "good")
+        ME.observe("health", "gateway.disk", "good")
+        ME.observe("backup", "local", "good")
+        ME.observe("backup", "offhost", "bad", "critical", args={"code": "auth", "provider": "sftp", "fails": 3,
+                                                                  "last_ok": 1795800000})
+        all_passes()
+        b, d = snap()
+        F = d["families"]
+        C("after a full pass: observed + complete everywhere", all(v["state"] == "observed" and v["complete"]
+                                                                  for v in F.values()), F)
+        keys = [c["key"] for c in d["conditions"]]
+        C("bad subjects are conditions, good ones absent", keys == ["backup/offhost", "host_offline/12"], keys)
+        C("off-host failing while local succeeds: separate subjects", F["backup"]["bad"] == 1
+          and "backup/local" not in keys and d["unknown"] == [], (F["backup"], d["unknown"]))
+        c = d["conditions"][1]
+        C("host condition: key, kind, severity, since, fields, title, link", c["kind"] == "host_offline"
+          and c["severity"] == "warning" and c["since"] == 1795862400 and c["title"] == "web-03 is offline"
+          and c["fields"] == {"host": "web-03", "host_id": 12, "reason": "silent"}
+          and c["link"] == "http://localhost:8000/#/h/12", c)
+        ob = d["conditions"][0]
+        C("backup off-host: code enum, provider, fails, last_ok; never the error text",
+          ob["fields"] == {"code": "auth", "fails": 3, "last_ok": 1795800000, "provider": "sftp", "target": "offhost"}, ob)
+
+        # o trecere oprită: familia devine unknown; un subiect neobservat recent → în unknown
+        now = time.monotonic()
+        later = now + 3 * ME.PASS_INTERVAL["host_offline"] + 1
+        ME.observe("health", "gateway.disk", "good")
+        ME.FAM["health"].obs["gateway.disk"].at = later
+        ME.FAM["backup"].last_pass = ME.FAM["cert"].last_pass = later
+        for s_ in ("local", "offhost"):
+            ME.FAM["backup"].obs[s_].at = later
+        b, d = snap(now=later)
+        C("a stalled producer (no pass within 3× its interval) → its family unknown, not complete",
+          d["families"]["host_offline"]["state"] == "unknown" and not d["families"]["host_offline"]["complete"]
+          and d["families"]["backup"]["complete"], d["families"])
+        ME.FAM["host_offline"].last_pass = later
+        ME.FAM["host_offline"].obs["12"].at = later
+        b, d = snap(now=later)
+        C("a producer stalled mid-pass: the subject without a fresh observation is listed unknown",
+          d["unknown"] == ["host_offline/13"] and d["families"]["host_offline"]["unknown"] == 1
+          and d["families"]["host_offline"]["complete"], (d["unknown"], d["families"]["host_offline"]))
+
+        # graţia de pornire a hosturilor + sweep-ul real
+        await fresh({"host_offline": ["12"]})
+        old_start = ME.PROCESS_START
+        try:
+            await db.execute("DELETE FROM hosts")
+            await db.execute("INSERT INTO hosts(id, name, token_hash, token_encrypted, last_heartbeat, created) "
+                             "VALUES(12, 'web-03', 'x12', 'x', ?, ?)", time.time() - 3600, time.time())
+            ME.PROCESS_START = time.monotonic()
+            from app import core
+            await core.sweep_hosts_offline()
+            o = ME.FAM["host_offline"].obs.get("12")
+            C("startup grace: a host silent since before this process is unknown, the pass does not count",
+              o is not None and o.state == "unknown" and ME.FAM["host_offline"].last_pass is None, o)
+            ME.PROCESS_START = time.monotonic() - 10 * config.HEARTBEAT_STALE
+            await db.execute("UPDATE hosts SET alerts_muted=1 WHERE id=12")
+            await core.sweep_hosts_offline()
+            b, d = snap()
+            c = d["conditions"][0] if d["conditions"] else {}
+            C("after the grace: silent → bad, and a muted host stays a condition with muted: true",
+              c.get("key") == "host_offline/12" and c.get("muted") is True
+              and d["families"]["host_offline"]["complete"], d)
+        finally:
+            ME.PROCESS_START = old_start
+
+        # o gazdă nouă observată înaintea reîmprospătării: nelistată, păstrată, familie incompletă
+        members = ["12"]
+        await fresh({"host_offline": lambda: members})
+        ME.observe("host_offline", 12, "good")
+        ME.observe("host_offline", 99, "bad", "warning", args={"host_id": 99, "host": "new", "reason": "silent"})
+        ME.pass_done("host_offline")
+        b, d = snap()
+        C("an unlisted bad observation is KEPT (a condition) and the family is not complete",
+          [c["key"] for c in d["conditions"]] == ["host_offline/99"] and not d["families"]["host_offline"]["complete"]
+          and d["families"]["host_offline"]["state"] == "observed", d["families"]["host_offline"])
+        C("…and asks for an immediate refresh", "host_offline" in ME._RUN["wanted"])
+        members.append("99")
+        await ME.refresh("host_offline")
+        b, d = snap()
+        C("…the refresh lists it: swept like any other, complete again", d["families"]["host_offline"]["complete"])
+        # o gazdă ştearsă: gone → o reîmprospătare începută după → absentă (revenire prin absenţă)
+        ME.observe("host_offline", 99, "gone")
+        members.remove("99")
+        await ME.refresh("host_offline")
+        b, d = snap()
+        C("deleted host → absent and the family complete", d["conditions"] == []
+          and d["families"]["host_offline"]["complete"] and "99" not in ME.FAM["host_offline"].obs, d)
+        # un refresh care a ÎNCEPUT înaintea observaţiei nu o aruncă
+        ME.FAM["host_offline"].obs["77"] = ME.Obs("bad", time.monotonic() + 5, 180, "warning", "host_offline",
+                                                    args={"host_id": 77})
+        await ME.refresh("host_offline")
+        C("an observation newer than the refresh start survives a refresh that does not list it",
+          "77" in ME.FAM["host_offline"].obs)
+
+        # eroare de autoritate: familia unknown până la o reîmprospătare reuşită
+        await fresh({"cert": ["0" * 32]})
+        ME.observe("cert", "0" * 32, "good")
+        ME.pass_done("cert")
+        C("cert observed + complete", snap()[1]["families"]["cert"]["complete"])
+        ME.PROVIDERS_FN["cert"] = provider(RuntimeError("db gone"))
+        await ME.refresh("cert")
+        f = snap()[1]["families"]["cert"]
+        C("an authority refresh error → the family is unknown, cached membership not reused",
+          f["state"] == "unknown" and not f["complete"] and ME.FAM["cert"].auth is None, f)
+        ME.PROVIDERS_FN["cert"] = provider(["0" * 32])
+        await ME.refresh("cert")
+        C("…until a later refresh succeeds", snap()[1]["families"]["cert"]["complete"])
+
+        # plafonul: overflow, apoi un loc liber nu ajunge — doar o rescanare completă
+        old_cap = ME.MAP_CAP
+        try:
+            ME.MAP_CAP = 3
+            members = ["1", "2", "3"]
+            await fresh({"host_offline": lambda: members})
+            for h in (1, 2, 3):
+                ME.observe("host_offline", h, "good")
+            ME.observe("host_offline", 4, "good")
+            ME.pass_done("host_offline")
+            f = ME.FAM["host_offline"]
+            C("cap reached: the observation that cannot be stored sets overflow_at", f.overflow_at is not None)
+            C("…the family is observed but NOT complete", not snap()[1]["families"]["host_offline"]["complete"])
+            members.remove("3")
+            ME.observe("host_offline", 3, "gone")
+            await ME.refresh("host_offline")
+            C("one slot freed is not a complete rescan: still not complete",
+              not snap()[1]["families"]["host_offline"]["complete"] and f.overflow_at is not None)
+            for h in (1, 2):
+                ME.observe("host_offline", h, "good")
+            C("every subject re-observed after the overflow → complete again",
+              snap()[1]["families"]["host_offline"]["complete"] and f.overflow_at is None)
+            ME.observe("host_offline", "0", "good")
+            C("a subject outside the grammar is a lost observation (overflow), never stored",
+              f.overflow_at is not None and "0" not in f.obs)
+        finally:
+            ME.MAP_CAP = old_cap
+
+        # codificare respinsă (scrub): cheia trece în unknown, familia nu e completă, nimic din ea nu pleacă
+        await fresh({"host_offline": ["5"]})
+        leak = "AKIAABCDEFGHIJKLMNOP"
+        ME.observe("host_offline", 5, "bad", "warning", args={"host_id": 5, "host": leak, "reason": "silent"})
+        ME.pass_done("host_offline")
+        hits = ME.COUNTERS["scrub_hit"]
+        b, d = snap()
+        C("a scrub hit → the key is unknown, the family not complete, the value never sent",
+          d["unknown"] == ["host_offline/5"] and d["conditions"] == [] and not d["families"]["host_offline"]["complete"]
+          and leak.encode() not in b.payload and ME.COUNTERS["scrub_hit"] == hits + 1, d)
+
+        # verificările de sănătate pe intervale diferite: fiecare cu fereastra lui
+        await fresh({"health": ["gateway.disk", "roles.break_glass"]})
+        t0 = time.monotonic()
+        ME.observe("health", "gateway.disk", "good", window=120)
+        ME.observe("health", "roles.break_glass", "good", window=7200)
+        b, d = snap(now=t0 + 200)
+        C("health: a fast check not run within 2× its interval → unknown key, family unknown",
+          d["unknown"] == ["health/gateway.disk"] and d["families"]["health"]["state"] == "unknown", d)
+        ME.FAM["health"].obs["gateway.disk"].at = t0 + 200
+        b, d = snap(now=t0 + 200)
+        C("…while an hourly check observed 200 s ago is still fresh (complete)", d["unknown"] == []
+          and d["families"]["health"]["complete"], d["families"]["health"])
+        ME.observe("health", "gateway.disk", "unknown")
+        b, d = snap()
+        C("a check that could not run is an unknown key; the family stays complete (every subject listed)",
+          d["unknown"] == ["health/gateway.disk"] and d["families"]["health"]["complete"]
+          and d["families"]["health"]["unknown"] == 1 and d["families"]["health"]["bad"] == 0, d["families"]["health"])
+
+        # familia oprită din Settings
+        await db.set_setting("mqtt_kinds", json.dumps({"cert": False}))
+        await ME.load_switches()
+        f = snap()[1]["families"]["cert"]
+        C("a family switched off: state off, counts 0, never complete", f == {"state": "off", "complete": False,
+                                                                               "bad": 0, "unknown": 0, "included": 0}, f)
+        await db.execute("DELETE FROM app_settings WHERE key='mqtt_kinds'")
+        await db.set_setting("mqtt_meta", "{broken")
+        await ME.load_switches()
+        C("an unreadable metadata setting fails closed: names off", ME.SWITCHES["names"] is False)
+        await db.execute("DELETE FROM app_settings WHERE key='mqtt_meta'")
+        await ME.load_switches()
+    finally:
+        ME.PROVIDERS_FN.clear()
+        ME.PROVIDERS_FN.update(saved)
+
+
+async def ownership_tests():
+    print("── one owner per subject (§6.1)")
+    from app import syshealth
+    fams = {c.id: syshealth.mqtt_family_of(c.id) for c in syshealth.CHECKS}
+    C("every check id is in health or owned elsewhere (certs.* cert, backup.* backup)",
+      all(v in ("health", "cert", "backup", None) for v in fams.values())
+      and all(fams[i] == "cert" for i in fams if i.startswith("certs."))
+      and all(fams[i] == "backup" for i in fams if i.startswith("backup.")), fams)
+    C("signing.state, agents.update_blocked, update.available and alerts.mqtt are published by no family",
+      all(fams[i] is None for i in ("signing.state", "agents.update_blocked", "update.available", "alerts.mqtt")))
+    C("alerts.delivery IS published (health)", fams["alerts.delivery"] == "health")
+    kinds = {c.kind for c in syshealth.CHECKS if fams[c.id] == "health"}
+    C("health kinds are those Klopot accepts", kinds <= set(ME.KINDS["health"]), kinds)
+    C("check ids match the health subject grammar", all(ME.SUBJECT_RE["health"].match(i) for i in fams))
+    auth = await syshealth._mqtt_health_authority()
+    C("the health authority = the catalogue it owns", sorted(auth) == sorted(i for i, v in fams.items() if v == "health"))
+
+
+async def backup_record_tests():
+    print("── backup result records: schedule and target identity (§7.2)")
+    from app import backup_api, cloudbackup
+    saved = dict(ME.PROVIDERS_FN)
+    try:
+        ME.reset_for_tests()
+        ME.PROVIDERS_FN.update(saved)
+        await db.set_setting("backup_schedule", "daily")
+        await db.set_setting("backup_last_run", json.dumps({"ts": time.time(), "ok": False, "error": "x " + ERR_SENTINEL}))
+        await ME.refresh("backup")
+        await backup_api.observe_backup_records()
+        C("authority: local while a schedule exists", ME.FAM["backup"].auth == frozenset({"local"}),
+          ME.FAM["backup"].auth)
+        C("a record without the schedule identity (an older version) → unknown",
+          ME.FAM["backup"].obs["local"].state == "unknown")
+        await db.set_setting("backup_last_run", json.dumps({"ts": time.time(), "ok": False, "error": "auth " + ERR_SENTINEL,
+                                                            "sched": ME.backup_schedule_identity("weekly")}))
+        await backup_api.observe_backup_records()
+        C("a fresh result from ANOTHER schedule → unknown", ME.FAM["backup"].obs["local"].state == "unknown")
+        await db.set_setting("backup_last_run", json.dumps({"ts": time.time(), "ok": False, "error": "No space left " + ERR_SENTINEL,
+                                                            "sched": ME.backup_schedule_identity("daily")}))
+        await backup_api.observe_backup_records()
+        b, d = snap()
+        c = d["conditions"][0] if d["conditions"] else {}
+        C("the current schedule's failure → critical condition with code no_space, never the text",
+          c.get("key") == "backup/local" and c["fields"]["code"] == "no_space" and ERR_SENTINEL.encode() not in b.payload
+          and d["families"]["backup"]["complete"], d)
+        await db.set_setting("backup_last_run", json.dumps({"ts": time.time() - 3 * 86400, "ok": True,
+                                                            "sched": ME.backup_schedule_identity("daily")}))
+        await backup_api.observe_backup_records()
+        C("next run overdue by more than one interval → unknown", ME.FAM["backup"].obs["local"].state == "unknown")
+        await db.set_setting(cloudbackup.K_PROVIDER, "sftp")
+        await db.set_setting(cloudbackup.K_HOST, "backup.example.org")
+        await db.set_setting(cloudbackup.K_PASSWORD, __import__("app.security", fromlist=["x"]).encrypt_secret("pw"))
+        await ME.refresh("backup")
+        c_ = await cloudbackup.get_config()
+        tid = cloudbackup.target_identity(c_)
+        await db.set_setting(cloudbackup.K_LAST, json.dumps({"ts": time.time(), "ok": False, "error": "e",
+                                                              "target": "0" * 16}))
+        await db.set_setting(cloudbackup.K_UPLOAD_FAILS, "4")
+        await backup_api.observe_backup_records()
+        C("offhost: authority present while a target is configured", "offhost" in ME.FAM["backup"].auth)
+        C("a result from another target → unknown", ME.FAM["backup"].obs["offhost"].state == "unknown")
+        await db.set_setting(cloudbackup.K_LAST, json.dumps({"ts": time.time(), "ok": False, "error": "e", "target": tid}))
+        await db.set_setting(cloudbackup.K_UPLOAD_FAILS, "1")
+        await backup_api.observe_backup_records()
+        C("one failure below the email threshold is not yet bad", ME.FAM["backup"].obs["offhost"].state == "good")
+        await db.set_setting(cloudbackup.K_UPLOAD_FAILS, "2")
+        await backup_api.observe_backup_records()
+        C("at the threshold → bad", ME.FAM["backup"].obs["offhost"].state == "bad")
+        C("the identity is a hash, never the host or a secret", "backup.example.org" not in tid and len(tid) == 16)
+    finally:
+        for k in ("backup_schedule", "backup_last_run", cloudbackup.K_PROVIDER, cloudbackup.K_HOST,
+                  cloudbackup.K_PASSWORD, cloudbackup.K_LAST, cloudbackup.K_UPLOAD_FAILS):
+            await db.execute("DELETE FROM app_settings WHERE key=?", k)
+        ME.PROVIDERS_FN.clear()
+        ME.PROVIDERS_FN.update(saved)
+
+
+async def snapshot_tests():
+    print("── the snapshot: bounds, truncation, digest, packet size (§4)")
+    saved = dict(ME.PROVIDERS_FN)
+    old = (ME.MAX_CONDITIONS, ME.MAX_UNKNOWN)
+    try:
+        hosts = [str(i) for i in range(1, 9)]
+        await fresh({"host_offline": hosts, "health": ["gateway.disk"]})
+        for i in range(1, 7):
+            ME.observe("host_offline", i, "bad", "warning", since=1795860000 + 100 * (7 - i),
+                       args={"host_id": i, "host": "h%d" % i, "reason": "silent"})
+        ME.observe("health", "gateway.disk", "bad", "critical", since=1795869999, args={"title": "Gateway disk is 96% full",
+                                                                                         "params": {"pct": 96, "s": "x"}})
+        ME.pass_done("host_offline")
+        ME.MAX_CONDITIONS, ME.MAX_UNKNOWN = 3, 1
+        b, d = snap()
+        keep = [c["key"] for c in d["conditions"]]
+        C("over 1 000 (here 3): critical first, then oldest since, then key",
+          sorted(keep) == sorted(["health/gateway.disk", "host_offline/6", "host_offline/5"]), keep)
+        C("…truncated, the family that lost entries is not complete, the other is",
+          d["truncated"] and not d["families"]["host_offline"]["complete"] and d["families"]["health"]["complete"]
+          and d["families"]["host_offline"]["bad"] == 6 and d["families"]["host_offline"]["included"] == 3, d["families"])
+        C("unknown keys capped too (by key)", d["unknown"] == ["host_offline/7"], d["unknown"])
+        C("health params carry only integers (no free text)", [c for c in d["conditions"]
+                                                               if c["family"] == "health"][0]["fields"]["params"] == {"pct": 96})
+        ME.MAX_CONDITIONS, ME.MAX_UNKNOWN = old
+        full, dfull = snap()
+        lim = full.size - 200
+        b, d = snap(limit=lim)
+        C("the whole encoded PUBLISH is held under the broker limit", b.size <= lim and d["truncated"], (b.size, lim))
+        C("…dropping unknown keys first, then conditions from the tail", len(d["conditions"]) <= len(dfull["conditions"]))
+        mn = ME.min_snapshot_packet(TOPIC)
+        b, _ = snap(limit=300)
+        C("a limit below even an empty snapshot → nothing to publish (None)", b is None)
+        C("the minimal snapshot fits its own computed size", snap(limit=mn)[0] is not None)
+        from paho.mqtt.packettypes import PacketTypes
+        from paho.mqtt.properties import Properties
+        pr = Properties(PacketTypes.PUBLISH)
+        pr.MessageExpiryInterval = 180
+        C("packet size: our count = the paho-based count (with and without expiry)",
+          ME.packet_size(TOPIC, 1234, True) == mqttlink.publish_packet_size(TOPIC, b"x" * 1234, pr)
+          and ME.packet_size(TOPIC, 99, False) == mqttlink.publish_packet_size(TOPIC, b"x" * 99, None))
+        b1, d1 = snap(wall=1795862461.0, seq=1)
+        b2, d2 = snap(wall=1795862461.0 - 86400, seq=7)
+        C("no volatile field (ts, rev, valid_until) changes the digest; a clock stepped back has no effect",
+          b1.digest == b2.digest and d2["valid_until"] == d2["ts"] // 1000 + 180, (d1["ts"], d2["ts"]))
+        C("lease_s 180, retired false, keys sorted, conditions sorted by key",
+          d1["lease_s"] == 180 and d1["retired"] is False and b1.payload == ME.canon(d1)
+          and [c["key"] for c in d1["conditions"]] == sorted(c["key"] for c in d1["conditions"]))
+        r = json.loads(ME.retired_payload(SRC, INC1, 5, ["03ab77c2d19e4f05"], wall=1795862461.0))
+        C("retired snapshot: retired true, empty lists, every family unknown",
+          r["retired"] and r["conditions"] == [] and r["unknown"] == []
+          and all(v == {"state": "unknown", "complete": False, "bad": 0, "unknown": 0, "included": 0}
+                  for v in r["families"].values()), r)
+        # comutatorul de nume: gardat ÎNAINTE de randare (titlul nu poate scăpa ce ascunde câmpul)
+        ME.SWITCHES["names"] = False
+        b, d = snap()
+        h = [c for c in d["conditions"] if c["family"] == "host_offline"][0]
+        C("names off: host '', link '', the title uses 'host N'", h["fields"]["host"] == "" and h["link"] == ""
+          and h["title"] == "host %s is offline" % h["subject"] and b"h1" not in b.payload, h)
+        ME.SWITCHES["names"] = True
+    finally:
+        ME.MAX_CONDITIONS, ME.MAX_UNKNOWN = old
+        ME.PROVIDERS_FN.clear()
+        ME.PROVIDERS_FN.update(saved)
+
+
+async def lineage_tests():
+    print("── lineage: 9 slots, supersedes, restarts, commit failure (§4.2)")
+    await restart()
+    await db.set_setting(mqtthold.K_LINEAGE, "[]")
+    incs = []
+    for _ in range(11):
+        ME.INC.update(inc=None, seq=0, lineage=[], failed=False)       # un proces nou
+        incs.append(await ME.ensure_incarnation())
+    lin = json.loads(await db.get_setting(mqtthold.K_LINEAGE))
+    C("lineage = [current, ≤ 8 predecessors] (9 slots), newest first", lin == list(reversed(incs))[:9], lin)
+    sup = ME.supersedes()
+    C("supersedes = entries 2–9, never the current incarnation", sup == lin[1:9] and incs[-1] not in sup
+      and len(sup) == 8, sup)
+    C("a process that crashed before any publish is still superseded by the next", incs[-2] in sup)
+    C("seq starts at 1 per process", ME.next_seq() == 1 and ME.next_seq() == 2)
+    # original_inc deja în linie: mutat în faţă, nu dublat (mqtthold), apoi propriul inc prepended
+    lin2 = mqtthold.lineage_with_original(lin, lin[3])
+    C("original_inc already in the lineage is moved to the front, not duplicated", lin2[0] == lin[3]
+      and lin2.count(lin[3]) == 1 and len(lin2) <= 8, lin2)
+    # eşecul commit-ului: nicio conexiune
+    ME.INC.update(inc=None, seq=0, lineage=[], failed=False)
+    real = mqtthold.WRITER.commit
+
+    async def broken(*a, **k):
+        raise RuntimeError("disk I/O error")
+    mqtthold.WRITER.commit = broken
+    try:
+        await db.execute("DELETE FROM mqtt_broker")
+        await db.execute("INSERT INTO mqtt_broker(id, enabled, source, url, prefix, name, rev, updated_at) "
+                         "VALUES(1, 1, 'stored', 'mqtts://broker.example.org', 'evershell', '', 50, 0)")
+        lk = mqttlink.Link()
+        lk._wake = asyncio.Event()
+        await lk._step()
+        C("a lineage commit failure → no connection at all (lineage_failed)", lk.last_error == "lineage_failed"
+          and lk.connect_paths["supervisor"] == 0 and lk.worker.sockets_opened == 0 and ME.INC["failed"],
+          (lk.last_error, lk.connect_paths))
+        C("…alerts.mqtt reports it", lk.status()["lineage_failed"])
+    finally:
+        mqtthold.WRITER.commit = real
+        await db.execute("DELETE FROM mqtt_broker")
+        ME.INC.update(inc=None, seq=0, lineage=[], failed=False)
+
+# ── phase 2 against the scripted peer: the published snapshot, the handoff, restore / copy ──────
+
+import socket  # noqa: E402
+
+import mqtt_peer  # noqa: E402
+
+PMAP = {}
+
+
+def _fake_gai(host, port):
+    if host in PMAP:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in PMAP[host]]
+    raise socket.gaierror("unknown test host")
+
+
+def _policy(real):
+    def pol(addr, scope_id=0):
+        return "" if addr == "127.0.0.1" and not scope_id else real(addr, scope_id)
+    return pol
+
+
+async def until(cond, timeout=8.0, step=0.05):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        await asyncio.sleep(step)
+    return cond()
+
+
+def snaps(peer):
+    return [p for p in peer.publishes if p["topic"].endswith("/snapshot")]
+
+
+def doc_of(p):
+    return json.loads(p["payload"])
+
+
+async def handoffs():
+    return [dict(r) for r in await db.fetchall("SELECT * FROM mqtt_handoff ORDER BY created_at")]
+
+
+async def start_link():
+    lk = mqttlink.Link()
+    lk._backoff = lambda: 0.05
+    mqttlink.LINK = lk
+    await lk.start()
+    return lk
+
+
+def snapshot_providers():
+    ME.reset_for_tests()
+    for fam, m in {"host_offline": ["12"], "health": ["gateway.disk"], "backup": [], "cert": []}.items():
+        ME.PROVIDERS_FN[fam] = provider(m)
+
+
+async def peer_phase2_tests(owner):
+    print("── phase 2 against the scripted peer: snapshot, handoff, restore with a pending handoff")
+    real_gai, real_pol, real_link = mqttlink._getaddrinfo, mqttlink.address_refused, mqttlink.LINK
+    saved = dict(ME.PROVIDERS_FN)
+    mqttlink._getaddrinfo = _fake_gai
+    mqttlink.address_refused = _policy(real_pol)
+    mqttlink.CONNECT_DEADLINE = 3.0
+    pa = await mqtt_peer.Peer(dns="a.test").start()
+    pb = await mqtt_peer.Peer(dns="b.test").start()
+    PMAP["a.test"] = PMAP["b.test"] = ["127.0.0.1"]
+    peers = [pa, pb]
+    lk = None
+    try:
+        await restart()
+        await db.execute("DELETE FROM mqtt_broker")
+        await db.execute("DELETE FROM mqtt_handoff")
+        snapshot_providers()
+        for fam in ME.FAMILIES:
+            await ME.refresh(fam)
+        ME.observe("host_offline", 12, "bad", "warning", args={"host_id": 12, "host": "web-03", "reason": "silent"})
+        ME.pass_done("host_offline")
+        # santinele în locuri care NU au voie să ajungă pe fir
+        ME.observe("health", "gateway.disk", "bad", "critical", args={"title": "Gateway disk is 96% full",
+                                                                       "params": {"pct": 96, "err": SENTINEL}})
+        ME.pass_done("backup")
+        ME.pass_done("cert")
+
+        def route_body(host, port, ca, **kw):
+            return body(rev=kw.pop("rev"), enabled=kw.pop("enabled", True), url="mqtts://%s:%d" % (host, port),
+                        ca_pem=ca, **kw)
+        r = await owner.post("/api/settings/mqtt", json=route_body("a.test", pa.port, pa.ca_pem, rev=0,
+                                                                   password=SENTINEL))
+        C("route A saved (Owner, re-auth)", r.status_code == 200, r.text[:300])
+        rev = r.json()["rev"]
+        C("no handoff for a first route", await handoffs() == [])
+        lk = await start_link()
+        ok = await until(lambda: snaps(pa))
+        C("after CONNACK: status online, then the snapshot", ok and pa.publishes[0]["topic"].endswith("/status")
+          and pa.publishes[1]["topic"].endswith("/snapshot"), [p["topic"] for p in pa.publishes][:3])
+        sp = snaps(pa)[0] if ok else {}
+        d = doc_of(sp) if ok else {}
+        mqtt_id = await db.get_setting(mqtthold.K_ID)
+        C("snapshot: retained, QoS 1, Message Expiry 180 s, on <prefix>/<id>/snapshot",
+          sp.get("retain") and sp.get("qos") == 1 and sp.get("props") == b"\x02\x00\x00\x00\xb4"
+          and sp.get("topic") == "evershell/%s/snapshot" % mqtt_id, sp.get("props"))
+        C("rev = {this incarnation, seq 1}; supersedes never holds the current inc",
+          d.get("rev") == {"inc": ME.INC["inc"], "seq": 1} and ME.INC["inc"] not in d.get("supersedes", [None]), d.get("rev"))
+        C("the lineage was committed before the connect (its head = the published inc)",
+          json.loads(await db.get_setting(mqtthold.K_LINEAGE))[0] == ME.INC["inc"])
+        C("content: the bad host and the bad health check, families as observed",
+          [c["key"] for c in d.get("conditions", [])] == ["health/gateway.disk", "host_offline/12"]
+          and d["families"]["host_offline"]["complete"], d.get("families"))
+        n0 = len(snaps(pa))
+        for i in range(6):
+            ME.observe("host_offline", 12, "bad", "warning", args={"host_id": 12, "host": "web-1%d" % i, "reason": "silent"})
+            await asyncio.sleep(0.15)
+        await asyncio.sleep(1.3)
+        n1 = len(snaps(pa))
+        C("changes are coalesced: at most ~1 snapshot per second", 1 <= n1 - n0 <= 3, n1 - n0)
+        seqs = [doc_of(p)["rev"]["seq"] for p in snaps(pa)]
+        C("seq grows by one per publish", seqs == list(range(1, len(seqs) + 1)), seqs)
+        await asyncio.sleep(1.5)
+        n2 = len(snaps(pa))
+        C("no change → no republish before the heartbeat", n2 == n1, (n1, n2))
+        old_hb = ME.HEARTBEAT_S
+        ME.HEARTBEAT_S = 2.0
+        try:
+            ok = await until(lambda: len(snaps(pa)) > n2, timeout=4)
+        finally:
+            ME.HEARTBEAT_S = old_hb
+        a, b_ = doc_of(snaps(pa)[-2]), doc_of(snaps(pa)[-1])
+        C("the heartbeat republishes the same content with a new seq", ok and ME.digest_of(a) == ME.digest_of(b_)
+          and b_["rev"]["seq"] == a["rev"]["seq"] + 1)
+
+        # mutare A → B: retragerea lui A ÎNAINTE de conectarea la B, apoi B
+        last_seq_a = doc_of(snaps(pa)[-1])["rev"]["seq"]
+        r = await owner.post("/api/settings/mqtt", json=route_body("b.test", pb.port, pb.ca_pem, rev=rev))
+        C("move A → B saved", r.status_code == 200, r.text[:300])
+        rev = r.json()["rev"]
+        hs = await handoffs()
+        h = hs[0] if hs else {}
+        C("one handoff row, frozen old destination, created with the new route (to_rev = the new rev)",
+          len(hs) == 1 and h["old_url"] == "mqtts://a.test:%d" % pa.port and h["to_rev"] == rev
+          and h["mqtt_id"] == mqtt_id and h["old_prefix"] == "evershell", hs)
+        ok = await until(lambda: pb.connects, timeout=10)
+        retired = [doc_of(p) for p in snaps(pa) if doc_of(p)["retired"]]
+        C("A got the retired snapshot BEFORE anything connected to B", ok and len(retired) == 1, (ok, len(retired)))
+        rp = [p for p in snaps(pa) if doc_of(p)["retired"]][0] if retired else {}
+        C("retired snapshot: retained, no Message Expiry, the next seq, empty, every family unknown",
+          rp.get("retain") and rp.get("props") == b"" and retired and retired[0]["rev"]["seq"] > last_seq_a
+          and retired[0]["conditions"] == [] and retired[0]["unknown"] == []
+          and all(v["state"] == "unknown" for v in retired[0]["families"].values()), rp.get("props"))
+        st_a = [json.loads(p["payload"]) for p in pa.publishes if p["topic"].endswith("/status")]
+        C("…then status offline, reason retired, and DISCONNECT 0x00", st_a and st_a[-1].get("reason") == "retired"
+          and pa.disconnects and pa.disconnects[-1] == 0, (st_a[-1:], pa.disconnects))
+        h = (await handoffs())[0]
+        C("handoff committed done, credentials wiped", h["state"] == "done" and h["old_username_encrypted"] is None
+          and h["old_password_encrypted"] is None, h)
+        ok = await until(lambda: snaps(pb))
+        C("then B: status online and a snapshot", ok and pb.statuses() and pb.statuses()[0]["status"] == "online")
+
+        # schimbare de credenţiale pe aceeaşi destinaţie: fără retragere, doar o reconectare
+        gen = lk._gen
+        r = await owner.post("/api/settings/mqtt", json=route_body("b.test", pb.port, pb.ca_pem, rev=rev,
+                                                                   password=SENTINEL + "-2"))
+        rev = r.json()["rev"]
+        ok = await until(lambda: lk._gen > gen and lk.status()["connected"])
+        C("credential change on the same destination: no handoff, a new generation", ok
+          and len(await handoffs()) == 1 and r.status_code == 200, (r.status_code, len(await handoffs())))
+
+        # o predare în aşteptare: salvările de rută → 409 mqttBusy, numele se salvează
+        await lk.stop()
+        lk = None
+        await db.execute("INSERT INTO mqtt_handoff(op_id, mqtt_id, from_rev, to_rev, old_url, old_prefix, state, "
+                         "code, created_at) VALUES(?,?,?,?,?,?,'pending','',?)", "c" * 32, mqtt_id, rev, rev + 1,
+                         "mqtts://a.test:%d" % pa.port, "evershell", time.time())
+        r = await owner.post("/api/settings/mqtt", json=route_body("a.test", pa.port, pa.ca_pem, rev=rev))
+        C("A → B → A while the first retirement is pending → 409 mqttBusy", r.status_code == 409
+          and U.code(r) == "settings.mqttBusy", (r.status_code, U.code(r)))
+        r = await owner.post("/api/settings/mqtt", json=route_body("b.test", pb.port, pb.ca_pem, rev=rev,
+                                                                   name="lab"))
+        C("…a name-only save still works (not a route change)", r.status_code == 200, r.text[:200])
+        await db.execute("DELETE FROM mqtt_handoff WHERE op_id=?", "c" * 32)
+
+        # o retragere eşuată (vechiul broker inaccesibil): failed, credenţiale şterse, avertisment
+        await pb.stop()
+        r = await owner.post("/api/settings/mqtt", json=route_body("a.test", pa.port, pa.ca_pem, rev=rev))
+        rev = r.json()["rev"]
+        acc_a = pa.tcp_accepts
+        lk = await start_link()
+        ok = await until(lambda: bool(lk.handoff_last), timeout=10)
+        h = [x for x in await handoffs() if x["state"] != "done"]
+        C("unreachable old broker → failed with a code, credentials wiped", ok and h and h[0]["state"] == "failed"
+          and h[0]["code"] and h[0]["old_password_encrypted"] is None, h)
+        ok = await until(lambda: pa.tcp_accepts > acc_a and lk.status()["connected"])
+        C("…the new route still connects after the result is committed", ok)
+        g = await get(owner)
+        un = [x for x in g["handoffs"] if x["unresolved"]]
+        C("GET shows the unresolved retirement with the manual clean-up, never a credential",
+          un and un[0]["cleanup"].startswith("mosquitto_pub -r -n -t evershell/") and "old_password_encrypted" not in g["handoffs"][0]
+          and SENTINEL not in json.dumps(g), un)
+        from app import syshealth
+        res = await syshealth.c_mqtt()
+        C("alerts.mqtt warns about the unretired destination", res is not None and res.key == "mqtt_not_retired", res)
+        r = await owner.post("/api/settings/mqtt", json=route_body("a.test", pa.port, pa.ca_pem, rev=rev, enabled=False))
+        rev = r.json()["rev"]
+        ok = await until(lambda: lk.state == "disabled", timeout=10)
+        hs = await handoffs()
+        C("disable = a handoff too: retired, then idle", ok and hs[-1]["state"] == "done"
+          and doc_of(snaps(pa)[-1])["retired"], (lk.state, hs[-1]["state"]))
+        res = await syshealth.c_mqtt()
+        C("…the unretired warning stays while publishing is disabled", res is not None and res.key == "mqtt_not_retired")
+        r = await owner.post("/api/settings/mqtt/retired", json={"op_id": un[0]["op_id"], "current_password": "gresit"})
+        C("dismiss needs re-auth", r.status_code == 401, r.status_code)
+        r = await owner.post("/api/settings/mqtt/retired", json={"op_id": un[0]["op_id"], "current_password": U.OWNER_PW})
+        C("dismiss (re-auth) → dismissed, the warning is gone", r.status_code == 200
+          and await syshealth.c_mqtt() is None, r.text[:200])
+        r = await owner.post("/api/settings/mqtt/retired", json={"op_id": un[0]["op_id"], "current_password": U.OWNER_PW})
+        C("dismissing twice → 409 mqttStale", r.status_code == 409 and U.code(r) == "settings.mqttStale")
+        det = " | ".join(x["detail"] or "" for x in await db.fetchall(
+            "SELECT detail FROM audit_log WHERE path='/api/settings/mqtt/retired'"))
+        C("the dismissal is audited (broker host, never a credential)", "b.test" in det and SENTINEL not in det, det)
+        await lk.stop()
+        lk = None
+
+        # o predare sub ALT id de deployment nu rulează niciodată
+        await db.execute("UPDATE mqtt_broker SET enabled=1, rev=rev+1 WHERE id=1")
+        rev += 1
+        await db.execute("INSERT INTO mqtt_handoff(op_id, mqtt_id, from_rev, to_rev, old_url, old_prefix, state, "
+                         "code, created_at) VALUES(?,?,?,?,?,?,'pending','',?)", "d" * 32, "z" * 26, 1, 2,
+                         "mqtts://a.test:%d" % pa.port, "evershell", time.time())
+        acc_a = pa.tcp_accepts
+        lk = await start_link()
+        await asyncio.sleep(0.6)
+        C("a pending handoff of another deployment id never runs, nor does the new route",
+          lk.state == "handoff_blocked" and pa.tcp_accepts == acc_a, (lk.state, pa.tcp_accepts - acc_a))
+        res = await syshealth.c_mqtt()
+        C("…alerts.mqtt says so", res is not None and res.key == "mqtt_handoff_blocked", res)
+        await lk.stop()
+        lk = None
+        await db.execute("DELETE FROM mqtt_handoff WHERE op_id=?", "d" * 32)
+
+        # cel mult 20 de rânduri terminale
+        for i in range(25):
+            await db.execute("INSERT INTO mqtt_handoff(op_id, mqtt_id, from_rev, to_rev, old_url, old_prefix, state, "
+                             "code, created_at) VALUES(?,?,1,2,'mqtts://x.test','evershell','dismissed','',?)",
+                             "%032x" % (1000 + i), mqtt_id, 100.0 + i)
+        async with mqtthold.WRITER.lock:
+            await mqtthold.WRITER.commit([mqtthold.PRUNE_HANDOFFS_SQL])
+        n = (await db.fetchone("SELECT COUNT(*) AS n FROM mqtt_handoff WHERE state != 'pending'"))["n"]
+        C("at most the 20 newest terminal rows are kept", n == 20, n)
+        C("every terminal row has its credential columns NULL", not await db.fetchone(
+            "SELECT 1 FROM mqtt_handoff WHERE state != 'pending' AND (old_username_encrypted IS NOT NULL "
+            "OR old_password_encrypted IS NOT NULL)"))
+
+        # restore cu o predare în aşteptare: decizia „replaces” o pune în carantină, nu rulează niciodată
+        await db.execute("DELETE FROM mqtt_handoff")
+        await pb.start()
+        PMAP["b.test"] = ["127.0.0.1"]
+        await db.execute("INSERT INTO mqtt_handoff(op_id, mqtt_id, from_rev, to_rev, old_url, old_prefix, "
+                         "old_username_encrypted, old_password_encrypted, state, code, created_at) "
+                         "VALUES(?,?,?,?,?,?,?,?,'pending','',?)", "e" * 32, mqtt_id, rev, rev + 1,
+                         "mqtts://b.test:%d" % pb.port, "evershell", security.encrypt_secret("evershell"),
+                         security.encrypt_secret(SENTINEL), time.time())
+        rid = backup.write_receipt("5" * 32, "legacy")
+        st = await restart()
+        acc_a, acc_b = pa.tcp_accepts, pb.tcp_accepts
+        lk = await start_link()
+        await asyncio.sleep(0.6)
+        C("restored DB with a pending handoff, held: no socket at all", st["held"] and lk.state == "held"
+          and pa.tcp_accepts == acc_a and pb.tcp_accepts == acc_b and sum(lk.connect_paths.values()) == 0,
+          (lk.state, dict(lk.connect_paths)))
+        r = await owner.post("/api/settings/mqtt/hold", json={"hold_rev": rid, "decision": "replaces",
+                                                               "original_stopped": True, "current_password": U.OWNER_PW})
+        C("decision replaces → 200", r.status_code == 200, r.text[:200])
+        h = (await handoffs())[0]
+        C("…the pending handoff becomes restored (manual clean-up), credentials wiped in the decision's commit",
+          h["state"] == "restored" and h["old_username_encrypted"] is None and h["old_password_encrypted"] is None, h)
+        ok = await until(lambda: lk.status()["connected"])
+        C("…publishing resumes on the configured route, the restored handoff's destination never dialled",
+          ok and pb.tcp_accepts == acc_b and lk.connect_paths["retirement"] == 0, (dict(lk.connect_paths),))
+        g = await get(owner)
+        C("…shown like failed (unresolved, with the clean-up)", any(x["unresolved"] and x["state"] == "restored"
+                                                                   for x in g["handoffs"]))
+        await lk.stop()
+        lk = None
+
+        # „copy”: anulează orice predare şi şterge credenţialele rutei ÎNAINTE de orice conexiune
+        await db.execute("INSERT INTO mqtt_handoff(op_id, mqtt_id, from_rev, to_rev, old_url, old_prefix, "
+                         "old_username_encrypted, old_password_encrypted, state, code, created_at) "
+                         "VALUES(?,?,?,?,?,?,?,?,'pending','',?)", "f" * 32, mqtt_id, rev, rev + 1,
+                         "mqtts://b.test:%d" % pb.port, "evershell", security.encrypt_secret("evershell"),
+                         security.encrypt_secret(SENTINEL), time.time() + 1)
+        rid = backup.write_receipt("6" * 32, "legacy")
+        await restart()
+        acc_a, acc_b = pa.tcp_accepts, pb.tcp_accepts
+        r = await owner.post("/api/settings/mqtt/hold", json={"hold_rev": rid, "decision": "copy",
+                                                               "current_password": U.OWNER_PW})
+        C("decision copy → 200", r.status_code == 200, r.text[:200])
+        hs = await handoffs()
+        C("…EVERY handoff row voided, credentials wiped", hs and all(x["state"] == "voided"
+                                                                    and x["old_password_encrypted"] is None for x in hs), hs)
+        row = await db.fetchone("SELECT * FROM mqtt_broker WHERE id=1")
+        C("…and the inherited route credentials, publishing off", not row["enabled"] and row["username"] is None
+          and row["password_encrypted"] is None)
+        lk = await start_link()
+        await asyncio.sleep(0.6)
+        C("…after copy nothing connects anywhere (disabled; voided handoffs never run)", lk.state == "disabled"
+          and pa.tcp_accepts == acc_a and pb.tcp_accepts == acc_b, (lk.state,))
+        await lk.stop()
+        lk = None
+
+        # santinele: nimic din ce a plecat spre brokeri nu conţine parola sau un text de eroare
+        blob = b"".join(p["payload"] for peer in peers for p in peer.publishes)
+        C("sentinel scan: no published payload carries the broker password or a gated free-text value",
+          SENTINEL.encode() not in blob and len(blob) > 0)
+        C("…the password went only inside CONNECT", any(SENTINEL.encode() in c.get("raw", b"")
+                                                        for peer in peers for c in peer.connects))
+    finally:
+        if lk is not None:
+            await lk.stop()
+        mqttlink.LINK = real_link
+        mqttlink._getaddrinfo, mqttlink.address_refused = real_gai, real_pol
+        mqttlink.CONNECT_DEADLINE = 15.0
+        for p_ in peers:
+            await p_.stop()
+        ME.PROVIDERS_FN.clear()
+        ME.PROVIDERS_FN.update(saved)
+
+
+async def broker_limit_tests():
+    print("── the broker's Maximum Packet Size vs the computed minimal snapshot (§4.4, §8.1)")
+    real_gai, real_pol = mqttlink._getaddrinfo, mqttlink.address_refused
+    mqttlink._getaddrinfo = _fake_gai
+    mqttlink.address_refused = _policy(real_pol)
+    mqttlink.CONNECT_DEADLINE = 3.0
+    pc = await mqtt_peer.Peer(dns="c.test").start()
+    PMAP["c.test"] = ["127.0.0.1"]
+    try:
+        await restart()
+        await db.execute("DELETE FROM mqtt_handoff")
+        await db.execute("DELETE FROM mqtt_broker")
+        await db.execute("INSERT INTO mqtt_broker(id, enabled, source, url, username, ca_pem, prefix, name, rev, "
+                         "updated_at) VALUES(1,1,'stored',?, 'evershell', ?, 'evershell', '', 900, 0)",
+                         "mqtts://c.test:%d" % pc.port, pc.ca_pem)
+        mqtt_id = await db.get_setting(mqtthold.K_ID)
+        mn = ME.min_snapshot_packet("evershell/%s/snapshot" % mqtt_id)
+        C("the minimal snapshot packet is computed (not a fixed 1 KiB)", 500 < mn < 1024, mn)
+        pc.script.connack_props = mqtt_peer.props(max_packet=mn - 1)
+        lk = mqttlink.Link()
+        lk._backoff = lambda: 0.05
+        lk._wake = asyncio.Event()
+        await lk._step()
+        C("a broker limit below it → refused explicitly (broker_limit), nothing published",
+          lk.last_error == "broker_limit" and not pc.publishes, (lk.last_error, len(pc.publishes)))
+        pc.script.connack_props = mqtt_peer.props(max_packet=mn)
+        lk = mqttlink.Link()
+        lk._backoff = lambda: 0.05
+        await lk.start()
+        ok = await until(lambda: snaps(pc))
+        C("a limit equal to it connects and the snapshot fits", ok and snaps(pc)[0]["payload"]
+          and len(snaps(pc)[0]["payload"]) < mn)
+        await lk.stop()
+    finally:
+        mqttlink._getaddrinfo, mqttlink.address_refused = real_gai, real_pol
+        mqttlink.CONNECT_DEADLINE = 15.0
+        await pc.stop()
+
+
 async def amain():
     logbuf = io.StringIO()
     h = logging.StreamHandler(logbuf)
@@ -406,7 +1190,15 @@ async def amain():
     await routes_tests(owner, admin)
     await hold_tests(owner, admin)
     await env_tests(owner)
-    C("sentinel: the broker password is in no log line", SENTINEL not in logbuf.getvalue())
+    await ownership_tests()
+    await coverage_tests()
+    await backup_record_tests()
+    await snapshot_tests()
+    await lineage_tests()
+    await peer_phase2_tests(owner)
+    await broker_limit_tests()
+    C("sentinel: the broker password is in no log line", SENTINEL not in logbuf.getvalue(),
+      [ln[:300] for ln in logbuf.getvalue().splitlines() if SENTINEL in ln][:3])
     await mqtthold.WRITER.close()
     await db.close()
 
