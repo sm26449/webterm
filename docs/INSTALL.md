@@ -731,6 +731,12 @@ before the restart is applied first, then migrated. If the database's WAL was no
 (an unclean stop), it refuses with `legacy-db-wal-pending`: start once without the key, stop
 cleanly, then start with it.
 
+**Event publishing (MQTT, 3.9) is held after the migration.** The migration gives the installation a
+new installation id, so if event publishing was configured, the next start holds it (nothing is
+published, not even a test) until an Owner decides in Settings → Alert delivery → Event publishing
+whether this instance replaces the original or is a separate copy. Choose *replaces* for an
+in-place migration; System health shows `alerts.mqtt` until then.
+
 <a id="going-back-to-37"></a>
 **Going back to 3.7.** After the migration there is **no way back to 3.7 on the same volume**. A
 3.7 image finds no `data/secret`; it refuses when hosts with stored credentials exist, but on an

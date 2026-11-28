@@ -425,19 +425,23 @@ of §18 enforces the hold and the connection gate, phases 2–3 the snapshot and
   protected journal's `committed`, the legacy apply after its durable copies), bound to that apply;
   an oversized or malformed receipt holds with a stable identity, an unreadable one holds and cannot
   be decided until it is repaired by hand. A wrong-key boot (INV-14) neither reads nor writes it.
-- Restored retirement intents never run on their own: every hold decision quarantines them; a
-  copy voids them and wipes the inherited route credentials before it can connect.
-- The snapshot comes only from observations of the running process (and the producers' own
+- A copy wipes the inherited route credentials before it can connect (publishing off, a disabled
+  settings row that wins over env activation, the collision latches cleared). *Phase 2, with the
+  retirement handoff:* restored retirement intents never run on their own; every hold decision
+  quarantines them and a copy voids them.
+- *Phases 2–3:* the snapshot comes only from observations of the running process (and the producers' own
   last-result records). Absence means healthy only for a family marked `observed` and
   `complete`, which requires every subject accounted for; `unknown` never closes anything;
   nothing previously published is replayed to the broker.
-- Payloads carry only allowlisted typed fields, gated before rendering: never a secret,
+- *Phase 3 (phase 1 publishes only status and `events/test`, built from fixed fields):* payloads
+  carry only allowlisted typed fields, gated before rendering: never a secret,
   credential, remote error text or terminal content.
 - A second writer on the same deployment id is not prevented. It is detected only where it is
   observed: by the broker (client-id takeover, or a client id the account may not use) or by a
   consumer (an incarnation that does not supersede its authority). Out of scope: an identical
   raw copy of a live volume until both copies publish. Three takeovers in 10 minutes latch the
-  route (persisted, cleared only by an Owner's Reconnect or a route change).
+  route (persisted, cleared only by an Owner's Reconnect or a route change; a latch that cannot be
+  stored still stops reconnecting in the running process).
 
 **Enforced in**: `mqttlink.py` `_may_connect`, `Link._connect`, `test_publish`, `clear_collision`, `_latch`; `mqtthold.py` `derive`, `decide`, `ensure_identity`, `Writer`; `backup.py` `write_receipt`, `_legacy_apply_id`, `read_receipt`; `keys.py` `RESTORE_META_NAMES`; `mqtt_api.py` `save_mqtt`, `decide_hold`, `reconnect_mqtt`; `main.py` `lifespan`.
 **Tests**: `mqtt_events`, `mqtt_link`, `backup`, `backup_protected`, `boot_keys`.

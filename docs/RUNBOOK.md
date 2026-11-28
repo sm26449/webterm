@@ -543,6 +543,11 @@ For the "I have no server access, but I have the app" case: **Settings → Backu
   A **pre-restore** snapshot of the current state is saved automatically to
   `data/backups/` as a safety net.
 - CLI equivalent: same result as `scripts/restore.sh`, but triggered from the UI.
+- **Event publishing (MQTT, 3.9):** every applied restore leaves `data/restore-receipt.json`, and a
+  migration of a legacy volume to a master key changes the installation id; either holds event
+  publishing (no connection to the broker at all) until an Owner decides in Settings whether this
+  instance replaces the original or is a separate copy. An unreadable receipt cannot be decided:
+  inspect it and remove it by hand as the install's owner; publishing stays held until then.
 - **On a protected volume (3.8)** the download is an encrypted `WTS1` container inside the
   passphrase layer, holding `keys.wtk` and never the master key: restoring it on a new instance
   needs that instance to run with **the same master key** (put the key file in place before its

@@ -784,6 +784,9 @@ each other's snapshot, and a copy describes another fleet.
   re-opened restored ring) (or `legacy`), and the
   canonical origin of `PUBLIC_URL`; written when the id is made and when a hold is resolved. A boot
   where either differs holds. `bootkeys.STATE["restore_applied"]` holds the current boot too.
+  Consequence (review of phase 1, L8): migrating a legacy volume to a master key changes
+  `installation` from `legacy` to the new keyring's id, so publishing holds until an Owner decides
+  (normally *replaces*); `INSTALL.md` and `RUNBOOK.md` say so.
 - **INV-14 is untouched; the protected order is kept exactly** (review T-M6): `keys.boot`
   validates the master key against the **live** ring before any apply, receipt or DB operation (a
   wrong or missing key stops the boot there); then `apply_pending_restore` runs (and writes the
@@ -1256,6 +1259,21 @@ consumers up to about 4 minutes late after a restart; new bad conditions still o
 | **T-M6** receipt: malformed path and reopen order | **Resolved.** `apply` = the protected flag's set id or the legacy apply id; the legacy sidecar is published with file and parent-directory fsync before any data copy; the protected order is stated as it is (validate on the live ring → apply → re-open the restored ring → vault and DB). A readable malformed receipt gets a stable file identity that a decision can bind to and clean up; an unreadable one cannot be decided (`mqttReceiptUnreadable`, manual repair, still held). Decision → unlink → lineage → supervisor serialized; a failed unlink does not hold the same process. | §12.1, §12.2 |
 | **T-L1** scope and fixtures | **Taken.** Digest shortcut deferred (removed); handoff automation is one persisted operation; the reducer fixture list is closed and named (Klopot §9), with `lease_s: 180` and v1 fields everywhere; lineage = 9 slots (current + 8 predecessors, `supersedes` never holds the current); `original_inc` deduplicated; longer restart gaps → documented manual adoption; release acceptance on the pinned broker plus the packet peer. | §4.2, §15.2, Klopot §3.3, §9 |
 | **Release checks** | **Taken** into §15.2: delayed retired revisions, overflow, sibling lineage, expiry during application, same-content authority change (fixture `same-content-after-open-only`), bundled client-id collisions and reprovisioning, a restored pending handoff never connecting after copy, receipt durability before the first publishing phase (§18 phase 1). | §15.2, §18 |
+
+### 17.4 Phase 1 implementation and its review
+
+Where the code differs from the text above, and why (each pinned by a test):
+
+| Item | As implemented | Where |
+|---|---|---|
+| `connect_timeout` (T-M1) | paho's public setter refuses after `connect_async()`, so the worker sets paho's `_connect_timeout`; the TCP hook resets it to the time left, and a watchdog shuts the raw socket down at the attempt deadline (a total bound, not per `recv`) | `mqttlink._PinnedClient`, `tests/mqtt_link_test.py` |
+| Receive bound (§10.2) | paho does not enforce it; `_PinnedClient._sock_recv` refuses a read that makes the full packet (fixed header included) exceed 16 KiB, before any allocation | idem |
+| In-flight cap | paho's setter refuses on an open connection; paho keeps its default 20 (= the cap) and `Link._credit` never exceeds the broker's Receive Maximum | `mqttlink.Link._credit` |
+| The FULL writer (§12.1) | lives in `mqtthold.WRITER` (there is no `mqttevents` yet); phase 2's lineage commit uses it | `mqtthold.py` |
+| Extra codes | `settings.mqttUsernameInvalid`, `settings.mqttTestRate` (429), `settings.mqttHoldInvalid`, `settings.mqttFailed` (500); a held test answers 409 `settings.mqttHeld` (§12.2) rather than the result `held` (§11.4) | `mqtt_api.py` |
+| Env route | its collision latch is `app_settings.mqtt_env_collision` = a digest of the env values (no row exists); a `copy` decision writes a disabled settings row, which wins over env | `mqttlink.env_digest`, `mqtthold.decide` |
+| Minimal snapshot | `MIN_SNAPSHOT_PACKET = 1024` until phase 2 computes the empty snapshot exactly | `mqttlink.py` |
+| Review fixes (phase 1) | M1 copy with an env-only route; M2 supervisor step guard + `alerts.mqtt` critical when the supervisor is not running; L1–L9 | `mqtt_link_test`, `mqtt_events_test` |
 
 ## 18. Implementation plan for 3.9.0
 
