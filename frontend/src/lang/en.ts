@@ -4162,6 +4162,7 @@ const en: Lang = {
     'health.msg.mqtt_cert_expiring': "The MQTT broker's certificate expires in {days} day(s)",
     'health.msg.mqtt_unclean_stop': "The previous stop was not clean: events since the last start may be missing",
     'health.msg.mqtt_receipt_unlink': "The resolved restore receipt could not be removed; it is removed at the next start",
+    'health.msg.mqtt_supervisor_down': "Event publishing (MQTT) is on, but its connection supervisor is not running",
     'health.msg.mqtt_ok': "Event publishing (MQTT) is connected",
     'health.msg.channel_ok': "An external alert channel is configured",
     'health.msg.agents_outdated.one': "{count} agent has been behind v{version} for more than {days} days",

@@ -4240,6 +4240,7 @@ const ro: Lang = {
     'health.msg.mqtt_cert_expiring': "Certificatul brokerului MQTT expiră în {days} zi(le)",
     'health.msg.mqtt_unclean_stop': "Oprirea anterioară nu a fost curată: evenimentele de la ultima pornire pot lipsi",
     'health.msg.mqtt_receipt_unlink': "Chitanța de restore rezolvată nu a putut fi ștearsă; se șterge la următoarea pornire",
+    'health.msg.mqtt_supervisor_down': "Publicarea evenimentelor (MQTT) e pornită, dar supervizorul conexiunii nu rulează",
     'health.msg.mqtt_ok': "Publicarea evenimentelor (MQTT) e conectată",
     'health.msg.channel_ok': "Un canal extern de alerte e configurat",
     'health.msg.agents_outdated.one': "{count} agent e în urma v{version} de mai mult de {days} zile",

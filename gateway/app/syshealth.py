@@ -176,6 +176,7 @@ MESSAGES = {
     "mqtt_cert_expiring": "The MQTT broker's certificate expires in {days} day(s)",
     "mqtt_unclean_stop": "The previous stop was not clean: events since the last start may be missing",
     "mqtt_receipt_unlink": "The resolved restore receipt could not be removed; it is removed at the next start",
+    "mqtt_supervisor_down": "Event publishing (MQTT) is on, but its connection supervisor is not running",
     "mqtt_ok": "Event publishing (MQTT) is connected",
     "no_channel": "No external alert channel (email or webhook) is configured",
     "channel_ok": "An external alert channel is configured",
@@ -633,6 +634,10 @@ async def c_mqtt() -> Optional[Result]:
             return Result("critical", "mqtt_receipt_unreadable", rec="mqtt_repair_receipt",
                           action="settings:notifications")
         return Result("critical", "mqtt_held", rec="mqtt_decide", action="settings:notifications")
+    if not st["supervisor_ok"]:
+        # M2: publicarea e pornită, dar supervizorul nu mai rulează / nu mai avansează — fără asta
+        # verificarea ar tăcea exact când nimic nu se mai publică
+        return Result("critical", "mqtt_supervisor_down", rec="fix_mqtt", action="settings:notifications")
     if route.latched() or st["collision"]:
         return Result("critical", "mqtt_collision", rec="mqtt_reconnect", action="settings:notifications")
     if st["status_refused"]:

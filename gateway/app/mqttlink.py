@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import hashlib
 import contextlib
 import ipaddress
 import json
@@ -311,6 +312,13 @@ def load_env() -> None:
 
 
 K_ENV_COLLISION = "mqtt_env_collision"
+
+
+def env_digest(r: Route) -> str:
+    """Zăvorul de coliziune al rutei din env e legat de VALORILE ei (L5): altă destinaţie sau alte
+    credenţiale în env = o rută nouă, zăvorul vechi nu se mai aplică."""
+    raw = json.dumps([r.url, r.username, r.prefix, r.ca_pem, r.password_file, r.env_password], sort_keys=True)
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
 K_CLEAN_STOP = "mqtt_clean_stop"
 
 
@@ -330,7 +338,7 @@ async def load_route() -> Route | None:
     if r is None:
         return None
     latch = await db.get_setting(K_ENV_COLLISION)
-    return Route(**{**r.__dict__, "collision_rev": 0 if latch == "1" else None})
+    return Route(**{**r.__dict__, "collision_rev": 0 if latch and latch == env_digest(r) else None})
 
 
 def _password_of(route: Route) -> str | None:
@@ -447,6 +455,7 @@ class _PinnedClient(paho.Client):
         self.wt_dial = None                       # (family, numeric sockaddr) validat de worker
         self.wt_deadline = 0.0
         self.wt_inbound_refused = False
+        self.wt_raw = None
         self._wt_prebuilt = None
 
     def _get_proxy(self):
@@ -457,6 +466,7 @@ class _PinnedClient(paho.Client):
         """A plain TCP socket to the validated numeric address (no lookup, no proxy)."""
         fam, sa = self.wt_dial
         s = socket.socket(fam, socket.SOCK_STREAM)
+        self.wt_raw = s
         try:
             s.settimeout(max(0.05, self.wt_deadline - time.monotonic()))
             s.connect(sa)
@@ -474,7 +484,26 @@ class _PinnedClient(paho.Client):
         # refuză după connect_async() (starea CONNECT_ASYNC nu e „închisă”). Contractul din
         # tests/mqtt_link_test.py fixează că _ssl_wrap_socket foloseşte exact atributul ăsta.
         self._connect_timeout = max(0.05, deadline - time.monotonic())
-        return paho.Client._create_socket(self)
+        # Termen TOTAL (L2): settimeout limitează fiecare recv al handshake-ului, nu suma lor; la termen
+        # un ceas de gardă închide socketul brut (shutdown deblochează orice citire în curs).
+        self.wt_raw = None
+        timer = threading.Timer(max(0.0, deadline - time.monotonic()), self._wt_watchdog)
+        timer.daemon = True
+        timer.start()
+        try:
+            out = paho.Client._create_socket(self)
+        finally:
+            timer.cancel()
+        if time.monotonic() > deadline:
+            out.close()
+            raise TimeoutError("the attempt deadline passed during the handshake")
+        return out
+
+    def _wt_watchdog(self):
+        s = self.wt_raw
+        if s is not None:
+            with contextlib.suppress(OSError):
+                s.shutdown(socket.SHUT_RDWR)
 
     def _create_socket(self):
         """Loop (inside reconnect()): the socket the worker verified, exactly once."""
@@ -487,7 +516,8 @@ class _PinnedClient(paho.Client):
         # Garda de recepţie (§10.2): paho 2.2.0 NU aplică Maximum Packet Size la intrare şi citeşte
         # restul pachetului cu _sock_recv(remaining_length) — o cerere peste plafon = un pachet anunţat
         # peste 16 KiB → închidem conexiunea (OSError → MQTT_ERR_CONN_LOST) înainte de a aloca ceva.
-        if bufsize > MAX_PACKET_IN:
+        # pachetul ÎNTREG (L3): antetul fix (1 + lungimea varint) + restul cerut acum
+        if 1 + _varint_len(bufsize) + bufsize > MAX_PACKET_IN:
             self.wt_inbound_refused = True
             raise OSError("inbound packet over the announced Maximum Packet Size")
         return super()._sock_recv(bufsize)
@@ -650,6 +680,10 @@ class Link:
         self._conn: _Conn | None = None
         self._attempt: _Attempt | None = None
         self._takeovers: collections.deque = collections.deque(maxlen=16)
+        self._takeover_route = None
+        self._latch_unsaved = None
+        self._latch_task = None
+        self.progress_at = 0.0
         self._test_last: dict = {}
         self._backoff_n = 0
         self.state = "idle"
@@ -705,7 +739,22 @@ class Link:
     async def _run(self) -> None:
         while not self._stopping:
             self._wake.clear()
-            delay = await self._step()
+            self.progress_at = time.monotonic()
+            try:
+                delay = await self._step()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:                # noqa: BLE001 — M2: supervizorul nu moare în tăcere
+                # doar tipul: un mesaj de excepţie poate purta date (santinele, §13)
+                log.error("mqtt: the supervisor step failed (%s); retrying", type(e).__name__)
+                if self._conn is not None:
+                    self._drop(self._conn, "internal")
+                if self.down_since is None:
+                    self.down_since = time.monotonic()
+                self.state = "backoff"
+                self._error("internal")
+                delay = self._backoff()
+            self.progress_at = time.monotonic()
             if self._stopping:
                 break
             if delay is None:
@@ -723,6 +772,11 @@ class Link:
         except Exception:                         # noqa: BLE001
             self._error("config_invalid")
             return 5.0
+        new_rev = (route.rev, env_digest(route) if route.env else "") if route else None
+        if new_rev != self._takeover_route:
+            # L5: preluările numărate pentru o rută veche nu se adună la cea nouă
+            self._takeovers.clear()
+            self._takeover_route = new_rev
         self.route_rev = route.rev if route else None
         if route is None or not route.enabled:
             self.state, self.down_since = "disabled", None
@@ -731,7 +785,8 @@ class Link:
         if not ok:
             self.state = "held"
             return None
-        if route.latched():
+        if route.latched() or (self._latch_unsaved is not None and self._latch_unsaved == new_rev):
+            # zăvorul persistat, sau (L5) unul care nu s-a putut scrie: tot coliziune (fail closed)
             self.state = "collision"
             return None
         if self.worker.busy:
@@ -824,13 +879,14 @@ class Link:
         try:
             res = await asyncio.wait_for(asyncio.shield(fut), max(0.0, deadline - time.monotonic()))
         except asyncio.TimeoutError:
-            with self.worker.lock:
-                a.abandoned = True
-                late, a.sock = a.sock, None
-            if late is not None:
-                late.close()
+            self._abandon(a)
             self._error("timeout")
             return None
+        except BaseException:
+            # L1: o anulare (oprire) în timpul încercării o abandonează la fel: worker-ul îşi închide
+            # singur socketul târziu, niciodată nu-l predă
+            self._abandon(a)
+            raise
         finally:
             self._attempt = None
         if res[0] != "ok":
@@ -877,6 +933,14 @@ class Link:
             self._error(code)
             return None
         return conn
+
+    def _abandon(self, a: _Attempt) -> None:
+        with self.worker.lock:
+            a.abandoned = True
+            late, a.sock = a.sock, None
+        if late is not None:
+            with contextlib.suppress(OSError):
+                late.close()
 
     def _wire(self, conn: _Conn, loop) -> None:
         """paho callbacks → this generation's futures; another generation's callback does nothing."""
@@ -1006,18 +1070,21 @@ class Link:
         now = time.monotonic()
         self._takeovers.append(now)
         recent = [t for t in self._takeovers if now - t <= TAKEOVER_WINDOW]
-        if len(recent) >= TAKEOVER_LIMIT:
-            asyncio.get_event_loop().create_task(self._latch(conn.route))
+        if len(recent) >= TAKEOVER_LIMIT and (self._latch_task is None or self._latch_task.done()):
+            self._latch_task = asyncio.get_event_loop().create_task(self._latch(conn.route))
 
     async def _latch(self, route: Route) -> None:
         """§8.2: three takeovers in 10 minutes = collision, persisted per route."""
         try:
             if route.env:
-                await db.set_setting(K_ENV_COLLISION, "1")
+                await db.set_setting(K_ENV_COLLISION, env_digest(route))
             else:
                 await db.execute("UPDATE mqtt_broker SET collision_rev=rev WHERE id=1 AND rev=?", route.rev)
-        except Exception:                         # noqa: BLE001
-            log.error("mqtt: the collision latch could not be stored")
+        except Exception as e:                    # noqa: BLE001
+            # L5: zăvorul rămâne în memorie pentru ruta asta (fail closed); un restart l-ar pierde,
+            # deci alerts.mqtt rămâne critic prin starea „collision”
+            self._latch_unsaved = (route.rev, env_digest(route) if route.env else "")
+            log.error("mqtt: the collision latch could not be stored (%s)", type(e).__name__)
         self._error("collision")
         log.error("mqtt: another EverShell publishes as this deployment (client id taken over %d times); "
                   "reconnecting stops until an Owner clicks Reconnect", TAKEOVER_LIMIT)
@@ -1036,9 +1103,10 @@ class Link:
                                       status_payload(conn.mqtt_id, "online", conn.connected_wall,
                                                      self._status_name(conn.route)),
                                       retain=True, kind="status", wait=PUBACK_DEADLINE)
-        self.status_refused = rc == 0x87
-        if rc == 0x87:
-            log.error("mqtt: the broker refused the status publish (not authorized)")
+        # L4: orice cod de refuz (≥ 0x80) pe status / snapshot e critic, nu doar 0x87
+        self.status_refused = rc >= 0x80
+        if rc >= 0x80:
+            log.error("mqtt: the broker refused the status publish (reason 0x%02x)", rc)
         while not self._stopping and not conn.closed.done():
             self._wake.clear()
             tick = loop.create_task(asyncio.sleep(1.0))
@@ -1069,6 +1137,7 @@ class Link:
                 self._error(why)
 
     def _tick(self, conn: _Conn) -> None:
+        self.progress_at = time.monotonic()
         try:
             conn.client.loop_misc()               # keepalive (PINGREQ / lipsa PINGRESP)
         except Exception:                         # noqa: BLE001
@@ -1185,11 +1254,21 @@ class Link:
         else:
             await db.execute("UPDATE mqtt_broker SET collision_rev=NULL WHERE id=1 AND rev=?", rev)
         self._takeovers.clear()
+        self._latch_unsaved = None
         self._backoff_n = 0
         if self.last_error == "collision":
             self.last_error = ""
         self.kick()
         return True
+
+    def supervisor_ok(self) -> bool:
+        """M2: the supervisor task runs and makes progress. Waiting while disabled, held or in collision
+        is legitimate idling; anything else must step at least every backoff cap + deadline."""
+        if self._task is None or self._task.done():
+            return False
+        if self.state in ("disabled", "held", "collision", "idle") or (self._conn is not None and self._conn.ready):
+            return True
+        return time.monotonic() - self.progress_at <= BACKOFF_CAP + CONNECT_DEADLINE + 30
 
     def status(self) -> dict:
         conn = self._conn
@@ -1198,6 +1277,7 @@ class Link:
                 "last_error": self.last_error, "last_error_at": int(self.last_error_at),
                 "down_for": int(time.monotonic() - self.down_since) if self.down_since else 0,
                 "collision": self.state == "collision", "connect_stuck": self.connect_stuck,
+                "supervisor_ok": self.supervisor_ok(),
                 "cert_not_after": int(self.cert_not_after) if self.cert_not_after else 0,
                 "status_refused": self.status_refused, "generation": self._gen,
                 "inflight": len(conn.inflight) if conn else 0, "receive_maximum": conn.cap if conn else 0,
