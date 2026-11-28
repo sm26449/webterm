@@ -1195,6 +1195,12 @@ These settle §16.2 and win over any earlier text that differs.
    is seen. Revision 4 takes the quarantine (the safer option; it also lets consumers catch an
    original that was not in fact stopped). Confirm, or choose immediate adoption.
 
+### 16.6 Answer (Stefan, 2026-11-28, revision 4)
+
+The 180 s quarantine is accepted: a new incarnation (restart, `original_inc` restore, operator
+Adopt/Keep) closes nothing until one lease passes with no other writer seen. Recoveries may reach
+consumers up to about 4 minutes late after a restart; new bad conditions still open at once.
+
 ## 17. Review dispositions (`.audit/2026-11-28-mqtt-design-codex.md`)
 
 ### 17.1 First review (revision 1 → 2)
