@@ -1,10 +1,11 @@
 # Event publishing over MQTT (design, 3.9)
 
-**Status:** design only, nothing implemented. Branch `feat/mqtt-events`. **Revision 3
-(2026-11-28): the snapshot model with incarnation lineage and broker-carried freshness.**
-Revision 2 (`c829f0d`…`a5ac92f`) introduced the snapshot after the first independent review;
-revision 3 applies the re-review (`.audit/2026-11-28-mqtt-design-codex.md`, "Re-review a5ac92f";
-how each finding is handled: §17). Revision 1 (per-condition retained topics + reconcile-on-connect)
+**Status:** design only, nothing implemented. Branch `feat/mqtt-events`. **Revision 4
+(2026-11-28): the snapshot model with incarnation lineage, broker-carried freshness and a
+quarantined authority change.** Revision 2 (`c829f0d`…`a5ac92f`) introduced the snapshot after the
+first independent review; revision 3 applied the re-review "Re-review a5ac92f"; revision 4 applies
+"Re-review e4b789c" (`.audit/2026-11-28-mqtt-design-codex.md`; how each finding is handled: §17).
+The implementation plan is §18. Revision 1 (per-condition retained topics + reconcile-on-connect)
 is superseded. The Klopot consumer is specified in [KLOPOT-MQTT-INPUT.md](KLOPOT-MQTT-INPUT.md).
 
 EverShell keeps its alert system as it is (email, webhook, Web Push, in-app bell, per-user
@@ -38,7 +39,7 @@ counter and every "greater boot wins" or "silent for two leases" rule.
 | Transport | `mqtts://` only, every network, the bundled broker included; verification always on; optional CA bundle that replaces the system store (§10). |
 | `<id>` | Deployment id: 26 lower-case base32 characters (130 random bits); a copy gets a new one (§3.2, §12). |
 | State | One retained `snapshot` = every bad condition + `unknown` keys + per-family coverage; absence = recovery only where the family is `observed` and `complete` (§4). |
-| Version | `rev = {inc, seq}` (random incarnation, in-memory sequence) + `supersedes` = the incarnations this database ran before. A consumer changes authority **only** to a snapshot that supersedes its current authority; anything else is a conflict an operator resolves. Never wall clock (§4.2). |
+| Version | `rev = {inc, seq}` (random incarnation, in-memory sequence) + `supersedes` = the incarnations this database ran before. **One running writer per deployment id is assumed.** A consumer changes authority **only** to a snapshot that supersedes its current authority, and only after a quarantine (one lease) in which no other writer is seen; anything else is a conflict an operator resolves. Never wall clock (§4.2). |
 | Freshness | MQTT **Message Expiry = lease = 180 s** on every snapshot, so the broker never delivers an expired one; heartbeat 60 s; `valid_until` only as a skew check. A passed lease means "stale", never "recovered" (§4.3). |
 | Coverage | A family is `complete` only when a sweep accounts for every subject of its authority with a fresh per-subject observation; overflow, encoding rejection or a lost observation clears it until a complete rescan (§7). |
 | Broker down | Events queue **in memory** (1 000 / 2 MiB, drop-oldest), bound to the route revision; losses counted; a crash loses unsent events uncounted (§9). |
@@ -127,8 +128,10 @@ sorted, conditions sorted by `key`.
 - **`families`** lists exactly the four families of v1, always. `state`: `observed` (§7 coverage
   holds), `unknown` (not yet, or its producer stopped reporting) or `off` (its switch is off in
   Settings; counts 0). `bad` / `unknown` count the family's true totals; `included` counts what is
-  in this message; **`complete: true`** only when `state` is `observed`, `included = bad + unknown`
-  and §7.3 holds (an `unknown` or `off` family is never complete).
+  in this message; **`complete: true`** only when `state` is `observed`, the message holds
+  **every** bad subject (its entries in `conditions` = `bad`) **and every** unknown one (its entries
+  in `unknown` = `unknown`), each checked on its own (review T-M2), and §7.3 holds (an `unknown`
+  or `off` family is never complete).
 - **`conditions`**: the bad conditions, each with `key = family "/" subject` (subjects as in §6.1,
   never free text), `kind`, `severity` (`info` | `warning` | `critical`), `since` (start of the bad
   episode, epoch s, presentation only), `muted` (§7.1), `title`, `link`, `fields`.
@@ -146,32 +149,58 @@ sorted, conditions sorted by `key`.
 
 - **`inc`**: 64 random bits (16 hex) per process start.
 - **`seq`**: in memory, starts at 1, +1 on every snapshot publish of this process.
-- **`supersedes`**: the **lineage**, `app_settings.mqtt_lineage`: the incarnations this database
-  ran before the current one, newest first, at most 8. At startup, after the hold gate passes and
-  before the first connect, the new `inc` is prepended and committed through the dedicated
+- **`supersedes`**: the incarnations this database ran **before** the current one, newest first,
+  at most 8; never the current `inc` (Klopot rejects that). **Lineage slots** (review T-L1):
+  `app_settings.mqtt_lineage` stores at most **9** entries, `[current, up to 8 predecessors]`, and
+  `supersedes` is entries 2–9. At startup, after the hold gate passes and before the first connect,
+  the new `inc` is prepended (the oldest falls off) and committed through the dedicated
   FULL-synchronous writer (§12.1); a failed commit means **no connection** in this process
-  (`alerts.mqtt` critical). Keeping 8 instead of 1 covers processes that crashed before any of
-  their snapshots reached the broker.
+  (`alerts.mqtt` critical). Keeping 8 covers processes that crashed before any of their snapshots
+  reached the broker; **a longer gap** (more than 8 consecutive incarnations that never reached a
+  consumer) breaks the chain, and consumers show a conflict their operator resolves by adopting
+  the new incarnation (documented in `RUNBOOK.md`, the same path as a restore without
+  `original_inc`).
 - **Restore "replaces"** (§12.2): the Owner enters the original's **current** incarnation (shown
-  in the original's Settings card and in Klopot's input status); it is prepended to the restored
-  lineage. Without it, the restored database's lineage is older than what consumers believe.
+  in the original's Settings card and in Klopot's input status); it becomes the newest predecessor
+  in the restored lineage. **Deduplicated:** if it is already in the restored lineage it moves to
+  the front instead of appearing twice. Without it, the restored database's lineage is older than
+  what consumers believe.
+- **Single-writer assumption (review T-H1).** EverShell supports exactly one running writer per
+  deployment id; the hold (§12) is what keeps a restored or copied database from becoming a
+  second one. Lineage proves descent, not uniqueness: a raw copy of a live volume or an old
+  database started without a hold names the same predecessor as the genuine restart. Fences are
+  consumer policy, not writer exclusion (INV-15: detected where observed).
 
-The consumer rule (Klopot §5.2 is the exact reducer): a consumer has one **authority** incarnation.
-A fresh snapshot whose `supersedes` contains the authority replaces it (a restart or a confirmed
-takeover), and the replaced incarnation is **fenced** forever: its late, retained or queued
-packets are ignored. A fresh snapshot from any other unfenced incarnation is a **conflict**: no
-incarnation may close or unsuppress anything until an operator adopts one in Klopot. The protocol
+The consumer rule (Klopot §5.2 is the exact reducer and transition table): a consumer has one
+**authority** incarnation. A fresh snapshot whose `supersedes` contains the authority becomes the
+**candidate** and passes a **quarantine** of one lease (180 s) in which its snapshots and the
+authority's only open episodes; at its first fresh snapshot after the quarantine it becomes the
+authority, and the replaced incarnation is **fenced** forever (its late, retained or queued
+packets are ignored). A sibling seen during the quarantine (another descendant of the same
+predecessor, or the authority still publishing), a descendant seen after another descendant was
+promoted, or any other unfenced incarnation is a **conflict**: nobody closes or unsuppresses
+anything until an operator adopts one in Klopot, and even the adopted one passes a quarantine.
+Because every live EverShell publishes at least every 60 s, a sibling that runs during the
+quarantine is always seen before a close; one that starts later is a conflict at its first
+snapshot, and only the closes made between the promotion and that snapshot stand. The protocol
 cannot tell a late old writer from a legitimate replacement that does not name its predecessor, so
-it does not guess. EverShell needs no wall clock and no broker read for any of this.
+it does not guess. **Cost:** after every restart, recoveries reach consumers up to ~4 minutes late
+(the quarantine plus one heartbeat); new bad conditions still open at once. EverShell needs no
+wall clock and no broker read for any of this.
 
 ### 4.3 Freshness and cadence
 
 - **Lease:** `lease_s = 180` (three heartbeats), carried by the broker as Message Expiry. A
   consumer's deadline is **receipt time on its own monotonic clock + min(remaining expiry,
-  `lease_s`)**, never the producer's wall clock alone. `valid_until = now + lease_s` (epoch s) is a
+  `lease_s`) − a transport margin** (Klopot: 5 s), fixed when the whole message is read and
+  checked again **when the consumer commits the message's effects**: a snapshot that expires
+  between receipt and commit is stale on arrival after all (review T-H4; Message Expiry stops the
+  broker from starting an expired delivery, not a delivery or a queued transaction that crosses
+  its deadline). Never the producer's wall clock alone. `valid_until = now + lease_s` (epoch s) is a
   cross-check: a value more than `lease_s` + the consumer's skew tolerance ahead, or already
   behind by more than the tolerance, makes the snapshot **stale on arrival** (it raises stale and
-  nothing else). A QoS 1 duplicate (same `rev`) neither extends the deadline nor counts for anything.
+  nothing else). A QoS 1 duplicate (same `rev`) neither extends the deadline nor counts for
+  anything.
 - **When:** on every change of the stable content (families, conditions, unknown, retired; not
   `ts`, `rev`, `valid_until`), coalesced to at most 1/s (1 per 5 s above 64 KiB encoded), and
   every **60 s** as a heartbeat. Conditions carry no volatile counters (no `silent_s`), so a
@@ -196,14 +225,15 @@ never recovered.
 
 ### 4.5 What a consumer may conclude
 
-| Snapshot (fresh, from the authority, no conflict, not `retired`) | Key present | Key in `unknown` | Key absent |
+| Snapshot (fresh at commit, from the authority, no conflict or quarantine, not `retired`) | Key present | Key in `unknown` | Key absent |
 |---|---|---|---|
 | family `observed`, `complete` | bad | keep as is | **recovered** |
 | family `observed`, not `complete` | bad | keep as is | keep as is |
 | family `unknown` or `off` | bad | keep as is | keep as is |
 
-In a conflict: open-only (Klopot §5.3). Stale on arrival, duplicate, fenced or `retired`: nothing
-but the stale condition. `off` deliberately closes nothing: switching a family off is an
+In a conflict or a quarantine: open-only (Klopot §5.2–5.3). Stale on arrival or at commit,
+duplicate, fenced or `retired`: nothing but the stale condition. `off` deliberately closes nothing:
+switching a family off is an
 administrative act that leaves the consumer's episodes to its operator (§16.3-1).
 
 ## 5. Payloads
@@ -359,17 +389,45 @@ condition: it carries `"muted": true` and consumers decide; a mute never turns b
 ### 7.2 The authority sweep (review S-H3)
 
 Every snapshot is **built from scratch** by one synchronous function on the loop (no await inside,
-so it is atomic with respect to producers): for each family, load its authority (§6.1: hosts,
-syshealth catalogue, backup settings, certmon's names, the switches; cached, refreshed every
-10 minutes and on every change event of that source), then for **every subject** of the authority:
+so it is atomic with respect to producers): for each family, take its cached authority (§6.1:
+hosts, syshealth catalogue, backup settings, certmon's names, the switches), then for **every
+subject** of the authority:
 
 - an observation fresher than the family's window (§6.1) → `bad` into `conditions`, `good` → absent;
 - otherwise (none, too old, `unknown`) → into `unknown`.
 
-Observations whose subject is no longer in the authority are dropped. A subject observed as bad
-and later unknown keeps its `since` for when it comes back bad. Time-based conditions use
-`time.monotonic()`; nothing observed before this process is used except the producers' own
-result records named in §6.1.
+**The authority cache** (review T-M2) is refreshed by an async task every 10 minutes, on every
+change event of its source, and at once when a hook may have been missed (below). Each successful
+refresh gets a new **membership generation**; the sweep never awaits it. A refresh **error**
+invalidates the cache: the family is `unknown` (§7.3-2) until a later refresh succeeds; cached
+membership is never reused as complete.
+
+**No observation is dropped silently.** An observation for a subject the cached authority does not
+list (a host enrolled a moment ago, a new check) is **kept** as `unlisted`, makes the family
+`observed, complete: false`, and schedules an immediate refresh. If the refresh lists it, it is
+swept like any other; it is dropped only once a refresh that **started after** the observation
+confirms the subject is gone (a deleted host, a removed check, an unmonitored name: recovery by
+absence). An observation that cannot be stored at all sets `overflow_at` (§7.3-3). A subject
+observed as bad and later unknown keeps its `since` for when it comes back bad. Time-based
+conditions use `time.monotonic()`; nothing observed before this process is used except the
+producers' own result records named in §6.1.
+
+**Producer generations and first passes.** "A full pass" (§7.3-1) means, per family:
+
+- `host_offline`: `core.sweep_hosts_offline` passes are numbered; a host is judged only after a
+  **startup grace** of `HEARTBEAT_STALE` since this process started (until then a host without a
+  heartbeat in this process is `unknown`, not offline); a pass counts when it started after the
+  grace and covered the membership generation it began with.
+- `health`: each check is its own producer on its own schedule, so "first pass" is **per
+  subject**: a check is `unknown` until it has run once in this process, and the family's pass is
+  complete when every enabled check of the authority has a result in this process within 2× its
+  interval.
+- `backup`: a result record qualifies only when it carries the **current schedule identity**
+  (`local`: the schedule's settings revision) or **target identity** (`offhost`: a hash of
+  provider, bucket / host and path, never a secret); a fresh result from a different schedule or
+  target is `unknown`. Both subjects are read at startup and after each run.
+- `cert`: a scan counts when it covered every name of the membership generation it started
+  with; a name added during the scan is `unlisted` until the next scan.
 
 ### 7.3 When a family is `complete`
 
@@ -377,16 +435,18 @@ result records named in §6.1.
 
 1. the producer has finished at least one full pass in this process (`pass_done`; for `backup`,
    both result records have been read), and the last one within 3× its interval;
-2. the authority loaded without error;
+2. the last authority refresh succeeded (an error invalidates the cache until a refresh
+   succeeds);
 3. no **overflow** and no **lost observation** since the last complete rescan: the observation map
    is capped at **10 000 subjects per family**; an `observe` that cannot be stored (cap, bad
    subject grammar, internal error) sets `overflow_at`. `overflow_at` is cleared only when the map
    is under the cap and **every** authority subject has an observation newer than `overflow_at`
    (a complete rescan), never because one slot freed up;
 4. no condition of the family failed encoding (scrub hit, size) in this build;
-5. nothing of the family was dropped by §4.4.
+5. nothing of the family was dropped by §4.4;
+6. no `unlisted` observation is waiting for a refresh (§7.2).
 
-Otherwise the family is `unknown` (1–2) or `observed, complete: false` (3–5). Every one of these
+Otherwise the family is `unknown` (1–2) or `observed, complete: false` (3–6). Every one of these
 can only keep episodes open.
 
 ## 8. Connection
@@ -478,10 +538,19 @@ can only keep episodes open.
   BSD-3-Clause`; EverShell takes BSD-3-Clause. aiomqtt (wraps paho, no place for the pinned dial)
   and an in-house client: rejected. Adding it: `scripts/relock-reqs.py paho-mqtt==2.2.0`, install
   the lock, `pip-audit`, full gate.
-- **Contract test** (`tests/mqtt_link_test.py`), against the installed wheel: the version string;
-  `_create_socket_connection` exists and is the only dial; the VERSION2 reason-bearing callbacks;
-  the external-loop API (`loop_read` / `loop_write` / `loop_misc`, socket callbacks); whether
-  inbound Maximum Packet Size is enforced (decides §10.2's guard).
+- **Contract test** (`tests/mqtt_link_test.py`), against the installed wheel, by behaviour (a
+  counting fake `SSLContext` and fake sockets, no network): the version string; `_create_socket()`
+  calls `_create_socket_connection()` once and then, with TLS configured, `_ssl_wrap_socket()`
+  **exactly once** on that hook's result; `_ssl_wrap_socket` wraps with `server_hostname =
+  self._host` and `do_handshake_on_connect=False`, sets `settimeout(self._connect_timeout)` and
+  calls `do_handshake()` once; with `check_hostname` on, a context that cannot take
+  `server_hostname` fails (paho's no-SNI fallback must raise, never connect unverified);
+  `reconnect()` calls `_create_socket()` once, then `setblocking(False)`, the socket-open
+  callback and `_send_connect` (so CONNECT, the only packet with credentials, is queued only after
+  the handshake returned); `_get_proxy` is never reached through the override; the VERSION2
+  reason-bearing callbacks; the external-loop API (`loop_read` / `loop_write` / `loop_misc`,
+  socket callbacks); whether inbound Maximum Packet Size is enforced (decides §10.2's guard). A
+  paho upgrade that changes any of these fails the test.
 
 ### 10.2 On the event loop (`gateway/app/mqttlink.py`)
 
@@ -489,7 +558,9 @@ can only keep episodes open.
   saves and routes send it messages; every step and callback carries the route revision and
   generation, and does nothing when either is no longer current. Callbacks only enqueue to the
   supervisor and take no lock; no lock is ever held across an await on the broker.
-- **One connect worker** (a single thread) runs each attempt's blocking part: `getaddrinfo`, the
+- **One connect worker**: one `threading.Thread(daemon=True, name="mqtt-connect")` created
+  explicitly by `mqttlink` (not the loop's default executor, whose threads are joined at
+  shutdown), fed one attempt at a time. It runs each attempt's blocking part: `getaddrinfo`, the
   address policy (§10.4) on every candidate (or the whole answer is refused), TCP connect to the
   validated numeric sockaddr, TLS handshake, each with a socket timeout drawn from the attempt's
   **15 s deadline** (DNS cannot be interrupted, so the loop also waits at most the deadline). The
@@ -499,13 +570,33 @@ can only keep episodes open.
   warning after 60 s). Handing the socket to the loop and marking an attempt abandoned happen under
   one small lock; a worker that finishes an abandoned attempt closes its own socket and never
   hands it over. At process exit a stuck worker (a daemon thread) is abandoned and touches nothing.
-- **Pinned dial:** `class _PinnedClient(paho.Client)` overrides `_create_socket_connection` to
-  return the worker's already connected socket for the validated numeric sockaddr (family,
-  literal, port; flowinfo and scope 0). `self._host` stays the configured name for SNI and
-  hostname verification; `_get_proxy` is never called. Once handed over, the loop thread owns the
-  socket and the worker never touches it again; paho's external-loop API (`add_reader` →
-  `loop_read`, `add_writer` → `loop_write`, a 1 s timer → `loop_misc`) drives it. No producer
-  awaits the broker.
+- **Pinned dial, one TLS owner: paho** (review T-M1). The hook returns a **plain TCP socket**
+  connected to the pinned address, and paho does TLS on it exactly once with `server_hostname` =
+  the original name. On a new `class _PinnedClient(paho.Client)` per attempt (§8.3), configured
+  with `tls_set_context(ctx)` (§10.3's verified context) and `connect_async(name, port, …)` (which
+  only stores the parameters):
+  1. **Worker:** sets the public `connect_timeout` (paho's `_connect_timeout`) to the attempt's
+     remaining deadline and calls
+     `paho.Client._create_socket(self)`. That calls the override
+     `_create_socket_connection()`, which never calls `_get_proxy` and returns
+     `socket.socket(family)` connected (with `settimeout(remaining)`) to the validated numeric
+     sockaddr (family, literal, port; flowinfo and scope 0); paho's own `_create_socket()` then
+     calls `_ssl_wrap_socket()` once, which wraps it with `server_hostname = self._host` (the
+     configured name, for SNI and `check_hostname`) and runs the handshake under
+     `settimeout(self._connect_timeout)`. No credential exists on the wire yet: CONNECT is not
+     built until step 2. The worker never calls `reconnect()`, `connect()` or any send.
+  2. **Hand-over** (under the small lock that also marks abandonment): the verified `SSLSocket`
+     is stored as `_prebuilt`, or closed by the worker if the attempt was abandoned.
+  3. **Loop:** calls `reconnect()`. `_PinnedClient._create_socket()` is overridden to return
+     `_prebuilt` once (and raise if it is absent), so paho's normal path then sets it
+     non-blocking, fires the socket-open callback (`add_reader` → `loop_read`), queues CONNECT
+     (`add_writer` → `loop_write`) and a 1 s timer drives `loop_misc`. From here only the loop
+     thread touches the socket or the client.
+
+  **Stale outbound bytes:** nothing is queued to a client before its CONNACK except CONNECT;
+  `reconnect()` clears paho's outgoing deque; an abandoned or closed generation's client is
+  discarded with its buffers, and its callbacks are ignored (§8.3); paho's deque never holds more
+  than the in-flight cap plus status (§8.3, §9). No producer awaits the broker.
 - **Outbound size:** the encoded size of every PUBLISH is computed (fixed header, topic,
   properties, payload) before it is queued to paho (§4.4, §8.1).
 - **Receive bound, only if the contract test shows paho does not enforce it:** a socket wrapper
@@ -556,8 +647,11 @@ function; an invalid env value is not used and `alerts.mqtt` is critical.
   A missing or unreadable file at connect time → no connection, `alerts.mqtt` critical. The
   managed `id` is used only when this database has no `mqtt_id`; if they differ (a copy), Settings
   shows the re-provisioning command (§14.3).
-- `mqtt_broker` (one row, `CHECK (id = 1)`, with `rev`, `updated_at`, `collision_rev`) and
-  `mqtt_handoff` (§11.3) are new tables in `db.SCHEMA`.
+- `mqtt_broker` (one row, `CHECK (id = 1)`, with `rev`, `updated_at`, `collision_rev`,
+  `managed_dest`) and `mqtt_handoff` (§11.3) are new tables in `db.SCHEMA`. Every ciphertext
+  column is named `*_encrypted` (`mqtt_broker.password_encrypted`,
+  `mqtt_handoff.old_username_encrypted`, `old_password_encrypted`) and is listed in
+  `legacyvault`'s credential inventory and in the backup / key-rotation coverage tests.
 
 ### 11.2 Settings card
 
@@ -580,22 +674,49 @@ password, CA, source, enabled. `mqtt_broker.rev` grows on every route change.
 
 - **Credential change** (username, password, CA, source; same destination): no retirement, queue
   kept; the supervisor reconnects with a new generation.
-- **Move** (destination changed) or **disable**: a persisted handoff. The save commits, in one
-  transaction, the new route and an `mqtt_handoff` row (`old destination`, the old credentials
-  encrypted, `state = pending`). The supervisor then, holding no lock across the broker waits:
-  1. connects to the old route (through the hold gate, §12.1) if not connected, publishes the
-     **retired snapshot** (§4.1, next `seq`) and status `offline, reason retired`, waits ≤ 5 s for
-     both PUBACKs, DISCONNECT `0x00`; records `state = done` or `failed` with the code;
-  2. drops the event queue (`route_changed`) and bumps the generation;
-  3. connects to the new route (if enabled).
+- **Move** (destination changed) or **disable**: a persisted handoff, **one operation at a time**
+  (review T-L1, T-M3). The save commits, in one transaction **through the FULL writer** (§12.1),
+  the new route and an `mqtt_handoff` row that **freezes everything the retirement needs**:
+  `op_id` (128-bit random), `mqtt_id` (the deployment id it was created under), `from_rev` /
+  `to_rev`, the old destination (URL, prefix, id), the old username and password as
+  `*_encrypted`, the old CA, `state = pending`, `created_at`. For a **managed** old source the save
+  copies the files' current values into the row; the retirement never re-reads the files, which
+  may by then name another endpoint. The supervisor then, holding no lock across the broker waits:
+  1. **Checks** that the row's `mqtt_id` equals `app_settings.mqtt_id` and that no hold is in
+     force (§12.1); otherwise nothing runs (`state` stays as it is; T-H3). Connects to the old
+     route from the row's frozen values (through the hold gate) as its **own operation**: the
+     connection generation is tagged with `op_id`, and its callbacks are matched by (`op_id`,
+     generation, mid), never discarded by the "old route revision" rule. Publishes the **retired
+     snapshot** (§4.1, next `seq`) and status `offline, reason retired`, waits ≤ 5 s for both
+     PUBACKs, DISCONNECT `0x00`.
+  2. **Commits the result** through the FULL writer: `state = done` or `failed` with the code,
+     `finished_at`, and in the same transaction the **wipe** (`old_username_encrypted` and
+     `old_password_encrypted` set to NULL). Only after that commit:
+  3. drops the event queue (`route_changed`) and bumps the generation;
+  4. connects to the new route (if enabled).
 
-  A crash at any point leaves `pending`, and the next boot runs step 1 again before step 3, so the
-  retired route is never resurrected and the warning is never lost.
+  A crash before step 2's commit leaves `pending`, and the next boot runs step 1 again before
+  step 4, so the retired route is never resurrected and the warning is never lost (a repeated
+  retired snapshot is harmless: its greater `seq` only advances the watermark, Klopot §5.2-4).
+- **Ordering:** while a handoff is `pending`, every route save answers 409 `settings.mqttBusy`
+  (switches still save); so rapid saves and A→B→A are serialized, each move retiring exactly the
+  destination it left. A **managed** source whose files name a different destination than
+  `mqtt_broker.managed_dest` at connect time is a move, not a credential change: no connection
+  (`alerts.mqtt` critical `managed_moved`) until an Owner re-saves the source, which records the
+  handoff (`failed`, `no_credentials`, with the manual clean-up below, because the old managed
+  credential is gone) and drops the queue (`route_changed`).
+- **Terminal states** `done`, `failed`, `dismissed`, `restored`, `voided` always have the
+  credential columns NULL; at most the 20 newest terminal rows are kept.
 - `failed` (old broker unreachable, refused): Settings shows "the old destination was not retired"
   with the clean-up (`mosquitto_pub … -r -n -t <old p>/<old id>/status`; the old snapshot expires
   on its own within the lease), even when publishing is now disabled, and `alerts.mqtt` warns until
   an administrator dismisses it (the row is kept, `state = dismissed`). Until the lease runs out,
   consumers of the old destination see that snapshot; then **stale, not recovered**.
+- **Restored handoffs** (T-H3): a row restored with a database never runs automatically. Every
+  hold decision (§12.2) turns each `pending` row into `restored` and wipes its credentials, in the
+  decision's transaction; Settings shows it like `failed`, with the manual clean-up, and leaves the
+  decision to the Owner (the destination may by then belong to the original, or production may
+  have moved back to it).
 - A metadata switch change is not a route change: the next snapshot simply re-renders.
 
 ### 11.4 Routes
@@ -616,7 +737,7 @@ mutations in `withAccessReauth`.
 controls the install), but only while no settings row exists, never through a hold, and never
 written by `--with-mqtt` (§14.3). Codes (under `settings.`): `mqttUrlInvalid`, `mqttTlsRequired`,
 `mqttAddressRefused`, `mqttCaInvalid`, `mqttPrefixInvalid`, `mqttIncInvalid`, `mqttManagedMissing`,
-`mqttStale`, `mqttHeld`, `mqttBusy`, `mqttOwnerOnly`.
+`mqttStale`, `mqttHeld`, `mqttBusy`, `mqttOwnerOnly`, `mqttReceiptUnreadable`.
 
 ### 11.5 System health: `alerts.mqtt`
 
@@ -639,15 +760,18 @@ each other's snapshot, and a copy describes another fleet.
   "apply":<apply id>,"at":…,"path":"legacy"|"protected"}`), written with `backup._atomic_write` +
   `_fsync_dir(DATA_DIR)` where a restore becomes irreversible:
   - protected: in `backup._apply_protected` after `_write_flag(state="committed")`, before
-    `_finish_restore`, on the normal and the committed-resume branch; `apply` = the flag's set id.
+    `_finish_restore`, on the normal and the committed-resume branch; `apply` = the **protected
+    flag's set id** (`flag["set"]`), never a value derived from the archive or the manifest.
   - legacy: in `apply_pending_restore`, under its existing process lock (it does not take
-    `_restore_lock`; lock order unchanged). **Apply id:** 3.9 stages write `apply-id` (128-bit
-    hex) next to the staged files; a stage without one (staged by an older version) gets it
-    written, fsynced, as the apply's first step, before anything is copied, so every retry of the
-    same stage sees the same id and older stages stay supported. **Durable order:** every copied
-    file (the DB, the key / sidecar files) gains a file fsync before `os.replace` and
-    `_fsync_dir` after it (`_atomic_copy` is rename-only today), then the receipt, then staging
-    and flag go.
+    `_restore_lock`; lock order unchanged). **Apply id** = the stage's **legacy apply id**, the
+    sidecar `apply-id` (128-bit hex) next to the staged files: 3.9 stages write it when staging; a
+    stage without one (staged by an older version) gets it as the apply's first step. Either way
+    the sidecar is **durably published before any data is copied**: written to a temporary name,
+    file fsync, `os.replace`, then `_fsync_dir` of the staging directory (its parent). So every
+    retry of the same stage, after a crash at any point, reads the same id, and older stages stay
+    supported. **Durable order:** every copied file (the DB, the key / sidecar files) gains a file
+    fsync before `os.replace` and `_fsync_dir` after it (`_atomic_copy` is rename-only today), then
+    the receipt, then staging and flag go.
   - **Identity per apply:** an existing receipt is kept only when its `apply` equals the apply
     being resumed (the directory is re-fsynced); any other apply writes a new receipt with a new
     `id`, so a decision made for an earlier restore cannot authorize this one.
@@ -656,16 +780,28 @@ each other's snapshot, and a copy describes another fleet.
     `keys.is_reserved_name`, `find_reserved`, `volume_kind()` format detection, the migration
     inventory, snapshots and archives.
 - **Binding** `mqtt_binding = {id, installation, origin}`: the installation id of the keyring that
-  `bootkeys` re-opens with the existing master key before any DB access (or `legacy`), and the
+  `bootkeys` opens with the process's master key before any DB access (after an apply: the
+  re-opened restored ring) (or `legacy`), and the
   canonical origin of `PUBLIC_URL`; written when the id is made and when a hold is resolved. A boot
   where either differs holds. `bootkeys.STATE["restore_applied"]` holds the current boot too.
-- **INV-14 is untouched:** bootkeys validates the master key and re-opens the ring before any
-  apply, receipt or DB operation; a wrong or missing key stops the boot there; a test boots with
-  the wrong master key and asserts the data directory is byte-identical and no receipt was read or
-  written.
-- **Bounded read:** `O_NOFOLLOW`, regular file, ≤ 1 KiB, JSON with the fields above. An unreadable,
-  oversized or malformed receipt **is** a receipt; its `hold_rev` is a fresh random token per boot,
-  so no earlier decision can match it.
+- **INV-14 is untouched; the protected order is kept exactly** (review T-M6): `keys.boot`
+  validates the master key against the **live** ring before any apply, receipt or DB operation (a
+  wrong or missing key stops the boot there); then `apply_pending_restore` runs (and writes the
+  receipt); then, after the apply, `bootkeys.prepare` **re-opens the restored ring** with the
+  process's master key, before the vault and `db.connect`. The receipt is read only after that
+  (with the DB). A test boots with the wrong master key and asserts the data directory is
+  byte-identical and no receipt was read or written.
+- **Bounded read:** `O_NOFOLLOW`, regular file, ≤ 1 KiB, JSON with the fields above. An
+  oversized, malformed or unreadable receipt **is** a receipt (it holds). Its identity (T-M6):
+  - **readable but malformed or oversized** (opened, regular, read): identity =
+    `"malformed:" + sha256(st_dev, st_ino, st_size, st_mtime_ns, the first 1 KiB + 1 bytes)`, stable
+    across boots while the file is unchanged; `hold_rev` = that identity. A decision binds to it
+    exactly as to a parsed `id` (below), and the cleanup unlinks only after re-opening the file and
+    recomputing the same identity. A changed file is a new identity and holds again.
+  - **unreadable** (open or `fstat` fails, not a regular file, a symlink): no proof is possible, so
+    `hold_rev` is a fresh random token per boot and the decision route refuses with 409
+    `settings.mqttReceiptUnreadable`; the banner shows the repair (`RUNBOOK.md`: inspect, then
+    remove the file by hand as the install's owner). Fail closed: it stays held until then.
 - **The writer.** `db.transaction()` is not for gateway code (gateway coroutines share one
   connection), so `mqttevents` opens **one dedicated SQLite connection** at startup
   (`synchronous=FULL`, `busy_timeout`, `BEGIN IMMEDIATE`; SQLite's file lock serializes it against
@@ -675,18 +811,28 @@ each other's snapshot, and a copy describes another fleet.
   the hold stays.
 
 **The receipt is the hold.** Every boot re-derives the hold from it. The decision commits through
-the writer (binding, `mqtt_resolved_receipt = id`, the lineage change, and for a copy the new id
-with `enabled = 0`), then re-reads the receipt and unlinks it **only if its `id` still equals the
-resolved one**, and fsyncs the directory. If the unlink fails or power loss undoes it, the next
-boot finds a receipt whose `id` equals `mqtt_resolved_receipt` and only completes the unlink; any
-other receipt holds. A binding mismatch is likewise re-derived until the decision rewrites the
-binding. `hold_rev` = the receipt id, the per-boot token, or a digest of the mismatching binding.
+the writer (binding, `mqtt_resolved_receipt = id` or the malformed identity, the lineage change,
+the restored handoffs turned `restored` with their credentials wiped (§11.3), and for a copy the
+new id, `enabled = 0` and the wipes of §12.2), then re-reads the receipt and unlinks it **only if
+its identity still equals the resolved one**, and fsyncs the directory. If the unlink fails or
+power loss undoes it, the next boot finds a receipt whose identity equals
+`mqtt_resolved_receipt` and only completes the unlink; any other receipt holds. **The same
+process** is not left held by a failed unlink: the remaining receipt matches the committed
+resolution, which is exactly the state the next boot completes; `alerts.mqtt` warns
+(`receipt_unlink`) until the file is gone. A binding mismatch is likewise re-derived until the
+decision rewrites the binding. `hold_rev` = the receipt id, the malformed identity, the per-boot
+token, or a digest of the mismatching binding.
+
+**Serialized:** the hold decision, the lineage commit and the supervisor's activation run in that
+order under the writer's asyncio lock: decision commit → unlink attempt → the new `inc` prepended
+and committed (§4.2) → the supervisor starts (or, for a copy, stays idle with publishing off). A
+second decision request waits for the lock and then fails its `hold_rev` check.
 
 **Every connect path is behind the gate:** `mqttlink` has one `_may_connect()` consulted before
 **any** socket is opened: the supervisor, the test route, the retirement step and the reconnect
 route; env-activated configuration and a restored pre-3.9 backup pass through the same gate (the
 receipt is written by the 3.9 restore code whether or not MQTT was configured). It ships in the
-same phase as the first connection (§15.3). Tests have no bypass.
+same phase as the first connection (§18, phase 1). Tests have no bypass.
 
 ### 12.2 The hold and the decision
 
@@ -698,13 +844,24 @@ offers, with Owner level + re-auth + `hold_rev`, audited and with `notify_securi
 - **"This instance replaces the original"** (`original_stopped: true`): the Owner confirms the
   source instance has stopped for good, and enters the original's current incarnation
   (`original_inc`, 16 hex, from its Settings card or Klopot's input status; `settings.mqttIncInvalid`
-  otherwise). It is prepended to the lineage, so consumers adopt the new incarnation at its first
-  snapshot and fence the original. Left empty, the banner warns that consumers will show a
+  otherwise). It becomes the newest predecessor in the lineage (§4.2), so consumers take the new
+  incarnation as the candidate at its first snapshot and adopt it after the quarantine, fencing the
+  original (Klopot §5.2); if the original is in fact still publishing, they see a conflict
+  instead, which is the check on `original_stopped`. Left empty, the banner warns that consumers
+  will show a
   conflict until their operator adopts the new incarnation by hand. Binding rewritten; publishing
   resumes as configured.
 - **"This is a separate copy"**: a new `<id>`, an empty lineage, **publishing off** until an Owner
-  enables it (§11.4), the old id's topics left untouched (they belong to the original). The banner
-  shows the new ACL lines (and, for the bundled broker, the re-provisioning command, §14.3).
+  enables it (§11.4), the old id's topics left untouched (they belong to the original). In the
+  decision's transaction, before anything can connect (review T-H3): every `mqtt_handoff` row is
+  set to `voided` with its credentials wiped (never `restored`: a copy never retires the
+  original's destinations, not even by hand from this instance), and the inherited route
+  credentials are wiped (`mqtt_broker.password_encrypted` and `username` NULL, `source = stored`,
+  `collision_rev` cleared), so the copy can only connect after an Owner enters credentials for its
+  own account. The banner shows the new ACL lines (and, for the bundled broker, the
+  re-provisioning command and its ownership rule, §14.3).
+- **Under the hold no handoff executes** (the gate refuses every connect), and a handoff whose
+  `mqtt_id` is not the current deployment id never runs (§11.3 step 1).
 
 The UI suggests `copy` when the origin changed and `replaces` otherwise; it never decides.
 **Out of scope:** an identical raw copy of a live volume cannot be told apart locally; the
@@ -716,6 +873,8 @@ broker (§8.2) or consumers (§4.2) detect it when they observe both writers.
 > - A restored or moved instance (restore receipt, another installation id or origin) does not
 >   connect to the broker until an Owner, after re-auth, confirms it replaces the original or
 >   declares it a copy (new deployment id, publishing off). Every boot re-derives the hold.
+> - Restored retirement intents never run on their own: every hold decision quarantines them; a
+>   copy voids them and wipes the inherited route credentials before it can connect.
 > - The snapshot comes only from observations of the running process (and the producers' own
 >   last-result records). Absence means healthy only for a family marked `observed` and
 >   `complete`, which requires every subject accounted for; `unknown` never closes anything;
@@ -800,12 +959,26 @@ volumes:
 ### 14.2 Access control
 
 - **Bundled broker: Dynamic Security** (shipped in the pinned Mosquitto 2.0 image), chosen
-  because the file ACL cannot bind a client id to an account. Clients: `evershell` with
-  **`clientid` = `evershell-<id>`** and a role allowing only `publishClientSend` on
-  `evershell/<id>/#`; `consumer` with a role allowing only `subscribePattern` / `publishClientReceive`
-  on `evershell/<id>/#` (consumer client ids are not bound: collision protection is claimed for
-  the publisher only, §8.2). Nobody gets `$SYS/#` or `$CONTROL/#`. One EverShell per bundled
-  broker (§16.1-6).
+  because the file ACL cannot bind a client id to an account. Dynamic Security checks the bound
+  id only for the account that authenticates, so binding one account does not reserve its id
+  against another (review T-M4). **Every account is bound:**
+  - `evershell`, **`clientid` = `evershell-<id>`**, role: only `publishClientSend` on
+    `evershell/<id>/#`;
+  - `consumer-s`, `clientid` = `<consumer>-s`, and `consumer-e`, `clientid` = `<consumer>-e`
+    (`<consumer>` = `--mqtt-consumer`, default `klopot-evershell`; Klopot's two sessions, Klopot
+    §4.1), role: only `subscribePattern`, `unsubscribePattern` and `publishClientReceive` on
+    `evershell/<id>/#`.
+
+  So no account can connect with another account's client id, and a consumer can neither
+  publish nor displace the publisher. **Default access** is set to deny for every operation
+  (`defaultACLAccess`: `publishClientSend`, `publishClientReceive`, `subscribe`, `unsubscribe`
+  all `false`; the plugin's own defaults allow receive and unsubscribe), and the gate tests the
+  effective rights of each account, not just the role list. Nobody gets `$SYS/#` or `$CONTROL/#`.
+  One EverShell per bundled broker (§16.1-6). **Checked against the pinned image** in the gate:
+  the plugin path (`/usr/lib/mosquitto_dynamic_security.so` in 2.0.x), that the plugin never
+  writes its read-only config file (no admin client, so nothing changes at runtime), and that the
+  file generated offline by `mqtt-provision` (PBKDF2-SHA512 hashes in the plugin's format) loads
+  and authenticates.
 - **Shared broker:** one account per deployment, printed by the Settings card with the real prefix
   and id: publish on `<prefix>/<id>/#`; consumers read `<prefix>/<id>/#`; bind the client id to
   the account where the broker supports it (on a Mosquitto file ACL it cannot: say so in the
@@ -819,10 +992,18 @@ volumes:
   they generate, via `docker run --rm <WebTerm image> python -m app.admin mqtt-provision --out …`
   (touches no data directory or key, so INV-14's admin-command rule is unaffected): a deployment
   id, a private CA (10 years), a server certificate for `mosquitto` plus any `--mqtt-name`
-  (2 years), both passwords, `dynamic-security.json`, and the managed source
+  (2 years), the three passwords (`evershell`, `consumer-s`, `consumer-e`),
+  `dynamic-security.json`, and the managed source
   `secrets/mqtt-client/{url,username,password,ca.pem,id}`. **Never `WEBTERM_MQTT_ENABLED`**: an
   Owner enables publishing in Settings (§16.1-8). Re-running with `--mqtt-reprovision --mqtt-id
   <id>` (the id shown after a "copy" decision) rewrites the id-bound files only.
+- **Reprovision ownership rule** (review T-M4): reprovisioning **replaces** the broker's accounts
+  and client-id bindings with the new id's, so it revokes the old id's publisher. It is allowed
+  only on a broker the original no longer uses: the command prints the id it will revoke and
+  needs `--mqtt-revoke-id <old id>` to proceed. A copy that runs **concurrently** with the original
+  needs its **own** broker (its own install directory and compose project, hence its own
+  `mosquitto` and `secrets/mosquitto/`), never a reprovision of the original's. Until then the
+  bundled broker refuses the copy (§16.4-3), because its account is bound to the old id.
 - **Manual in 3.9.0** (automation is later, §2), in `deploy/mosquitto/README.md`: certificate
   renewal (re-run `mqtt-provision --renew-cert`, restart `mosquitto`) and credential rotation
   (`--rotate`, restart `mosquitto`; the app re-reads the managed files at the next connect).
@@ -892,6 +1073,23 @@ expiry, sessions and ACLs are tested only against the real broker (§15.2).
   path including test; decision needs Owner, re-auth, `hold_rev`, `original_stopped`; `original_inc`
   prepended; power loss between decision and unlink; unlink of a receipt whose id changed refused;
   wrong-key boot leaves the data directory byte-identical.
+- **Revision 4 (T-*):** TLS wrapped exactly once by paho with SNI on the name and a numeric dial,
+  a timeout in each of DNS / TCP / handshake, a worker finishing after abandonment (socket closed,
+  never registered), no CONNECT bytes before the handshake returns (T-M1); an authority refresh
+  error → `unknown`, a newly enrolled host observed bad before the refresh (kept `unlisted`, not
+  complete, then listed), a backup result from another schedule or target (`unknown`), health
+  checks on different intervals, host startup grace, swapped bad / unknown counts (T-M2); the
+  handoff's frozen values used after the managed files changed, the FULL commit before the
+  retirement and before the new route, the wipe on every terminal state, `mqttBusy` while pending,
+  A→B→A serialized, the retired publish's ACK accepted under its `op_id`, at most 20 terminal rows,
+  a handoff with another `mqtt_id` never run (T-M3, T-H3); a backup containing a pending handoff
+  restored and decided both ways (never a socket to its destination; `copy` voids it and wipes the
+  route credentials before the first connect), and a replacement from a backup taken before an
+  A→B→A move (T-H3); the malformed receipt decided and cleaned up across restarts, an unreadable
+  receipt refused, repeated legacy staging with the same apply id, a crash right after the
+  sidecar's fsync, a pre-MQTT backup, the protected reopen order (T-M6); lineage of 9 slots,
+  `original_inc` already in the lineage deduplicated (T-L1); the reducer fixtures of Klopot §9,
+  generated here and replayed against a reference reducer in the test.
 - **Also:** sentinels (§13); the lockstep suites (`route_auth`, `i18n_catalog`, `rbac_matrix`,
   `audit_reads`, `import_layers`, `migration_failfast`, `invariants`); vitest for
   `lib/mqttEvents.ts`.
@@ -900,8 +1098,10 @@ expiry, sessions and ACLs are tested only against the real broker (§15.2).
 
 `scripts/ci-local.sh mqtt` (plus a CI job) runs the **pinned paho wheel** against the **pinned
 Mosquitto image** with the shipped config and Dynamic Security file, on a private docker network
-(no port, no labels): TLS refusals; `consumer` cannot publish and EverShell's denied publish
-returns `0x87`; a wrong client id refused at CONNECT; `0x04` / Will on `docker kill` and on a
+(no port, no labels): TLS refusals; `consumer-s` / `consumer-e` cannot publish, and each of the
+three accounts is refused with any client id but its own (the consumers with `evershell-<id>`
+included); the effective default-deny rights; EverShell's denied publish returns `0x87`; a wrong
+client id refused at CONNECT; `0x04` / Will on `docker kill` and on a
 missing shutdown PUBACK; a too-small broker Maximum Packet Size and a too-small subscriber limit;
 blocked credit (a consumer that never acks) with the snapshot still delivered; Message Expiry of a
 retained and of a queued snapshot; a broker restart with and without its volume (snapshot back
@@ -913,24 +1113,16 @@ EverShell clock stepped back and forward. The restore receipt and SQLite barrier
 boundaries, both decisions and a held wrong-key boot; a move and a privacy change with events
 queued and a snapshot retained; §14.3's live network checks. **Manual:** Home Assistant reading the
 snapshot; Klopot's input against a staging EverShell (disposable compose, no Traefik labels); a
-restore onto a second instance, both decisions.
+restore onto a second instance, both decisions. **Added in revision 4:** a restored pending
+handoff never opens a connection after either decision (checked on the broker's connection log);
+a copy reprovision refused without `--mqtt-revoke-id`; the live delivery of the reducer fixtures
+for a delayed retired revision, a sibling during the quarantine, a ninth writer, and a snapshot
+that expires while Klopot's reducer is held at commit. Release acceptance uses this pinned broker
+plus the scripted packet peer (§15.1) for faults, never a simulated broker.
 
 ### 15.3 Phasing for 3.9.0
 
-PRs on `feat/mqtt-events`; nothing ships before all five and the independent security review.
-
-1. **Link, settings and the hold gate:** dependency + contract test, `mqttlink.py`,
-   `mqtt_broker`, routes, card with Test publish, `alerts.mqtt`, route revisions and the handoff,
-   i18n, settingsIndex, Appendix A rows, **and the receipt, binding, writer and decision route**,
-   so the first connection of any kind (status, test) is already behind `_may_connect()`; INV-15.
-2. **Snapshot:** `observe` in the four producers, coverage and the authority sweep, lineage,
-   truncation, retirement, JSON Schema, golden and reducer fixtures.
-3. **Events:** typed producer arguments, dispatch from `_fire`, queue, rate limits, gates,
-   sentinel tests.
-4. **Bundled broker:** compose, `deploy/mosquitto/`, `app.admin mqtt-provision`, install / deploy /
-   upgrade, the `mqtt` gate step.
-5. **Docs** (`ALERTS.md`, `CONFIGURATION.md`, `INSTALL.md`, `RUNBOOK.md`), CHANGELOG, the Klopot
-   handoff (fixtures + this spec).
+Superseded by the implementation plan in §18 (four phases, each with its tests and a review gate).
 
 ## 16. Decisions record
 
@@ -991,6 +1183,18 @@ These settle §16.2 and win over any earlier text that differs.
 3. After a "separate copy" decision on the same install, the bundled broker refuses the copy until
    `--mqtt-reprovision --mqtt-id <id>` is run.
 
+### 16.5 Open question for Stefan (revision 4)
+
+1. **Quarantine before every authority change** (T-H1). Revision 4 makes a consumer wait one
+   lease (180 s) with no other writer seen before a new incarnation can close anything: after a
+   restart, after a "replaces" restore with `original_inc`, and after an operator's Adopt or Keep.
+   New bad conditions still open at once; **recoveries reach consumers up to ~4 minutes late after
+   each restart**, and §16.4-1's "adopted at once" becomes "adopted after the quarantine, without a
+   person". The alternative the review allows is immediate adoption, with the documented race
+   that a sibling starting at the same time can let the first descendant close episodes before it
+   is seen. Revision 4 takes the quarantine (the safer option; it also lets consumers catch an
+   original that was not in fact stopped). Confirm, or choose immediate adoption.
+
 ## 17. Review dispositions (`.audit/2026-11-28-mqtt-design-codex.md`)
 
 ### 17.1 First review (revision 1 → 2)
@@ -1029,3 +1233,76 @@ These settle §16.2 and win over any earlier text that differs.
 | **S-M7** privacy cannot retract | **Documented:** what a switch change cannot unsend (in-flight, retained until rewrite or expiry, historical copies, the installed Will) and the faulty-authorized-writer limit. | §5.4, §13 |
 | **S-L1** scope | **Accepted.** Rotation and renewal automation and Klopot severity/drop overrides deferred; status/Will kept small and independent of the reducer; scripted packet peer + live Mosquitto gate instead of a fake broker. | §2, §15 |
 | **Protocol checks** | **Taken.** `0x87` / `0x10` handling unchanged; Will via `0x04` verified with paho's shutdown path in the gate; Dynamic Security client-id binding is the bundled mechanism, the file ACL is documented as not binding. | §8.2, §14.2, §15.2 |
+
+### 17.3 Re-review e4b789c (revision 3 → 4)
+
+| Finding | Disposition | Where |
+|---|---|---|
+| **T-H1** lineage is not a unique-successor proof; reducer gaps | **Resolved.** Single-writer assumption stated; fences are consumer policy. Every authority change, the first and operator resolutions included, passes a one-lease **quarantine** as candidate (open-only); a sibling, the authority still publishing, or a descendant seen after another was promoted is a conflict; the remaining race (a sibling that starts after the promotion) is documented exactly. Klopot §5.2 is now one atomic transition table over modes `none` / `normal` / `quarantine` / `conflict`: once conflicted nothing is promoted, whatever it names; a descendant naming the authority and a contender replaces the contender and stays a contender; the ninth writer sets a sticky `overflow`, cleared only by a resolution, which then sets `manual_only`; operator-rejected incarnations live in a separate list bound to the chosen authority, so fence eviction cannot let them back; the fence horizon is defined (an evicted predecessor cannot name the authority, so it conflicts). Adopt / Keep carry `reducer_rev` and the incarnation shown. Fixtures for siblings, tracked contenders, a ninth writer and eviction. **Open for Stefan:** §16.5-1. | §4.2, §12.2, Klopot §5.1, §5.2, §9 |
+| **T-H2** retirement bypasses ordering | **Resolved.** Retirement is step 4, after the fenced and watermark checks, so a retired packet at or below the watermark is ignored and retirement only ever advances it. It is incarnation-scoped, never an identity change and never a condition effect; a retired descendant only leaves a retired mark; `retired` is persisted and cleared only by a greater-`seq` ordinary snapshot of the same incarnation or when it stops being the authority. Fixtures: delayed retired, replay after re-enable, descendant, broker rollback, Klopot restart. | Klopot §5.1, §5.2-4, §9; §11.3 |
+| **T-H3** restored handoffs reconnect a copy to the original | **Resolved.** No handoff runs under the hold (gate) or with another deployment id (`mqtt_handoff.mqtt_id` checked at step 1). Every hold decision turns restored `pending` rows into `restored` with their credentials wiped (manual clean-up only); a "separate copy" sets them `voided` and wipes the inherited route credentials (`password_encrypted`, `username`, managed source, collision latch) in the decision's transaction, before anything can connect. INV-15 candidate extended. | §11.3, §12.1, §12.2, §12.3, §15.1, §15.2 |
+| **T-H4** expiry must hold when effects happen | **Resolved.** Receipt time taken once when the whole PUBLISH is read; deadline `t + min(e, lease) − transport_margin_s` fixed then; checked when the reducer starts and again as the last step before COMMIT (expired → effects discarded, stale on arrival). After a Klopot restart only an exact-watermark duplicate of the current, non-retired authority in `normal` mode may restore a deadline; it never closes stale, alters metadata or refreshes conflict evidence. | §4.3, Klopot §5.2-7, §6.1, §6.2 |
+| **T-M1** two TLS owners | **Resolved: paho owns TLS.** The hook returns a plain TCP socket to the pinned numeric address; paho's `_create_socket()` wraps it once in `_ssl_wrap_socket()` with `server_hostname` = the configured name and `connect_timeout` = the remaining deadline, in the explicit daemon worker; the loop then calls `reconnect()` with `_create_socket()` returning that socket, so CONNECT (credentials) is queued only after a verified handshake and only the loop touches the socket after hand-over. Contract test pins each of these paho 2.2.0 behaviours. | §10.1, §10.2, §15.1 |
+| **T-M2** coverage vs cache and generations | **Resolved.** A refresh error invalidates the authority cache (family `unknown`); membership generations; an observation of an unlisted subject is kept, makes the family incomplete and triggers a refresh, and is dropped only after a later refresh confirms the subject gone; per-family first-pass rules (host startup grace, per-check health, backup schedule / target identity, cert scan generation); bad and unknown counts checked separately on both sides. | §4.1, §7.2, §7.3, Klopot §3.2 |
+| **T-M3** handoff must freeze and order | **Resolved.** One operation at a time; the row freezes old destination and credentials (`*_encrypted`, in the secret inventory; managed values copied at save); FULL commit before the retirement and of the result before the queue drop and new route; credentials wiped on every terminal state; the retired publish is its own operation (`op_id`) so its ACK is not discarded; route saves refused while pending (`mqttBusy`); a managed destination change is a move; 20 terminal rows kept. | §11.1, §11.3 |
+| **T-M4** bundled client-id binding is one-way | **Resolved.** Every account bound (`evershell`, `consumer-s`, `consumer-e`; Klopot gets per-session credentials); default access deny for all four operations, effective rights tested; plugin path, read-only config and offline provisioning checked against the pinned image; reprovisioning revokes the old id and needs `--mqtt-revoke-id`, only on a broker the original no longer uses; a concurrent copy needs its own broker. | §14.2, §14.3, §15.2, Klopot §2, §4.1 |
+| **T-M5** unchanged payload ≠ unchanged effects | **Resolved.** The digest fast path is removed: every applied snapshot runs the full reduction. Timers run in their own transactions (no first snapshot across reconnects, `unknown_family` without a data change). Open-only only opens: it never changes metadata, mute or unknown flags, so a contender cannot silence the authority's episodes. Messages, timers and operator actions commit under their `input_gen`; terminal rejects are counted and acknowledged (or the session drops). | Klopot §4.1, §5.3, §5.5, §6.2 |
+| **T-M6** receipt: malformed path and reopen order | **Resolved.** `apply` = the protected flag's set id or the legacy apply id; the legacy sidecar is published with file and parent-directory fsync before any data copy; the protected order is stated as it is (validate on the live ring → apply → re-open the restored ring → vault and DB). A readable malformed receipt gets a stable file identity that a decision can bind to and clean up; an unreadable one cannot be decided (`mqttReceiptUnreadable`, manual repair, still held). Decision → unlink → lineage → supervisor serialized; a failed unlink does not hold the same process. | §12.1, §12.2 |
+| **T-L1** scope and fixtures | **Taken.** Digest shortcut deferred (removed); handoff automation is one persisted operation; the reducer fixture list is closed and named (Klopot §9), with `lease_s: 180` and v1 fields everywhere; lineage = 9 slots (current + 8 predecessors, `supersedes` never holds the current); `original_inc` deduplicated; longer restart gaps → documented manual adoption; release acceptance on the pinned broker plus the packet peer. | §4.2, §15.2, Klopot §3.3, §9 |
+| **Release checks** | **Taken** into §15.2: delayed retired revisions, overflow, sibling lineage, expiry during application, same-content authority change (fixture `same-content-after-open-only`), bundled client-id collisions and reprovisioning, a restored pending handoff never connecting after copy, receipt durability before the first publishing phase (§18 phase 1). | §15.2, §18 |
+
+## 18. Implementation plan for 3.9.0
+
+PRs on `feat/mqtt-events`, in order; **nothing ships before all four phases and the final
+independent security review**. Each phase ends with its tests green, `PY=… scripts/run-tests.sh
+ci`, the gate steps named, and a **review gate**: an independent `webterm-reviewer` read of that
+phase's diff (given the code and this page, not our conclusions); every finding fixed or
+recorded in §17 before the next phase starts. Lockstep rules apply in the phase that adds the
+item: suites in `CI_TESTS` + the `CONTRIBUTING.md` count, Appendix A rows, `err.*` keys in both
+catalogs, `db.SCHEMA` tables, INV-15 in `INVARIANTS.md` with its anchors.
+
+1. **Transport and the restore hold gate.** `paho-mqtt==2.2.0` via `relock-reqs.py` (+ `pip-audit`);
+   `gateway/app/mqttlink.py`: supervisor, explicit connect worker, `_PinnedClient` (§10.2), TLS
+   (§10.3), address policy (§10.4), CONNACK / PUBACK handling and the reserved slot (§8.3),
+   collision latch (§8.2), clean stop; `mqtt_broker` table; the receipt in `backup.py` (protected
+   set id, legacy apply-id sidecar, the durable copy order, exclusions), the binding, the FULL
+   writer, the hold derivation incl. malformed identity, `_may_connect()` on every path; routes
+   `GET/POST /api/settings/mqtt`, `test`, `reconnect`, `hold` (API only, UI in phase 4);
+   `alerts.mqtt`; INV-15. The only things published are status and `events/test`.
+   *Tests:* `tests/mqtt_link_test.py` (paho contract, transport, scripted peer), the hold part of
+   `tests/mqtt_events_test.py`, receipt cases in the backup suites, wrong-key boot, the lockstep
+   suites. *Gates:* `ci-local.sh unit sig lint build smoke backup`. *Review:* transport and hold
+   (security).
+2. **Snapshot publisher.** `observe` / `pass_done` in the four producers, authority cache with
+   generations and `unlisted` (§7.2), coverage (§7.3), the sweep and bounds (§4.4), coalescing and
+   heartbeat, lineage (§4.2), route revisions and the handoff with the retired snapshot (§11.3);
+   `docs/design/evershell-mqtt-v1.schema.json`, golden fixtures and the closed reducer fixture list
+   (Klopot §3.3, §9), with a test-only reference reducer in `tests/` that produces and checks their
+   expected actions (not shipped; Klopot is checked against the fixtures, not this code).
+   *Tests:* coverage, snapshot, lineage, route and handoff parts of `tests/mqtt_events_test.py`;
+   fixtures byte-exact and schema-valid. *Gates:* `unit build smoke backup features`. *Review:*
+   coverage, the reducer fixtures against Klopot §5, handoff and restore (security). **The
+   fixtures freeze here**; Klopot's work can start.
+3. **Events.** Typed producer arguments at each call site, dispatch in `email_alerts._fire`
+   (§6.2), the queue with rate limits, expiry, route binding and loss accounting (§9),
+   `events_lost`, the privacy gates before rendering (§5.3). *Tests:* queue and ack parts of
+   `tests/mqtt_events_test.py`, the call-site walk (zero `unmapped`), sentinels (§13). *Gates:*
+   `unit build smoke e2e`. *Review:* privacy and sentinels (security).
+4. **Settings UI and the bundled broker.** The card in `AlertDeliveryTab.tsx`, `lib/mqttEvents.ts`
+   + vitest, `settingsIndex` entry, `settings.mqtt.*` keys; compose service and profile
+   (§14.1), `deploy/mosquitto/` (config, README), `app.admin mqtt-provision` (three bound accounts,
+   `--mqtt-reprovision` with `--mqtt-revoke-id`, `--renew-cert`, `--rotate`), `install.sh` /
+   `deploy.sh` / `upgrade.sh`, the compose test, the `mqtt` gate step and its CI job; docs
+   (`ALERTS.md`, `CONFIGURATION.md`, `INSTALL.md`, `RUNBOOK.md`), CHANGELOG. *Tests:* vitest, the
+   compose test, `ci-local.sh mqtt` (§15.2). *Gates:* the full gate `ci-local.sh all` plus `mqtt`.
+   *Review:* the final independent security review of the whole branch, then the manual checks
+   of §15.2.
+
+**Klopot's repository** owns the `mqtt_snapshot` input itself: configuration and validation
+(Klopot §2), the two sessions with manual, generation-bound ACKs (§4), the reducer state machine,
+application, suppression and atomicity (§5), staleness and its timers (§6), event dedupe (§7),
+limits, the input status page with Adopt / Keep current, the lifecycle (§8), the optional
+`evershell` template pack, and its tests (§9: schema, replay of EverShell's fixtures, live
+Mosquitto). EverShell's repository provides the contract only: this page, KLOPOT-MQTT-INPUT.md,
+the JSON Schema and the fixtures. The end-to-end check (Klopot against a staging EverShell) is part
+of EverShell's manual release acceptance.
