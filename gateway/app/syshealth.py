@@ -44,7 +44,7 @@ from typing import Awaitable, Callable, Optional
 
 # INV-10 (docs/design/INVARIANTS.md): gateway-ul nu capătă puteri noi pe host: detectează, anunță, recomandă comanda.
 from . import (agentca, alert_history, backup, bootkeys, config, conntypes, ctlsock, db, edgeguard, edgemtls, erasure,
-               migration, fwddomain, healthcmd, hoststatus, owners)
+               migration, fwddomain, healthcmd, hoststatus, mqtthold, mqttlink, owners)
 
 log = logging.getLogger("webterm")
 
@@ -165,6 +165,18 @@ MESSAGES = {
     "delivery_email_failed": "Email alerts are failing: {error}",
     "delivery_webhook_failed": "Webhook alerts are failing: {error}",
     "delivery_ok": "Alert delivery works",
+    "mqtt_held": "Event publishing (MQTT) is held after a restore or a move: an Owner must decide in Settings",
+    "mqtt_receipt_unreadable": "Event publishing (MQTT) is held: the restore receipt cannot be read and needs a manual repair",
+    "mqtt_collision": "Another EverShell publishes as this deployment (MQTT client id taken over): reconnecting has stopped",
+    "mqtt_refused": "The MQTT broker refuses EverShell's connection ({code})",
+    "mqtt_disconnected": "Event publishing (MQTT) has been disconnected for {minutes} min ({code})",
+    "mqtt_status_refused": "The MQTT broker refuses EverShell's status publish (not authorized)",
+    "mqtt_env_invalid": "The WEBTERM_MQTT_* configuration is invalid ({code}) and is not used",
+    "mqtt_connect_stuck": "An MQTT connection attempt has been stuck for over a minute (DNS?)",
+    "mqtt_cert_expiring": "The MQTT broker's certificate expires in {days} day(s)",
+    "mqtt_unclean_stop": "The previous stop was not clean: events since the last start may be missing",
+    "mqtt_receipt_unlink": "The resolved restore receipt could not be removed; it is removed at the next start",
+    "mqtt_ok": "Event publishing (MQTT) is connected",
     "no_channel": "No external alert channel (email or webhook) is configured",
     "channel_ok": "An external alert channel is configured",
     "agents_outdated": "{count} agent(s) have been behind v{version} for more than {days} days",
@@ -272,6 +284,7 @@ WHY = {
     "gateway.disk": "When the data volume fills up, logins fail with 500 while the container still reports healthy.",
     "alerts.delivery": "If alerts cannot leave, every other alert is silent too. This one is shown in the app only, never through the failing channel.",
     "alerts.channel": "Without email or a webhook, alerts only reach people who open EverShell.",
+    "alerts.mqtt": "Consumers of the MQTT snapshot (Klopot, Home Assistant) see stale data when EverShell cannot publish; a restored copy must never publish as the original.",
     "agents.outdated": "An agent defers its update while sessions are open; a session that never closes keeps it on old code forever.",
     "agents.autostart": "After a reboot such a host stays offline until someone starts the agent by hand.",
     "agents.python": "The agent needs Python 3.6+. On 3.5 it connects and runs terminals, but every file listing — and so every upload — fails with an internal error.",
@@ -321,6 +334,10 @@ RECS = {
     "authentik_steps": "Step through the minor releases, never skip one (2026.5.x must go straight to 2026.8.3 or later), with a database backup first — follow docs/AUTHENTIK-UPGRADE.md, or use scripts/authentik-upgrade.sh.",
     "free_disk": "Run the Docker cleanup, lower WEBTERM_ARCHIVE_DAYS / WEBTERM_TRANSCRIPT_MAX_BYTES, or grow the volume.",
     "fix_channel": "Open Settings → Alert delivery, fix the server or URL and send a test.",
+    "fix_mqtt": "Open Settings → Alert delivery → Event publishing (MQTT): check the broker URL, credentials and CA, then send a test.",
+    "mqtt_decide": "Open Settings → Alert delivery → Event publishing (MQTT) and decide whether this instance replaces the original or is a separate copy.",
+    "mqtt_repair_receipt": "Inspect DATA_DIR/restore-receipt.json on the gateway host and remove it by hand as the install's owner (docs/RUNBOOK.md); publishing stays held until then.",
+    "mqtt_reconnect": "Stop the other EverShell that uses this deployment id, then an Owner clicks Reconnect in Settings.",
     "add_channel": "Add an SMTP server or a webhook in Settings → Alert delivery.",
     "force_update": "Update the agent now from its host card (sessions survive the restart).",
     "enable_autostart": "Turn on “starts at boot” for these hosts.",
@@ -598,6 +615,49 @@ async def c_delivery() -> Optional[Result]:
     if not email_ok and not cfg.get("webhook"):
         return None                     # nothing to deliver through: alerts.channel says so
     return Result("ok", "delivery_ok")
+
+
+async def c_mqtt() -> Optional[Result]:
+    """alerts.mqtt (EVENT-PUBLISHING.md §11.5). None when publishing is disabled (phase 2 adds the
+    unresolved-retirement warning, shown also when disabled)."""
+    st = mqttlink.LINK.status()
+    if st["env_error"] and not await db.fetchone("SELECT 1 FROM mqtt_broker WHERE id=1"):
+        return Result("critical", "mqtt_env_invalid", {"code": st["env_error"]}, rec="fix_mqtt",
+                      action="settings:notifications")
+    route = await mqttlink.load_route()
+    if route is None or not route.enabled:
+        return None
+    hold = mqtthold.STATE
+    if hold.get("held") or not hold.get("derived"):
+        if hold.get("unreadable"):
+            return Result("critical", "mqtt_receipt_unreadable", rec="mqtt_repair_receipt",
+                          action="settings:notifications")
+        return Result("critical", "mqtt_held", rec="mqtt_decide", action="settings:notifications")
+    if route.latched() or st["collision"]:
+        return Result("critical", "mqtt_collision", rec="mqtt_reconnect", action="settings:notifications")
+    if st["status_refused"]:
+        return Result("critical", "mqtt_status_refused", rec="fix_mqtt", action="settings:notifications")
+    if not st["connected"] and st["last_error"] in mqttlink.PERMANENT_ERRORS:
+        return Result("critical", "mqtt_refused", {"code": st["last_error"]}, rec="fix_mqtt",
+                      action="settings:notifications")
+    if not st["connected"] and st["down_for"] > 300:
+        return Result("critical", "mqtt_disconnected", {"minutes": st["down_for"] // 60,
+                                                        "code": st["last_error"] or "-"},
+                      rec="fix_mqtt", action="settings:notifications")
+    if st["connect_stuck"]:
+        return Result("warning", "mqtt_connect_stuck", rec="fix_mqtt", action="settings:notifications")
+    if hold.get("unlink_failed"):
+        return Result("warning", "mqtt_receipt_unlink", action="settings:notifications")
+    if st["cert_not_after"]:
+        days = int((st["cert_not_after"] - time.time()) // 86400)
+        if days < mqttlink.CERT_WARN_DAYS:
+            return Result("warning", "mqtt_cert_expiring", {"days": max(0, days)}, rec="fix_mqtt",
+                          action="settings:notifications")
+    if st["prev_stop_unclean"]:
+        return Result("warning", "mqtt_unclean_stop", action="settings:notifications")
+    if st["connected"]:
+        return Result("ok", "mqtt_ok")
+    return None                           # se conectează chiar acum: încă nimic de spus
 
 
 async def c_channel() -> Optional[Result]:
@@ -1296,6 +1356,8 @@ CHECKS: list = [
     # in-app ONLY: must not go out through the channel that is failing (no loop)
     Check("alerts.delivery", "fast", c_delivery, alert="inapp", kind="alert_delivery", critical=True),
     Check("alerts.channel", "fast", c_channel, alert="none"),
+    # 3.9: publicarea pe MQTT (§11.5); ajunge pe toate canalele, MQTT-ul în sine nu (faza 3 nu o publică)
+    Check("alerts.mqtt", "fast", c_mqtt, kind="alert_delivery", critical=True),
     Check("agents.outdated", "fast", c_agents_outdated),
     Check("agents.autostart", "fast", c_agents_autostart),
     Check("agents.python", "fast", c_agents_python, critical=True),

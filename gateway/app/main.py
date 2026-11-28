@@ -16,8 +16,8 @@ from fastapi.staticfiles import StaticFiles
 from .errors import ApiError
 from . import (api, audit, authz, backup_api, bootkeys, certmon, config, conntypes, core, ctlsock, db, edgeguard, edgelists, edgemtls,
                deploy_keys_api, docker_api, email_alerts, files_api, forward_api, fwddomain, health,
-               hosts_api, idlesess, oidc_api, scim, security, services_api, share_api, signing, ssomap, syshealth, txhub,
-               webauthn_api)
+               hosts_api, idlesess, mqtt_api, mqtthold, mqttlink, oidc_api, scim, security, services_api, share_api,
+               signing, ssomap, syshealth, txhub, webauthn_api)
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -331,7 +331,18 @@ async def lifespan(app: FastAPI):
     # 3.7.0: CA-ul agenţilor + configuraţia mTLS pentru Traefik
     await edgemtls.startup()      # CA + secret + fişier ÎNAINTE să acceptăm agenţi
     mtlst = asyncio.create_task(edgemtls.loop())
+    # 3.9 (EVENT-PUBLISHING.md §12.1): oprirea publicării MQTT după un restore / o mutare se derivă
+    # ACUM — după cheile INV-14, după aplicarea restore-ului şi db.connect() — apoi scriitorul FULL şi
+    # supervizorul. INV-15 (docs/design/INVARIANTS.md): până la derive() poarta refuză orice conexiune.
+    await mqtthold.derive()
+    try:
+        await mqtthold.WRITER.open()
+    except Exception as e:                     # noqa: BLE001 — fără scriitor: nicio decizie, nicio conexiune nouă
+        log.error("mqtt: the dedicated writer could not be opened (%s)", type(e).__name__)
+    await mqttlink.LINK.start()
     yield
+    await mqttlink.LINK.stop()    # oprire curată: offline + PUBACK, altfel DISCONNECT 0x04 (Will)
+    await mqtthold.WRITER.close()
     await ctlsock.stop()
     await txhub.shutdown()        # no-op când înregistrările criptate sunt oprite
     listst.cancel()
@@ -645,6 +656,7 @@ app.include_router(services_api.router)
 app.include_router(deploy_keys_api.router)
 app.include_router(files_api.router)
 app.include_router(share_api.router)
+app.include_router(mqtt_api.router)
 app.include_router(webauthn_api.router)
 app.include_router(oidc_api.router)
 app.include_router(scim.router)

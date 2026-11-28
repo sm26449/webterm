@@ -1760,6 +1760,11 @@ describe the pre-3.6 state this design started from.
 | `/api/settings/smtp` | POST | `settings.manage` | G | |
 | `/api/settings/webhook/test` | POST | `settings.manage` | G | |
 | `/api/settings/smtp/test` | POST | `settings.manage` | G | |
+| `/api/settings/mqtt` | GET | `settings.manage` | G | event publishing (MQTT, 3.9): config without the password, link status, restore hold |
+| `/api/settings/mqtt` | POST | `settings.manage` | G | save; reauth + second gate; **Owner level** to turn publishing on; 409 while held; `rev` guard |
+| `/api/settings/mqtt/test` | POST | `settings.manage` | G | one `events/test`, ≤ 5 s for its PUBACK; 1 / 5 s per user; 409 while held |
+| `/api/settings/mqtt/reconnect` | POST | `settings.manage` | G | clears the persisted collision latch; **Owner level** + reauth; `rev` guard |
+| `/api/settings/mqtt/hold` | POST | `settings.manage` | G | restore / move decision (`replaces` / `copy`); **Owner level** + reauth; `hold_rev` guard |
 | `/api/settings/alerts` | GET | `settings.manage` | G | |
 | `/api/settings/alerts` | POST | `settings.manage` | G | |
 | `/api/settings/forward` | GET | `settings.manage` | G | |
