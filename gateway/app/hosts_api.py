@@ -643,6 +643,8 @@ async def set_require_2fa(host_id: int, body: Toggle2fa, user=Depends(authz.perm
             # INV-04 (docs/design/INVARIANTS.md): ferestrele deschise cât hostul nu cerea 2FA (poate cu parola singură) se închid acum,
             # pentru toţi; următoarea acţiune cere un factor real (audit 2026-11-29 #3)
             security.clear_stepup_for_host(host_id)
+            # …şi terminalele deja ataşate se blochează (L-1, audit 3.9.1): flag-ul se citea doar la ataşare
+            await core.lock_host_for_2fa(host_id)
     if body.enabled:
         # Biletul de forward e valabil 12h şi nu ştie de host. Cine marchează un host „cere 2FA"
         # tocmai fiindcă e îngrijorat rămânea cu tunelurile deschise până la expirare: handshake-ul

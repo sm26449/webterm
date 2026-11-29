@@ -4020,6 +4020,28 @@ async def sweep_stepup_caps() -> None:
             await hub.lock("stepup_max")
 
 
+
+# INV-04 (docs/design/INVARIANTS.md): pornirea Require 2FA blochează pe loc terminalele deja ataşate la host.
+async def lock_host_for_2fa(host_id: int) -> int:
+    """Hostul tocmai a trecut pe `require_2fa`: hub-urile lui LIVE se blochează acum (audit 3.9.1,
+    L-1). Flag-ul se citea doar la ataşare, deci un terminal deschis înainte — poate de un cookie
+    furat, exact motivul pentru care adminul a pornit 2FA — mergea mai departe fără plafonul de 60 de
+    minute şi fără idle-lock, iar un invitat cu share writable pe el la fel. Acum hub-ul primeşte
+    regimul 2FA (idle-lock, plafon), uită autorizarea de dinainte şi cere un factor real la deblocare
+    (motivul `stepup`, overlay-ul obişnuit). Procesele rulează mai departe. Întoarce câte s-au blocat."""
+    n = 0
+    for hub in list(hubs.values()):
+        if hub.host_id != host_id or hub.closed:
+            continue
+        hub.lock_idle = config.IDLE_LOCK_SECS
+        hub.stepup_cap = True
+        hub.authorized_at = None          # nimic dinainte de 2FA nu autorizează terminalul
+        if not hub.locked:
+            await hub.lock("stepup")
+            n += 1
+    return n
+
+
 # ── [agent] register_agent ────────────────────────────────────────────────────────────────────────
 
 async def register_agent(ws, host_id: int, pinned: bool = False) -> AgentConnection:

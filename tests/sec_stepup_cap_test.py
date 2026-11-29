@@ -335,7 +335,48 @@ async def main():
         check("… starea trimisă după tail e cea sincronizată (last=B, synced)",
               len(osc4) == 1 and osc4[0].get("last") == "B" and osc4[0].get("synced") is True, osc4)
 
-        for ws_, t_ in ((owner, t_owner), (guest, t_guest), (owner2, t_owner2), (p, t_p), (w3, t3), (w4, t4)):
+        # ── 15. (audit 3.9.1, L-1) Require 2FA pornit pe un host cu terminale DEJA ataşate → blocate ──
+        check("precondiţie: terminalul de pe hostul fără 2FA e deblocat", h2.locked is False and not h2.stepup_cap)
+        share2 = security.new_token()
+        await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_writable=1,"
+                         " share_by=?, share_by_id=? WHERE id=?",
+                         security.sha256_hex(share2), time.time() + 3600, "a@b.co", uid, sid2)
+        g2 = FakeWS(None)
+        t_g2 = asyncio.create_task(api.shared_ws(g2, share2))
+        await settle(lambda: len(h2.clients) == 2)
+        g2c = [x for x in h2.clients if not x.is_owner]
+        check("precondiţie: invitat writable ataşat, deblocat", len(g2c) == 1 and not g2c[0].locked)
+        r = await c.post("/api/hosts/%d/require-2fa" % plain, json={"enabled": True})
+        check("Require 2FA pornit → 200", r.status_code == 200, r.text[:160])
+        check("L-1: terminalul deja ataşat se blochează pe loc", h2.locked is True)
+        check("L-1: …motivul = stepup (overlay-ul de deblocare obişnuit)", h2.lock_reason == "stepup")
+        check("L-1: …owner-ul primeşte {type: locked, reason: stepup}",
+              any(m.get("reason") == "stepup" for m in p.json_msgs("locked")), p.texts[-3:])
+        check("L-1: …invitatul e blocat şi el", all(x.locked for x in h2.clients) and bool(g2.json_msgs("locked")))
+        check("L-1: …regimul 2FA (plafon + idle-lock), fără autorizare moştenită",
+              h2.stepup_cap is True and h2.lock_idle == config.IDLE_LOCK_SECS and h2.authorized_at is None)
+        src2 = []
+
+        class _Src2:
+            epoch = "ep"
+
+            async def send_data(self, s, data):
+                src2.append(data)
+        core.session_sources[sid2] = _Src2()
+        h2.attached = True                # sursa falsă n-are `attach`; testăm doar poarta de input
+        await h2.handle_input(g2c[0], b"id\n")
+        oc2 = [x for x in h2.clients if x.is_owner][0]
+        await h2.handle_input(oc2, b"id\n")
+        check("L-1: input-ul (invitat şi owner) e refuzat cât e blocat", src2 == [], str(src2))
+        await db.execute("UPDATE users SET totp_last_counter=NULL WHERE id=?", uid)
+        p.push({"type": "unlock", "totp": totp_mod.generate(secret)})
+        await settle(lambda: not h2.locked)
+        check("L-1: deblocare cu factor proaspăt (TOTP) → deblocat", h2.locked is False)
+        await h2.handle_input(oc2, b"id\n")
+        check("L-1: control: după deblocare input-ul owner-ului ajunge la sursă", src2 == [b"id\n"], str(src2))
+
+        for ws_, t_ in ((owner, t_owner), (guest, t_guest), (owner2, t_owner2), (p, t_p), (w3, t3), (w4, t4),
+                        (g2, t_g2)):
             await ws_.inbox.put({"type": "websocket.disconnect"})
             try:
                 await asyncio.wait_for(t_, 5)

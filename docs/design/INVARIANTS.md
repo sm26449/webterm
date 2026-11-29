@@ -116,7 +116,9 @@ whoever answers first receives it.
   window. The host's other sessions stay hidden; automation tokens see none.
 - A password alone is never a second factor. Turning **Require 2FA** on closes every open step-up
   window on that host (one may have been opened with the password while the host did not need
-  2FA), and a window opened with the password alone never passes on a `require_2fa` host.
+  2FA) and locks the terminals already attached to it, guests included, until a real factor
+  unlocks them (`core.lock_host_for_2fa`; the flag used to be read only at attach). A window
+  opened with the password alone never passes on a `require_2fa` host.
 - An SSO step-up needs a fresh `auth_time` from the identity provider.
 - Granting durable access (deploy keys and similar) needs a fresh factor even on hosts without
   `require_2fa` (`stepup.require_fresh_factor`).
