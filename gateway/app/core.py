@@ -10,6 +10,7 @@ Data flow:
 import asyncio
 import base64
 import hashlib
+import ipaddress
 import json
 import logging
 import math
@@ -2590,6 +2591,10 @@ class AgentConnection(SessionSource):
         """Deschide un tunel TCP către host:port văzut de agent (ex. 127.0.0.1:3000
         pe host-ul remote). Se deschide DOAR la trafic real, nu pentru forward-urile
         doar declarate. Ridică ForwardError dacă agentul refuză/nu ajunge la țintă."""
+        # audit 2026-11-29 #6: agentul rezolvă numele în reţeaua lui; aici refuzăm literalul interzis
+        # (metadate cloud, link-local), oricare ar fi calea: forward, telnet-jump, ssh-jump
+        if netnames.blocked_target(host):
+            raise ForwardError("refused: that address is the cloud metadata service or a link-local address")
         stream = uuid.uuid4().hex            # 32 hex = SID_LEN
         resp = await self.request("fwd_open", stream=stream, host=host, port=port, timeout=15)
         if not resp.get("ok"):
@@ -5075,6 +5080,8 @@ class SshSource(SessionSource):
     async def open_forward(self, host: str, port: int):
         """Deschide un canal direct-tcpip către host:port (loopback pe hostul SSH,
         de regulă). Ține conexiunea vie cât forward-ul e activ."""
+        if netnames.blocked_target(host):       # audit 2026-11-29 #6, ca la AgentConnection
+            raise ForwardError("refused: that address is the cloud metadata service or a link-local address")
         # anulează idle-teardown-ul ÎNAINTE de await: altfel timer-ul de inactivitate
         # ar putea închide conexiunea fix în timpul lui open_connection (race).
         if self._idle_task:
@@ -5154,6 +5161,7 @@ async def dial_ssh(host_row, credential: dict) -> SshSource:
         pin_kwargs, holder = _hostkey_kwargs(host_row)
         kwargs.update(pin_kwargs)
 
+        await check_dial_target(host, port)
         try:
             conn = await asyncssh.connect(**kwargs)
         except asyncssh.HostKeyNotVerifiable as e:
@@ -5440,6 +5448,7 @@ async def dial_telnet(host_row, credential: dict) -> TelnetSource:
         existing = sources.get(host_row["id"])
         if isinstance(existing, TelnetSource):
             return existing
+        await check_dial_target(host_row["hostname"], host_row["ssh_port"] or 23)
         reader, writer = await asyncio.wait_for(
             telnetlib3.open_connection(
                 host_row["hostname"], host_row["ssh_port"] or 23,
@@ -5493,6 +5502,28 @@ class _ProbeHostKeyClient(asyncssh.SSHClient):
         h["at"] = time.monotonic()
         exp = h.get("expected")
         return exp is None or key == exp
+
+
+async def check_dial_target(hostname: str, port: int) -> None:
+    """Audit 2026-11-29 #6: gateway-ul nu deschide o conexiune spre metadatele cloud, link-local
+    sau adresa nespecificată — nici când numele salvat SE REZOLVĂ acolo. Ridică OSError (refuz de
+    conectare, deci aceeaşi cale de eroare ca un port închis). Un nume care nu se rezolvă trece:
+    conectarea însăşi eşuează imediat după, cu eroarea ei. Fereastra dintre cele două rezolvări
+    (DNS rebinding) rămâne — e o plasă, nu singura barieră (validarea la salvare e pe literal)."""
+    if netnames.blocked_target(hostname):
+        raise ConnectionRefusedError("refused: %s is the cloud metadata service or a link-local address"
+                                     % (hostname or "")[:80])
+    try:
+        resolved = await resolve_target(hostname, int(port or 0))
+    except ProbeFailed:
+        return
+    for _fam, sa in resolved:
+        try:
+            ip = ipaddress.ip_address(str(sa[0]).split("%", 1)[0])
+        except ValueError:
+            continue
+        if netnames.blocked_ip(ip):
+            raise ConnectionRefusedError("refused: %s resolves to a blocked address" % (hostname or "")[:80])
 
 
 async def resolve_target(hostname: str, port: int) -> list:

@@ -21,7 +21,7 @@ from fastapi.responses import PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .errors import ApiError
-from . import authz, config, core, db, edgemtls, errors, fwddomain, hostmodel, security, stepup
+from . import authz, config, core, db, edgemtls, errors, fwddomain, hostmodel, netnames, security, stepup
 
 log = logging.getLogger("webterm")
 # Aceeaşi gardă ca api.router (fail-closed): o rută fără permisiune declarată → 500 authz.undeclared.
@@ -461,6 +461,11 @@ def _validate_forward(host: str, port: int, scheme: str):
     # elimină întreaga clasă de injecție de secvențe în terminal.
     if not host or len(host) > 255 or not re.fullmatch(r"[A-Za-z0-9._:-]+", host):
         raise ApiError(400, "forward.badTarget", "invalid target_host (letters, digits, . - : _ only)")
+    # audit 2026-11-29 #6: un tunel spre metadatele cloud ale hostului agentului dă oricui are
+    # `forward.use` credenţialele maşinii; link-local / nespecificată — la fel (verificat şi la deschidere)
+    if netnames.blocked_target(host):
+        raise ApiError(400, "host.blockedTarget",
+                       "that address is the cloud metadata service or a link-local address")
 
 
 # 3.7.0: `agents.<domeniu>` e numele pe care se conectează agenţii cu mTLS (edgemtls.py). Când domeniul de

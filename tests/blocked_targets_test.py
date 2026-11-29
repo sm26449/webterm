@@ -1,0 +1,132 @@
+"""Audit 2026-11-29 #6 — metadatele cloud / link-local nu sunt ţinte, nici la salvare, nici la conectare.
+
+Blocarea exista doar pe ruta de test a conexiunii: un cont cu `hosts.create` salva un host telnet
+spre 169.254.169.254 şi primea un flux TCP brut către credenţialele maşinii.
+  · POST /api/hosts, PATCH /api/hosts/{id}, POST /api/hosts/{id}/forwards → 400 host.blockedTarget;
+  · `core.check_dial_target` refuză literalul ŞI un nume care se rezolvă acolo;
+  · `AgentConnection.open_forward` / `SshSource.open_forward` refuză literalul (forward, *-jump);
+  · reţelele private şi loopback rămân permise.
+"""
+import asyncio
+import os
+import socket
+import sys
+import tempfile
+
+os.environ["WEBTERM_DATA_DIR"] = tempfile.mkdtemp()
+os.environ["WEBTERM_SETUP_TOKEN"] = "test-setup"
+os.environ["WEBTERM_PUBLIC_URL"] = "http://localhost:8000"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gateway"))
+
+import httpx  # noqa: E402
+from app import api, config, core, db, netnames, security  # noqa: E402
+from app.main import app  # noqa: E402
+
+O = {"origin": "http://localhost:8000"}
+ok = 0
+total = 0
+
+
+def check(name, cond, detail=""):
+    global ok, total
+    total += 1
+    ok += 1 if cond else 0
+    print(f"  {'PASS' if cond else 'FAIL'} {name}" + ("" if cond else f"  --  {detail}"))
+
+
+def _code(r):
+    try:
+        return r.json().get("code")
+    except ValueError:
+        return None
+
+
+async def _raises(coro, exc):
+    try:
+        await coro
+        return False
+    except exc:
+        return True
+
+
+async def main():
+    for h in ("169.254.169.254", "169.254.1.7", "metadata.google.internal", "METADATA.google.internal.",
+              "fd00:ec2::254", "fe80::1", "[fe80::1%eth0]", "::ffff:169.254.169.254", "0.0.0.0", "::", "0.1.2.3"):
+        check("blocked_target(%r)" % h, netnames.blocked_target(h))
+    for h in ("10.0.0.5", "192.168.1.1", "127.0.0.1", "::1", "web01.lan", "8.8.8.8", ""):
+        check("NOT blocked_target(%r)" % h, not netnames.blocked_target(h))
+
+    config.ensure_dirs()
+    security.init_crypto(config.load_secret())
+    await db.connect()
+    await api.init_setup_token()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", headers=O) as c:
+        await c.post("/api/setup", json={"email": "a@b.co", "password": "parolabuna1", "setup_token": "test-setup"})
+        for ctype, hn in (("telnet", "169.254.169.254"), ("ssh", "metadata.google.internal"),
+                          ("telnet", "fe80::1")):
+            body = {"name": "x", "connection_type": ctype, "hostname": hn, "ssh_username": "u",
+                    "auth_method": "password", "credential_policy": "ask"}
+            r = await c.post("/api/hosts", json=body)
+            check(f"POST /api/hosts {ctype} → {hn} → 400 host.blockedTarget",
+                  r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
+        r = await c.post("/api/hosts", json={"name": "ok", "connection_type": "telnet", "hostname": "10.0.0.5",
+                                             "credential_policy": "ask"})
+        check("POST /api/hosts telnet → 10.0.0.5 → 200 (reţelele private rămân permise)",
+              r.status_code == 200, r.text[:160])
+        hid = r.json().get("id")
+        r = await c.patch(f"/api/hosts/{hid}", json={"hostname": "169.254.169.254"})
+        check("PATCH hostname → 169.254.169.254 → 400 host.blockedTarget",
+              r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
+        agent = (await c.post("/api/hosts", json={"name": "agent"})).json()["id"]
+        r = await c.post(f"/api/hosts/{agent}/forwards", json={"label": "md", "target_host": "169.254.169.254",
+                                                                "target_port": 80, "scheme": "http"})
+        check("POST forward → 169.254.169.254 → 400 host.blockedTarget",
+              r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
+        r = await c.post(f"/api/hosts/{agent}/forwards", json={"label": "app", "target_host": "127.0.0.1",
+                                                                "target_port": 3000, "scheme": "http"})
+        check("POST forward → 127.0.0.1 → 200 (serviciul local al hostului agentului)",
+              r.status_code == 200, r.text[:160])
+
+    # la conectare
+    check("check_dial_target(literal 169.254.169.254) → refuz",
+          await _raises(core.check_dial_target("169.254.169.254", 23), OSError))
+    real = core.resolve_target
+
+    async def fake_resolve(h, p):
+        return [(socket.AF_INET, ("169.254.169.254", p))]
+    core.resolve_target = fake_resolve
+    try:
+        check("check_dial_target(nume care SE REZOLVĂ la metadate) → refuz",
+              await _raises(core.check_dial_target("innocent.example", 22), OSError))
+    finally:
+        core.resolve_target = real
+
+    async def fake_ok(h, p):
+        return [(socket.AF_INET, ("10.0.0.5", p))]
+    core.resolve_target = fake_ok
+    try:
+        check("check_dial_target(nume privat) → trece",
+              not await _raises(core.check_dial_target("db.lan", 22), OSError))
+    finally:
+        core.resolve_target = real
+    ac = core.AgentConnection.__new__(core.AgentConnection)
+    check("AgentConnection.open_forward(169.254.169.254) → ForwardError, fără cerere la agent",
+          await _raises(ac.open_forward("169.254.169.254", 80), core.ForwardError))
+    sc = core.SshSource.__new__(core.SshSource)
+    check("SshSource.open_forward(fe80::1) → ForwardError",
+          await _raises(sc.open_forward("fe80::1", 80), core.ForwardError))
+    print(f"\n{ok}/{total} teste trecute")
+    return ok == total
+
+
+async def run():
+    try:
+        return await main()
+    finally:
+        await db.close()
+
+
+if __name__ == "__main__":
+    res = asyncio.run(run())
+    sys.stdout.flush()
+    os._exit(0 if res else 1)

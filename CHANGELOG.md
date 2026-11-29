@@ -10,6 +10,11 @@ back.
 ## [Unreleased]
 
 ### Security
+- **Hosts and port forwards can no longer point at the cloud metadata service.** Only the
+  *Test connection* button refused `169.254.169.254` and similar addresses; an account allowed to
+  add hosts could save a telnet host or a forward there and get a raw connection to the machine's
+  cloud credentials. Metadata, link-local and unspecified addresses are now refused when a host or
+  forward is saved and again at every connection, including names that resolve to them.
 - **A live share link stops working as soon as the person who shared loses access to the host.**
   The link was checked only for its token and expiry, so after a host was moved to another folder
   or tags out of the sharer's reach, a guest kept watching (and typing, on a writable link) for up

@@ -18,7 +18,7 @@ from typing import Optional
 
 from .errors import ApiError, rate_limited
 from . import (authz, config, core,
-               db, security, conntypes)
+               db, netnames, security, conntypes)
 
 log = logging.getLogger("webterm")
 
@@ -375,6 +375,11 @@ async def validate_host(host: HostIn, user, grants=None) -> dict:
     check_cred_policy(host.credential_policy)
     if ctype in conntypes.NETWORK and not host.hostname.strip():
         raise ApiError(400, "host.hostnameRequired", "hostname required for a direct connection")
+    if ctype in conntypes.NETWORK and netnames.blocked_target(host.hostname.strip()):
+        # audit 2026-11-29 #6: metadatele cloud (credenţialele maşinii) şi link-local nu se salvează
+        # ca ţintă; numele care se REZOLVĂ acolo sunt prinse la conectare (core)
+        raise ApiError(400, "host.blockedTarget",
+                       "that address is the cloud metadata service or a link-local address")
     if ctype in conntypes.SSH_FAMILY and not host.ssh_username.strip():
         raise ApiError(400, "ssh.userRequired", "an SSH username is required")
     # metoda de autentificare era scrisă orbeşte; un „pasword" dintr-un CSV ar fi dat un host

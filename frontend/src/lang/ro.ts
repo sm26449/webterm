@@ -135,6 +135,7 @@ const ro: Lang = {
     'err.host.needs2faSso': "Hostul cere 2FA — te re-autentificăm cu SSO…",
     'err.host.retargetNeedsPassword': "Adresa, portul sau ruta prin jump s-au schimbat, așa că introdu din nou parola. O parolă salvată e trimisă doar la adresa pentru care a fost salvată.",
     'err.host.hostnameRequired': "Pentru o conexiune directă e nevoie de un hostname.",
+    'err.host.blockedTarget': "Adresa aceea e serviciul de metadate al cloud-ului sau o adresă link-local, la care EverShell nu se conectează niciodată.",
     'err.host.badType': "Tip de conexiune necunoscut.",
     'err.host.badCredentialPolicy': "Politică de credențiale necunoscută — folosește una dintre: {allowed}.",
     'err.host.hasJumpChildren': "Prin acest host trec ținte jump salvate — redirecționează-le sau șterge-le mai întâi.",

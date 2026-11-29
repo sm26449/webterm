@@ -18,7 +18,7 @@ from typing import Optional
 
 from .errors import ApiError
 from . import (audit, authz, certmon, core,
-               db, email_alerts, security, conntypes, shares, ssomap, stepup)
+               db, email_alerts, security, conntypes, netnames, shares, ssomap, stepup)
 from . import hostmodel
 
 log = logging.getLogger("webterm")
@@ -403,6 +403,10 @@ async def update_host(host_id: int, host: HostPatch, request: Request,
 
     if new_type in conntypes.NETWORK and not hostname:
         raise ApiError(400, "host.hostnameRequired", "hostname required for a direct connection")
+    if new_type in conntypes.NETWORK and netnames.blocked_target(hostname):
+        # audit 2026-11-29 #6: aceeaşi poartă ca testul de conexiune, şi la salvare (+ la conectare)
+        raise ApiError(400, "host.blockedTarget",
+                       "that address is the cloud metadata service or a link-local address")
     if new_type in conntypes.SSH_FAMILY and not ssh_username:
         raise ApiError(400, "ssh.userRequired", "an SSH username is required")
     # la editarea unui jump, agentul `via` trebuie să rămână un host de tip agent (ca la creare)
@@ -954,24 +958,14 @@ async def host_autostart(host_id: int, body: AutostartIn, request: Request,
 # credenţial. Credenţialul din cerere trăieşte doar în memorie, pe durata testului.
 
 
-# Aceeaşi listă ca la webhook / SMTP: reţelele private rămân permise (un server SSH în LAN e
-# exact ţinta unui produs self-hosted), doar serviciul de metadate al cloudului e refuzat.
-_METADATA_HOSTS = ("169.254.169.254", "metadata.google.internal", "fd00:ec2::254")
+# Reţelele private rămân permise (un server SSH în LAN e exact ţinta unui produs self-hosted);
+# refuzate: metadatele cloud, link-local, adresa nespecificată (`netnames`).
 
 
 def _is_metadata_target(host: str) -> bool:
-    """Numele sau adresa (inclusiv forma IPv4-mapată `::ffff:169.254.169.254`) e cea de metadate."""
-    import ipaddress
-    h = (host or "").strip().strip("[]").lower().rstrip(".")
-    if h in _METADATA_HOSTS:
-        return True
-    try:
-        ip = ipaddress.ip_address(h.split("%", 1)[0])
-    except ValueError:
-        return False
-    if ip.version == 6 and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
-    return str(ip) in _METADATA_HOSTS
+    """Numele sau adresa (inclusiv IPv4-mapată) e una interzisă: metadate cloud, link-local,
+    nespecificată — o singură listă, `netnames.blocked_target`, folosită şi la salvare/conectare."""
+    return netnames.blocked_target(host)
 
 
 HOSTTEST_RATE = 10              # teste per user …

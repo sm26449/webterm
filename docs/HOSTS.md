@@ -93,9 +93,13 @@ What you need to know:
 - For SSH-jump and Telnet-jump the test goes through the via agent's tunnel, so that agent has
   to be online.
 - **Limits.** The test can reach any address the gateway can, so it is browser-only (automation
-  tokens are refused), limited to 10 tests per minute per account, and it refuses the cloud
-  metadata service (`169.254.169.254`, `metadata.google.internal`, `fd00:ec2::254`), also when
-  a name resolves to it. Every test is in the audit log as *connection test to host:port →
+  tokens are refused) and limited to 10 tests per minute per account.
+- **Addresses EverShell never connects to** (since 3.9.1 also when a host or forward is saved and
+  at every connection, not only in the test): the cloud metadata service (`169.254.169.254`,
+  `metadata.google.internal`, `fd00:ec2::254`…), link-local addresses (`169.254.0.0/16`,
+  `fe80::/10`) and the unspecified address (`0.0.0.0`, `::`). Saving one is refused with
+  *host.blockedTarget*; a direct connection whose name resolves to one is refused too. Private
+  networks and loopback stay allowed (a forward to `127.0.0.1` is the service on the agent's host). Every test is in the audit log as *connection test to host:port →
   result*; the credential is never logged or stored.
 
 **Generate a key for this host.** With SSH or SSH-jump and *SSH key* authentication, the form

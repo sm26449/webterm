@@ -137,6 +137,7 @@ const en: Lang = {
     'err.host.needs2faSso': "This host requires 2FA — re-authenticating with SSO…",
     'err.host.retargetNeedsPassword': "The address, port or jump route changed, so enter the password again. A stored password is only sent to the address it was saved for.",
     'err.host.hostnameRequired': "A hostname is required for a direct connection.",
+    'err.host.blockedTarget': "That address is the cloud metadata service or a link-local address, which EverShell never connects to.",
     'err.host.badType': "Unknown connection type.",
     'err.host.badCredentialPolicy': "Unknown credential policy — use one of: {allowed}.",
     'err.host.hasJumpChildren': "Saved jump targets are routed through this host — re-route or delete them first.",
