@@ -24,8 +24,9 @@ This release tightens several rules; read these before upgrading.
 - **Sessions with no recorded creator** (opened before 3.6, or adopted from a running agent after a
   restore) now need *manage sessions* to type into, rename, kill or publish; others can watch.
 - **A live share link ends with the sharer's browser session**: signing out, removing that device,
-  or the session expiring disconnects its guests. Links created before 3.6 (no recorded sharer)
-  stop working.
+  or the session expiring disconnects its guests. **Live links created before 3.9.1 stop working
+  and are revoked shortly after the upgrade** (they were not tied to a device, so removing the
+  device could not end them); create them again if you still need them.
 - **Editing a jump target whose bastion requires 2FA asks for a step-up on the bastion**, as
   creating one does.
 - **Sign-in from scripts must send JSON** (`Content-Type: application/json`); a request with a
@@ -201,8 +202,6 @@ This release tightens several rules; read these before upgrading.
 
 ### Known issues (for 3.9.2)
 From the final review of this release; none grants access, all are small.
-- A live share link whose device sign-in ended is refused to guests, but stays listed as active
-  until it expires or is revoked, and each refused open counts against the guest's address.
 - Removing the local password, and a sign-in that simply expires, end a writable guest's access at
   the next check (at most 60 seconds) rather than at once; so do folder and tag changes made
   outside the host editor.

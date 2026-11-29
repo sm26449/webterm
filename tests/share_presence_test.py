@@ -138,8 +138,10 @@ async def main():
         async def share(sid, writable=1):
             t = security.new_token()
             await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_writable=?,"
-                             " share_by=?, share_by_id=(SELECT id FROM users WHERE email='a@b.co') WHERE id=?",
-                             security.sha256_hex(t), time.time() + 3600, writable, "a@b.co", sid)
+                             " share_by=?, share_by_id=(SELECT id FROM users WHERE email='a@b.co'),"
+                             " share_by_session=? WHERE id=?",
+                             security.sha256_hex(t), time.time() + 3600, writable, "a@b.co",
+                             security.sha256_hex(tok), sid)      # 3.9.1 (L1): legat de dispozitiv
             return t
 
         def guests(hub):
@@ -386,8 +388,9 @@ async def main():
         async def share_by_sharer(sid):
             t = security.new_token()
             await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_writable=0, share_by=?,"
-                             " share_by_id=? WHERE id=?", security.sha256_hex(t), time.time() + 3600,
-                             "sharer@x.co", sharer, sid)
+                             " share_by_id=?, share_by_session=? WHERE id=?", security.sha256_hex(t),
+                             time.time() + 3600, "sharer@x.co", sharer,
+                             security.sha256_hex(await security.create_web_session(sharer, "fx", False)), sid)
             return t
         # (a) la deschidere: emitentul FĂRĂ drept → refuzat înainte de accept
         ltok = await share_by_sharer(sid2)

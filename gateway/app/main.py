@@ -17,7 +17,7 @@ from .errors import ApiError
 from . import (api, audit, authz, backup_api, bootkeys, certmon, config, conntypes, core, ctlsock, db, edgeguard, edgelists, edgemtls,
                deploy_keys_api, docker_api, email_alerts, files_api, forward_api, fwddomain, health,
                hosts_api, idlesess, mqtt_api, mqttevents, mqtthold, mqttlink, oidc_api, scim, security, services_api, share_api,
-               signing, ssomap, syshealth, txhub, webauthn_api)
+               shares, signing, ssomap, syshealth, txhub, webauthn_api)
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -143,6 +143,9 @@ async def _session_reaper() -> None:
             # 3.6.10: legăturile temporare expirate — accesul s-a terminat deja la citire; aici
             # doar le ştergem, cu audit, epocă nouă şi retragerea accesului derivat
             await api.sweep_expired_bindings()
+            # 3.9.1 (L1): linkuri live fără dispozitiv valid (vechi, dinainte de 3.9.1, sau cu dispozitivul
+            # încheiat) — revocate de tot, ca inventarul să nu le mai arate active
+            await shares.sweep_dead_live_links()
         except Exception:
             log.exception("the session reaper failed")
         await asyncio.sleep(_REAPER_INTERVAL)

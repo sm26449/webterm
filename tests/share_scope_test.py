@@ -30,8 +30,11 @@ class FakeHub:
 
 async def _share(sid, uid, writable=0):
     tok = security.new_token()
-    await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_by_id=?, share_writable=?"
-                     " WHERE id=?", security.sha256_hex(tok), time.time() + 3600, uid, writable, sid)
+    # 3.9.1 (L1): legat de un dispozitiv valid al emitentului
+    dev = security.sha256_hex(await security.create_web_session(uid, "share-fixture", False))
+    await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_by_id=?, share_writable=?,"
+                     " share_by_session=? WHERE id=?", security.sha256_hex(tok), time.time() + 3600, uid,
+                     writable, dev, sid)
     return tok
 
 
@@ -96,6 +99,7 @@ async def main():
     check("link dat de pe dispozitivul 1 → 200", r.status_code == 200, r.text[:120])
     hub = FakeHub()
     core.hubs[sid] = hub
+    await db.execute("DELETE FROM web_sessions WHERE user_id=? AND user_agent='share-fixture'", op)
     devs = (await c2.get("/api/account/sessions")).json()
     other = [d["id"] for d in devs if not d["current"]]
     r = await c2.delete(f"/api/account/sessions/{other[0]}")
@@ -111,6 +115,30 @@ async def main():
     core.hubs.pop(sid, None)
     for cl in (c1, c2):
         await cl.aclose()
+
+    # ── audit 3.9.1, L1: link fără dispozitiv înregistrat (dat înainte de 3.9.1) ──
+    sl = await U.add_session(hid, created_by=op)
+    tl = await _share(sl, op)
+    await db.execute("UPDATE sessions SET share_by_session=NULL WHERE id=?", sl)
+    r = await anon.get(f"/api/shared/{tl}")
+    check("L1: link live fără dispozitiv (rând vechi) → 404", r.status_code == 404, r.status_code)
+    sv = await U.add_session(hid, created_by=op)
+    tv = await _share(sv, op)
+    sd = await U.add_session(hid, created_by=op)
+    await _share(sd, op)
+    dead_dev = (await db.fetchone("SELECT share_by_session FROM sessions WHERE id=?", sd))["share_by_session"]
+    await db.execute("DELETE FROM web_sessions WHERE token_hash=?", dead_dev)
+    hl = FakeHub()
+    core.hubs[sl] = hl
+    n = await shares.sweep_dead_live_links()
+    rows = {r["id"]: r["share_token"] for r in await db.fetchall(
+        "SELECT id, share_token FROM sessions WHERE id IN (?,?,?)", sl, sv, sd)}
+    check("L1: sweep → linkul fără dispozitiv şi cel cu dispozitivul încheiat revocate, invitaţii scoşi",
+          rows[sl] is None and rows[sd] is None and hl.revoked == 1 and n >= 2, (rows, hl.revoked, n))
+    r = await anon.get(f"/api/shared/{tv}")
+    check("L1: …linkul cu dispozitiv valid rămâne şi se deschide", rows[sv] is not None and r.status_code == 200,
+          r.status_code)
+    core.hubs.pop(sl, None)
 
     # ── audit 3.9.1, L2: dispozitivul unui emitent SSO, mai vechi decât WEBTERM_OIDC_SESSION_MAX_HOURS ──
     from app import config

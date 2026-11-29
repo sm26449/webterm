@@ -159,9 +159,10 @@ async def live_share_issuer_ok(row) -> bool:
     if uid is None or row["host_id"] is None:
         return False
     # INV-05: linkul moare cu dispozitivul de pe care a fost dat (scos din „Dispozitive", expirat,
-    # idle). Rândurile dinainte de 3.9.1 n-au coloana completată: rămâne doar dreptul emitentului.
+    # idle). Un link fără dispozitiv înregistrat (dat înainte de 3.9.1) e refuzat (audit 3.9.1, L1):
+    # altfel scoaterea dispozitivului nu-l atingea şi trăia până la expirare.
     ws_hash = row["share_by_session"] if "share_by_session" in row.keys() else None
-    if ws_hash and not await security.web_session_hash_valid(ws_hash):
+    if not ws_hash or not await security.web_session_hash_valid(ws_hash):
         return False
     g = await authz.grants_for_user(uid)
     have = await authz.perms_on(g, row["host_id"])
@@ -179,6 +180,24 @@ async def revoke_shares_of_web_sessions(token_hashes) -> None:
             hub = core.hubs.get(r["id"])
             if hub:
                 await hub.revoke_shares()
+
+
+async def sweep_dead_live_links() -> int:
+    """Linkurile live care nu mai pot fi deschise rămâneau „active" în DB şi în inventar (audit 3.9.1,
+    L1 / L-4): fără dispozitiv înregistrat (date înainte de 3.9.1) sau cu dispozitivul emitentului
+    încheiat. Le revocăm de tot, cu invitaţii lor; rulat de reaper-ul periodic (main) şi deci şi la
+    pornire, după upgrade. Întoarce câte a revocat."""
+    rows = await db.fetchall("SELECT id, share_by_session FROM sessions WHERE share_token IS NOT NULL")
+    dead = [r["id"] for r in rows
+            if not r["share_by_session"] or not await security.web_session_hash_valid(r["share_by_session"])]
+    for sid in dead:
+        async with txhub.revoking(sid):
+            await db.execute("UPDATE sessions SET share_token=NULL, share_expires=NULL,"
+                             " share_writable=0 WHERE id=?", sid)
+        hub = core.hubs.get(sid)
+        if hub:
+            await hub.revoke_shares()
+    return len(dead)
 
 
 async def revoke_derived_on_host(host_id: int) -> None:

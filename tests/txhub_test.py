@@ -1191,8 +1191,9 @@ async def g_share_sweep(c, host_id, uid):
     # înainte să intre în hub) nu rămâne conectat.
     w = await new_session(host_id)
     plain = "guest-race-" + w
-    await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_by_id=? WHERE id=?",
-                     security.sha256_hex(plain), time.time() + 3600, uid, w)
+    dev = security.sha256_hex(await security.create_web_session(uid, "fx", False))   # 3.9.1 (L1)
+    await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_by_id=?, share_by_session=?"
+                     " WHERE id=?", security.sha256_hex(plain), time.time() + 3600, uid, dev, w)
     hw = await hub_for(w)
     orig_replay = core.attach_replay
 

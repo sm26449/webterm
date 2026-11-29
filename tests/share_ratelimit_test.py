@@ -86,6 +86,9 @@ async def main():
         "INSERT INTO sessions(id,host_id,title,state,created,rows,cols,share_token,share_expires,share_by_id)"
         " VALUES(?,?,?,?,?,?,?,?,?,?)", sid, hid, "demo", "live", time.time(), 24, 80,
         security.sha256_hex(good), time.time() + 3600, uid)
+    # 3.9.1 (L1): un link live e legat de dispozitivul (sesiunea web) de pe care a fost dat
+    await db.execute("UPDATE sessions SET share_by_session=? WHERE id=?",
+                     security.sha256_hex(await security.create_web_session(uid)), sid)
 
     def client(ip):
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(ip, 1234)),

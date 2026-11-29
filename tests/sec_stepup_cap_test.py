@@ -163,8 +163,9 @@ async def main():
         # ── 2. invitat prin share (writable), owner prezent → deblocat ──
         share_tok = security.new_token()
         await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_writable=1,"
-                         " share_by=?, share_by_id=(SELECT id FROM users WHERE email='a@b.co') WHERE id=?",
-                         security.sha256_hex(share_tok), time.time() + 3600, "a@b.co", sid)
+                         " share_by=?, share_by_id=(SELECT id FROM users WHERE email='a@b.co'), share_by_session=?"
+                         " WHERE id=?",
+                         security.sha256_hex(share_tok), time.time() + 3600, "a@b.co", security.sha256_hex(tok), sid)
         guest = FakeWS(None)
         t_guest = asyncio.create_task(api.shared_ws(guest, share_tok))
         await settle(lambda: len(hub.clients) == 2)
@@ -339,8 +340,8 @@ async def main():
         check("precondiţie: terminalul de pe hostul fără 2FA e deblocat", h2.locked is False and not h2.stepup_cap)
         share2 = security.new_token()
         await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_writable=1,"
-                         " share_by=?, share_by_id=? WHERE id=?",
-                         security.sha256_hex(share2), time.time() + 3600, "a@b.co", uid, sid2)
+                         " share_by=?, share_by_id=?, share_by_session=? WHERE id=?",
+                         security.sha256_hex(share2), time.time() + 3600, "a@b.co", uid, security.sha256_hex(tok), sid2)
         g2 = FakeWS(None)
         t_g2 = asyncio.create_task(api.shared_ws(g2, share2))
         await settle(lambda: len(h2.clients) == 2)
@@ -397,8 +398,9 @@ async def main():
         for label, revoke in (("revocat", True), ("control", False)):
             st6 = security.new_token()
             await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_writable=0,"
-                             " share_by=?, share_by_id=? WHERE id=?",
-                             security.sha256_hex(st6), time.time() + 3600, "a@b.co", uid, sid6)
+                             " share_by=?, share_by_id=?, share_by_session=? WHERE id=?",
+                             security.sha256_hex(st6), time.time() + 3600, "a@b.co", uid,
+                             security.sha256_hex(tok), sid6)
 
             async def plain_replay(*a, **kw):
                 return b"SECRET-HISTORY"
