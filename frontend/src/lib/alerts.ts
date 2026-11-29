@@ -99,7 +99,13 @@ export function localizeAlert(a: AlertItem, t: TFn): { title: string; details: s
     return s === key ? null : s
   }
   if (typeof raw.metric === 'string') p.metric = tr('alertmsg.metric.' + raw.metric) ?? raw.metric
-  if (typeof raw.what_key === 'string') p.what = tr('alertmsg.what.' + raw.what_key, p) ?? String(raw.what ?? '')
+  // 3.9: `what_variant` alege o formulare a aceleiaşi chei (owner_granted pe un ROL editat: rolul + numărul
+  // conturilor), ca parametrii să rămână tipaţi, fără text englezesc în mesaj
+  if (typeof raw.what_key === 'string') {
+    const wk = typeof raw.what_variant === 'string' && /^[a-z]+$/.test(raw.what_variant)
+      ? `${raw.what_key}_${raw.what_variant}` : raw.what_key
+    p.what = tr('alertmsg.what.' + wk, p) ?? String(raw.what ?? '')
+  }
   if (typeof raw.hours === 'number') {
     p.span = raw.hours === 168 ? (tr('alertmsg.span7d') ?? '7d') : (tr('alertmsg.span', { count: raw.hours }) ?? `${raw.hours}h`)
   }

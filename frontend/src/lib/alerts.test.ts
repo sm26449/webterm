@@ -98,6 +98,18 @@ describe('localizeAlert (3.5.15)', () => {
     expect(r.details).toContain('5 încercări')
     expect(localizeAlert(a, tEn).details).toContain('after 5 failed')
   })
+  it('3.9: what_variant picks a wording of the same key (owner_granted on an edited role: typed params)', () => {
+    const p = { what_key: 'owner_granted', what_variant: 'role', role: 'Ops', n: 3,
+      what: "role 'Ops' changed — it is now Owner-level for 3 account(s)", email: 'a@x', ip: '1.1.1.1' }
+    const ro1 = localizeAlert({ ...base, msg_key: 'security_change', msg_params: p }, tRo)
+    expect(ro1.title).toContain('rolul Ops este acum de nivel Owner')
+    expect(ro1.title).toContain('(3)')
+    expect(ro1.title).not.toContain('account(s)')
+    expect(localizeAlert({ ...base, msg_key: 'security_change', msg_params: p }, tEn).title).toContain('role Ops is now Owner-level')
+    // o variantă necunoscută sau cu alte caractere → cheia de bază / textul serverului, niciodată o cheie arbitrară
+    const odd = localizeAlert({ ...base, msg_key: 'security_change', msg_params: { ...p, what_variant: '../x' } }, tEn)
+    expect(odd.title).not.toContain('alertmsg.')
+  })
   it('translates nested codes: metric, security-change description, span, masking, age', () => {
     const res = localizeAlert({ ...base, msg_key: 'resource_high',
       msg_params: { host: 'srv', metric: 'mem', value: '93', value1: '93.2', threshold: 90, rearm: 80 } }, tRo)

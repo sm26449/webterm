@@ -1471,7 +1471,9 @@ async def edit_role(rid: int, body: RoleIn, request: Request,
         email_alerts.notify_security_change(
             what + " — it is now Owner-level for %d account(s)" % len(uids), ip, user["email"], fleet=True,
             user_id=user["id"], severity="critical", what_key="owner_granted",
-            what_params={"account": "%d account(s)" % len(uids), "role": name, "scope": "—"})
+            # carried item (faza 3): parametri tipaţi, nu text englezesc în mesajul din aplicaţie;
+            # varianta `role` alege textul `alertmsg.what.owner_granted_role` (rolul + numărul conturilor)
+            what_params={"role": name, "n": len(uids), "what_variant": "role"})
     else:
         email_alerts.notify_security_change(what, ip, user["email"], fleet=True, user_id=user["id"],
                                             what_key="role_changed",
