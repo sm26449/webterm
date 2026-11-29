@@ -233,9 +233,14 @@ async def hold_tests(owner, admin):
       and s1["hold_rev"] == s2["hold_rev"], (s1, s2))
     await db.execute("UPDATE mqtt_broker SET collision_rev=rev WHERE id=1")
     old_id = await db.get_setting(mqtthold.K_ID)
+    from app import mqttqueue as _MQ
+    await db.set_setting(_MQ.K_LOST, json.dumps({"id": old_id, "since": 1795862400, "reasons": {"shutdown": 4}}))
+    _MQ.Q.pending["shutdown"] = 4
     r = await owner.post("/api/settings/mqtt/hold", json={"hold_rev": s2["hold_rev"], "decision": "copy",
                                                            "current_password": U.OWNER_PW})
     C("decision copy on the malformed receipt → 200", r.status_code == 200, r.text[:300])
+    C("copy (review L5): the original's saved and in-memory event losses are gone (a copy starts clean)",
+      await db.get_setting(_MQ.K_LOST) is None and not _MQ.Q.pending)
     row = await db.fetchone("SELECT * FROM mqtt_broker WHERE id=1")
     new_id = await db.get_setting(mqtthold.K_ID)
     C("copy: a new deployment id", mqtthold.valid_mqtt_id(new_id) and new_id != old_id, (old_id, new_id))
@@ -2155,6 +2160,171 @@ async def health_events_tests():
     MQ.Q.reset()
 
 
+async def review3_tests(owner):
+    print("── phase 3 review: Owner-level grants, bind, report eviction, health order, name fallback, kinds, UA")
+    got = []
+    real = MQ.capture
+
+    def spy(kind, key, severity, args=None):
+        got.append((kind, key, severity, (args or {}).get("what_key")))
+        return real(kind, key, severity, args)
+    MQ.capture = spy
+    try:
+        q_reset()
+        r = await owner.post("/api/users", json={"email": "own2@x.co", "password": "parolabuna1x",
+                                                 "current_password": U.OWNER_PW, "role": "owner",
+                                                 "scope_kind": "all", "scope_value": ""})
+        C("create_user with the Owner role → 200", r.status_code == 200, r.text[:200])
+        C("…emits owner_granted, critical (not account_created)", ("admin_change", "security_change", "critical",
+                                                                   "owner_granted") in got
+          and not any(g[3] == "account_created" for g in got), got)
+        got.clear()
+        r = await owner.post("/api/users", json={"email": "view2@x.co", "password": "parolabuna1x",
+                                                 "current_password": U.OWNER_PW, "role": "viewer",
+                                                 "scope_kind": "all", "scope_value": ""})
+        C("create_user with a non-Owner role stays account_created, warning",
+          ("admin_change", "security_change", "warning", "account_created") in got, got)
+        uid = (await db.fetchone("SELECT id FROM users WHERE email='view2@x.co'"))["id"]
+        rid = await db.execute("INSERT INTO roles(key, name, description, perms, builtin, created, updated) "
+                               "VALUES(NULL,'Ops3','',?,0,?,?)", json.dumps(["host.view"]), time.time(), time.time())
+        await db.execute("INSERT INTO role_bindings(user_id, role_id, scope_kind, scope_value, source, created) "
+                         "VALUES(?,?,'all','','manual',?)", uid, rid, time.time())
+        from app import authz
+        authz.bump_epoch()
+        got.clear()
+        r = await owner.patch("/api/roles/%d" % rid, json={"name": "Ops3", "perms": ["host.view", "history.clear"],
+                                                          "current_password": U.OWNER_PW})
+        C("edit_role adding an Owner-only permission to a held role → 200", r.status_code == 200, r.text[:200])
+        C("…emits ONE owner_granted, critical (not role_changed)",
+          [g for g in got if g[0] == "admin_change"] == [("admin_change", "security_change", "critical",
+                                                          "owner_granted")], got)
+        got.clear()
+        r = await owner.patch("/api/roles/%d" % rid, json={"name": "Ops3b", "perms": ["host.view", "history.clear"],
+                                                          "current_password": U.OWNER_PW})
+        C("…a later edit of an already Owner-level role is role_changed",
+          [g[3] for g in got if g[0] == "admin_change"] == ["role_changed"], got)
+        uid2 = await U.add_user("bind3@x.co")
+        got.clear()
+        r = await owner.post("/api/users/%d/bindings" % uid2, json={"role": "owner", "scope_kind": "all", "scope_value": "",
+                                                                   "current_password": U.OWNER_PW})
+        C("add_binding of the Owner role → owner_granted, critical", r.status_code == 200 and
+          ("admin_change", "security_change", "critical", "owner_granted") in got, (r.status_code, got))
+    finally:
+        MQ.capture = real
+    for kind, sev in [(k, v[1]) for k, v in K.EVENT_FIELDS.items() if k not in ("test", "events_lost")]:
+        if kind in ("admin_change", "account_change"):
+            wk = "owner_granted" if kind == "admin_change" else "password_changed"
+            ok = MQ.dispatch(kind, "security_change", sev, wk)[1] == sev
+        else:
+            tuples = [t_ for t_, v in MQ._FIXED.items() if v == kind]
+            ok = tuples and all(MQ.dispatch(*t_)[1] == sev for t_ in tuples)
+        C("dispatch severity of %s equals the contract's (%s)" % (kind, sev), ok)
+
+    # L1: o identitate care se naşte pe ALTĂ destinaţie e o mutare
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(("a.test", 8883, "evershell", ""), "open")
+    email_alerts.notify_signing_locked(1)
+    MQ.Q.bind(("b.test", 8883, "evershell", "a" * 26), "open")
+    C("L1: id appearing on another host/port/prefix = a move (route_changed)", not MQ.Q.q
+      and MQ.Q.pending["route_changed"] == 1)
+    # L2: coada plină nu evacuează raportul din cap
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(DEST_A, "open")
+    real_max = MQ.QUEUE_MAX
+    MQ.QUEUE_MAX = 3
+    try:
+        for i in range(3):
+            MQ.Q._push(MQ.Entry(kind="lockout", eid=MQ.ulid(), severity="warning", created=time.monotonic(),
+                                dest_gen=MQ.Q.dest_gen, args={"fails": i}, size=300))
+        MQ.Q.lose("rate_limited")
+        MQ.Q.on_connect()
+        MQ.Q.maybe_report()
+        head = MQ.Q.q[0]
+        MQ.Q._push(MQ.Entry(kind="lockout", eid=MQ.ulid(), severity="warning", created=time.monotonic(),
+                            dest_gen=MQ.Q.dest_gen, args={"fails": 9}, size=300))
+    finally:
+        MQ.QUEUE_MAX = real_max
+    C("L2: full queue → events_lost stays at the head; the oldest ordinary entries go",
+      MQ.Q.q[0] is head and head.kind == "events_lost" and len(MQ.Q.q) == 3
+      and [e.args.get("fails") for e in list(MQ.Q.q)[1:]] == [2, 9], [e.kind for e in MQ.Q.q])
+    # L4: un nume cu formă de secret → evenimentul pleacă fără nume
+    q_reset(events=all_kinds_on())
+    email_alerts.notify_host_key_changed("x://u:" + S_CRED + "@h", "d", host_id=12, fingerprint=FP)
+    e = MQ.Q.q[0]
+    n0 = MQ.COUNTERS["field_rejected"]
+    pay, _why = MQ.render(e, "a" * 26)
+    d = json.loads(pay) if pay else {}
+    C("L4: a scrub hit on a host name sends the critical event with the name blanked (counted)",
+      pay is not None and S_CRED.encode() not in pay and d["fields"]["host"] == "" and d["fields"]["fingerprint"] == FP
+      and d["title"] == "The SSH host key of host 12 changed" and MQ.COUNTERS["field_rejected"] == n0 + 1, d)
+    # L6: mqtt_kinds ilizibil → niciun tip de eveniment, avertisment
+    await db.set_setting("mqtt_kinds", "[not a dict")
+    await ME.load_switches()
+    C("L6: unreadable mqtt_kinds → every event kind off (events_lost still on)",
+      ME.SWITCHES["kinds_unreadable"] and not any(MQ.kind_on(k) for k in MQ.EVENTS if k != "events_lost")
+      and MQ.kind_on("events_lost"))
+    await db.execute("DELETE FROM app_settings WHERE key='mqtt_kinds'")
+    await ME.load_switches()
+    C("…readable again → the defaults", not ME.SWITCHES["kinds_unreadable"] and MQ.kind_on("new_login")
+      and not MQ.kind_on("replay_opened"))
+    # L7: „CrOS" ca token
+    C("L7: a Microsoft UA is not ChromeOS", MQ.ua_class("Microsoft Office/16.0 (Macintosh; Mac OS X 10_15_7)")[1]
+      == "macos" and MQ.ua_class("Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) Chrome/120.0 Safari/537.36")
+      == ("chrome", "chromeos"))
+    MQ.Q.reset()
+
+
+async def health_order_tests():
+    print("── phase 3 review L3/L6: alerts.mqtt order; `disabled` is not a health problem")
+    from app import syshealth
+    await db.execute("DELETE FROM mqtt_handoff")
+    real, real_route = mqttlink.LINK.status, mqttlink.load_route
+    extra = {}
+
+    def fake():
+        d = real()
+        d.update(env_error="", connected=True, supervisor_ok=True, collision=False, status_refused=False,
+                 lineage_failed=False, connect_stuck=False, cert_not_after=0, prev_stop_unclean=False,
+                 handoff_blocked="")
+        d["snapshot"] = dict(d["snapshot"], refused=False, broker_limit=False)
+        d.update(extra)
+        return d
+
+    async def route():
+        return mqttlink.Route(rev=1, enabled=True, source="stored", url="mqtts://x", host="x", port=8883, username="",
+                              password_encrypted=None, ca_pem="", prefix="evershell", name="", collision_rev=None)
+    mqttlink.LINK.status, mqttlink.load_route = fake, route
+    held0 = dict(mqtthold.STATE)
+    mqtthold.STATE.update(held=False, derived=True, unlink_failed=False)
+    out = {}
+    try:
+        q_reset()
+        MQ.Q.lose("disabled", 3)
+        out["disabled"] = await syshealth.c_mqtt()
+        MQ.Q.lose("queue_full", 1)
+        extra.update(prev_stop_unclean=True)
+        out["unclean"] = await syshealth.c_mqtt()
+        extra.update(prev_stop_unclean=False, cert_not_after=time.time() + 86400 * 3)
+        out["cert"] = await syshealth.c_mqtt()
+        extra.update(cert_not_after=0)
+        ME.SWITCHES["kinds_unreadable"] = True
+        out["kinds"] = await syshealth.c_mqtt()
+        ME.SWITCHES["kinds_unreadable"] = False
+        out["lost"] = await syshealth.c_mqtt()
+    finally:
+        mqttlink.LINK.status, mqttlink.load_route = real, real_route
+        mqtthold.STATE.clear()
+        mqtthold.STATE.update(held0)
+        MQ.Q.reset()
+    keys = {k: (v.key if v else None) for k, v in out.items()}
+    C("only `disabled` losses → no warning (ok)", keys["disabled"] == "mqtt_ok", keys)
+    C("event losses do not mask the unclean stop or an expiring broker certificate",
+      keys["unclean"] == "mqtt_unclean_stop" and keys["cert"] == "mqtt_cert_expiring", keys)
+    C("unreadable kinds warn (mqtt_kinds_unreadable) before the losses", keys["kinds"] == "mqtt_kinds_unreadable", keys)
+    C("…and the losses warn last, without `disabled` in the reasons", keys["lost"] == "mqtt_events_lost"
+      and out["lost"].params == {"count": 1, "reasons": "queue_full"}, out["lost"] and out["lost"].params)
+
+
 async def amain():
     logbuf = io.StringIO()
     h = logging.StreamHandler(logbuf)
@@ -2182,6 +2352,8 @@ async def amain():
     await slot_tests()
     await peer_phase3_tests(owner)
     await health_events_tests()
+    await review3_tests(owner)
+    await health_order_tests()
     C("sentinel: the broker password is in no log line", SENTINEL not in logbuf.getvalue(),
       [ln[:300] for ln in logbuf.getvalue().splitlines() if SENTINEL in ln][:3])
     await mqtthold.WRITER.close()
