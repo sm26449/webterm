@@ -660,9 +660,14 @@ async def update_account(body: AccountUpdate, request: Request, user=Depends(sec
             "DELETE FROM web_sessions WHERE user_id=? AND token_hash!=?",
             user["id"], security.sha256_hex(current) if current else "")
         security.clear_stepup_for(user["id"])   # H1: rotirea parolei închide ferestrele de step-up
-        security.bump_forward_epoch()           # M3: și invalidează token-urile de port-forward
-        await shares.revoke_all_shares()              # M3-shares: rotirea parolei omoară share-urile derivate
-        await shares.revoke_replay_links()            # …şi link-urile de replay (aceeaşi regulă, globală)
+        # M3: rotirea parolei omoară accesul DERIVAT al ACESTUI cont: biletele lui de port-forward,
+        # share-urile live şi link-urile de replay emise de el. Era global (fără argumente): orice
+        # cont, oricât de mic, care îşi schimba parola rupea link-urile şi tunelurile TUTUROR —
+        # o pârghie de deranj pentru rolul cel mai mic (audit 3.9.1). Panica pe toată instanţa
+        # rămâne „Revocă tot" din inventar (cu `shares.manage` global), deliberat.
+        security.bump_forward_epoch(user["id"])
+        await shares.revoke_all_shares(user["email"], user["id"])
+        await shares.revoke_replay_links(user["id"])
     # Modulul de alerte promitea asta din prima zi („schimbare de parolă"), dar nimeni nu chema
     # alerta: o parolă schimbată de un cookie furat trecea neanunţată (3.5.2). Emailul vechi
     # primeşte tot alerta — `cfg["to"]` e cutia de alerte a instanţei, nu adresa contului.

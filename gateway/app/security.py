@@ -103,10 +103,10 @@ _forward_epoch: str = secrets.token_hex(8)
 # Semnalat de un audit extern, ca „DoS colateral pe tuneluri".
 #
 # Deci două epoci, ambele în semnătură:
-#   · cea globală — pentru cazurile care CHIAR trebuie să lovească pe toată lumea: rotirea
-#     parolei (compromitere), ştergerea unui forward (slug-ul se reciclează), marcarea unui
-#     host ca „cere 2FA";
-#   · una per cont — bumpată la logout, ca să moară numai biletele emise de acel cont.
+#   · cea globală — pentru cazurile care CHIAR trebuie să lovească pe toată lumea: ştergerea unui
+#     forward (slug-ul se reciclează), marcarea unui host ca „cere 2FA";
+#   · una per cont — bumpată la logout şi la rotirea parolei (3.9.1: era globală, deci parola
+#     schimbată de orice cont rupea tunelurile tuturor), ca să moară numai biletele acelui cont.
 # Ca să ştim a cui e biletul la validare, contul intră în token (`exp.uid.sig`) ŞI în mesajul
 # semnat: un uid schimbat de mână strică semnătura, nu deschide biletul altcuiva.
 _forward_epoch_user: dict[int, str] = {}

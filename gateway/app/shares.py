@@ -20,8 +20,8 @@ async def revoke_all_shares(owner_email: str | None = None,
     `owner_email` limitează revocarea la share-urile create de ACEL cont. Înainte era
     global, iar de la conturile multiple (1.0.137) asta însemna: logout-ul lui A omoară
     link-urile lui B, într-un mod imposibil de diagnosticat („de ce a murit share-ul de
-    incident?"). Semnalat de un audit extern. Fără argument (sau pe share-uri vechi, fără
-    `share_by`) rămâne global — la schimbarea parolei după compromitere vrei exact asta.
+    incident?"). Semnalat de un audit extern. Fără argument rămâne global — doar „Revocă tot"
+    din inventar, cu `shares.manage` global; schimbarea parolei revocă doar ale contului (3.9.1).
 
     Întoarce câte link-uri ÎNCĂ ACTIVE (neexpirate) au fost revocate — „Revocă tot" din
     inventarul de share-uri (3.5.4) îl arată omului. Rândurile expirate se curăţă şi ele, dar
@@ -117,8 +117,8 @@ def _chunks(items, n=500):
 
 async def revoke_replay_links(owner_id: int | None = None) -> int:
     """Revocarea link-urilor de replay pe căile pe care mor şi share-urile live: schimbarea
-    parolei (global — după un compromis vrei TOT acest acces derivat tăiat), ştergerea contului
-    (doar ale lui), „Revocă tot" din inventar (global). NU şi la logout: un link de replay nu e
+    parolei şi ştergerea contului (doar ale lui), „Revocă tot" din inventar (global, cu
+    `shares.manage` global; altfel tot doar ale lui). NU şi la logout: un link de replay nu e
     o vedere a unui terminal viu, ci o înregistrare încheiată, cu expirare de maxim 7 zile — iar
     omul care partajează o înregistrare şi apoi se deconectează nu se aşteaptă s-o fi retras."""
     if owner_id is None:

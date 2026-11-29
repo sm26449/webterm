@@ -109,8 +109,8 @@ account — a vendor, a colleague on another team, an incident write-up. Open th
 - **Every open is logged and alerted**: an audit-log row (actor `replay-link #N`, client IP,
   truncated user agent) and an in-app alert to the account that created the link — at most
   one per link every 10 minutes. Creating a link is an alert too.
-- **Revocation** also happens when you change your password (all replay links, like live
-  shares), when your account is deleted, with the dashboard's global **Revoke all**, and when
+- **Revocation** also happens when you change your password (your own replay links, like your
+  live shares), when your account is deleted, with the dashboard's global **Revoke all**, and when
   the session is deleted. Logging out does **not** revoke them (unlike live shares): a replay
   link is a finished recording with a short, fixed lifetime, not a window into a live terminal.
 - **2FA hosts**: creating or revoking a link for a session on a host that requires 2FA asks for

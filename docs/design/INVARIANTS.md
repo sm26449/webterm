@@ -149,7 +149,9 @@ whoever answers first receives it.
   from: removed under *Devices*, signed out elsewhere, expired or idle (`share_by_session`,
   `revoke_shares_of_web_sessions`).
 - **Replay links** show a finished recording. They survive logout, but die on a password change,
-  account deletion or loss of `share.replay`. Every public open re-checks the issuer's current
+  account deletion or loss of `share.replay`. A password change, like logout, revokes only what
+  that account issued (its live links, replay links and forward tickets), never other accounts'
+  links; the instance-wide panic button is *Revoke all* with a global `shares.manage`. Every public open re-checks the issuer's current
   `share.replay` on the recording's host (disabled account, expired role, narrowed scope), so a
   link stops working at once, without waiting for the scheduled cleanup.
 - A root maintenance terminal on the gateway host (certificate renewal, System health fixes) is

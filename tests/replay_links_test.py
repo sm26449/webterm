@@ -379,15 +379,24 @@ async def main():
               and codes[-1] == 429, codes[-3:])
         replay.reset_limits()
 
-        # ── revocare la schimbarea parolei ────────────────────────────────────────────────
+        # ── revocare la schimbarea parolei: DOAR link-urile contului (audit 3.9.1) ─────────
+        rb = await b.post(f"/api/sessions/{S_OK}/replay-links", json={})
+        check("contul 2 îşi creează un link de replay", rb.status_code == 200, rb.text[:160])
+        tok_b = rb.json()["url"].rsplit("/", 1)[1]
         r = await a.post("/api/account", json={"current_password": PW1, "new_password": PW1 + "x"})
         check("parola schimbată", r.status_code == 200, r.text[:160])
-        left = (await db.fetchone("SELECT COUNT(*) AS c FROM replay_links"))["c"]
+        left = (await db.fetchone("SELECT COUNT(*) AS c FROM replay_links WHERE user_id=?", u1))["c"]
         r = await anon.get("/api/replay/meta", headers=_pub(tok_masked))
-        check("schimbarea parolei revocă link-urile de replay (global, ca share-urile)",
+        check("schimbarea parolei revocă link-urile de replay ale CONTULUI",
               left == 0 and r.status_code == 404, (left, r.status_code))
         check("…şi jurnalul lor de deschideri",
-              (await db.fetchone("SELECT COUNT(*) AS c FROM replay_opens"))["c"] == 0)
+              (await db.fetchone("SELECT COUNT(*) AS c FROM replay_opens o JOIN replay_links l"
+                                 " ON l.id=o.link_id WHERE l.user_id=?", u1))["c"] == 0)
+        left_b = (await db.fetchone("SELECT COUNT(*) AS c FROM replay_links WHERE user_id=?", u2))["c"]
+        r = await anon.get("/api/replay/meta", headers=_pub(tok_b))
+        check("…dar link-ul ALTUI cont rămâne şi se deschide (era global)",
+              left_b == 1 and r.status_code == 200, (left_b, r.status_code))
+        await db.execute("DELETE FROM replay_links WHERE user_id=?", u2)    # restul testului numără ca înainte
 
         # ── revocare la ştergerea contului ────────────────────────────────────────────────
         r = await b.post(f"/api/sessions/{S_OK}/replay-links", json={})

@@ -58,4 +58,6 @@ passkey re-authentication instead). A stolen session cookie alone cannot do it. 
 is written to the audit log with the number of links revoked, and an alert goes out on the
 configured email/webhook channels.
 
-Revoke all is the same internal operation the gateway runs when you change your password.
+Changing your password revokes the links **you** created (live and replay) and your port-forward
+tickets; other accounts' links are not touched. Only Revoke all, by an account that manages
+shares instance-wide (an Owner), reaches every link in the instance.

@@ -112,6 +112,32 @@ async def main():
     for cl in (c1, c2):
         await cl.aclose()
 
+    # ── audit 3.9.1: schimbarea parolei revocă DOAR ce a emis contul (era global) ──
+    hp = await U.add_host(owner, "pw", folder="prod")
+    ua = await U.add_user("pa@x.co", bindings=[("operator", "folder", "prod")])
+    ub = await U.add_user("pb@x.co", bindings=[("operator", "folder", "prod")])
+    sa = await U.add_session(hp, created_by=ua)
+    sb = await U.add_session(hp, created_by=ub)
+    ta, tb = await _share(sa, ua), await _share(sb, ub)
+    fa, fb = security.make_forward_token("app", ua), security.make_forward_token("app", ub)
+    ha, hb = FakeHub(), FakeHub()
+    core.hubs[sa], core.hubs[sb] = ha, hb
+    ca = await U.login("pa@x.co")
+    r = await ca.post("/api/account", json={"current_password": "parolabuna1", "new_password": "parolanoua12"})
+    check("A îşi schimbă parola → 200", r.status_code == 200, r.text[:160])
+    ra = await db.fetchone("SELECT share_token FROM sessions WHERE id=?", sa)
+    check("…linkul live al lui A e şters şi invitaţii lui scoşi", ra["share_token"] is None and ha.revoked == 1,
+          (dict(ra), ha.revoked))
+    r = await anon.get(f"/api/shared/{tb}")
+    rb = await db.fetchone("SELECT share_token FROM sessions WHERE id=?", sb)
+    check("…linkul live al lui B rămâne şi se deschide, invitaţii lui nu sunt scoşi",
+          rb["share_token"] is not None and hb.revoked == 0 and r.status_code == 200, (r.status_code, hb.revoked))
+    check("…biletul de forward al lui A e invalid", not security.verify_forward_token(fa, "app"))
+    check("…biletul de forward al lui B rămâne valid", security.verify_forward_token(fb, "app"))
+    core.hubs.pop(sa, None)
+    core.hubs.pop(sb, None)
+    await ca.aclose()
+
     await owner.aclose()
     await anon.aclose()
     return check.summary()
