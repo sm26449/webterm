@@ -297,6 +297,17 @@ services:
       WEBTERM_AGENT_OUTDATED_DAYS: ${WEBTERM_AGENT_OUTDATED_DAYS:-}
       WEBTERM_HEARTBEAT_URL: ${WEBTERM_HEARTBEAT_URL:-}
       WEBTERM_HEARTBEAT_MINUTES: ${WEBTERM_HEARTBEAT_MINUTES:-}
+      # Event publishing over MQTT (3.9, docs/CONFIGURATION.md). Settings in the UI win over these as
+      # a whole; WEBTERM_MQTT_ENABLED=1 is honoured only while no settings row exists. Prefer
+      # _PASSWORD_FILE (a path inside the container, e.g. under /run/webterm-mqtt) to _PASSWORD.
+      WEBTERM_MQTT_ENABLED: ${WEBTERM_MQTT_ENABLED:-}
+      WEBTERM_MQTT_URL: ${WEBTERM_MQTT_URL:-}
+      WEBTERM_MQTT_USERNAME: ${WEBTERM_MQTT_USERNAME:-}
+      WEBTERM_MQTT_PASSWORD: ${WEBTERM_MQTT_PASSWORD:-}
+      WEBTERM_MQTT_PASSWORD_FILE: ${WEBTERM_MQTT_PASSWORD_FILE:-}
+      WEBTERM_MQTT_CA_FILE: ${WEBTERM_MQTT_CA_FILE:-}
+      WEBTERM_MQTT_PREFIX: ${WEBTERM_MQTT_PREFIX:-}
+      WEBTERM_MQTT_NAME: ${WEBTERM_MQTT_NAME:-}
     # Fişierele din ./secrets/ montate la /run/secrets/<nume> (bind read-only; compose ignoră
     # uid/mode la secretele din fişier — verificat pe Compose v5 — deci drepturile de pe host
     # contează: fişier 0644 într-un director 0700, ca userul `webterm` (10001) să-l poată citi
@@ -313,7 +324,12 @@ services:
       # dir 0700 + file 0400, both owned by 10001 (the app's user; the key reader refuses a file
       # readable by group/others). An empty directory here means "no key configured".
       - ./secrets/master-key:/run/webterm-key:ro
-    networks: [webterm]
+      # 3.9 — sursa MQTT gestionată (brokerul inclus): url, username, password, ca.pem, id, scrise
+      # de `app.admin mqtt-provision`. Un DIRECTOR, nu `secrets:` (compose refuză un fişier lipsă), ca
+      # aplicaţia fără profilul `mqtt` să nu ceară nimic: deploy/upgrade/install îl fac gol (0700,
+      # 10001); gol = nicio sursă gestionată. Recitit la fiecare conectare (rotaţia se aplică).
+      - ./secrets/mqtt-client:/run/webterm-mqtt:ro
+    networks: [webterm, mqtt]
     labels:
       - traefik.enable=true
       - traefik.http.routers.webterm.rule=Host(`${WEBTERM_DOMAIN}`)
@@ -400,6 +416,39 @@ services:
       # client cu acelaşi nume e suprascris (verificat).
       - traefik.http.middlewares.webterm-agent-bucket.headers.customrequestheaders.X-Webterm-Agent-Bucket=all
       - traefik.http.middlewares.webterm-agent-all.ratelimit.sourcecriterion.requestheadername=X-Webterm-Agent-Bucket
+
+  # ─── Mosquitto (event publishing over MQTT, 3.9) — OPŢIONAL ─────────────────────
+  # Porneşte DOAR cu profilul `mqtt` (`./deploy.sh --with-mqtt`, care îl şi provizionează o dată:
+  # deploy/mosquitto/README.md). EVENT-PUBLISHING.md §14: TLS (8883) cu CA-ul generat, Dynamic
+  # Security cu fiecare cont legat de client id-ul lui, default deny, EverShell doar publică pe
+  # evershell/<id>/#. FĂRĂ `ports:` şi FĂRĂ `labels:`, intenţionat: Traefik citeşte orice container
+  # etichetat de pe host, iar brokerul nu are ce căuta pe internet. Doar reţele interne: `mqtt`
+  # (app ↔ broker) şi `mqtt-clients` (broker ↔ consumatori, ex. Klopot) — un consumator ajunge la
+  # 8883 şi la nimic altceva din aplicaţie. Fişierele cu chei / hash-uri stau în
+  # secrets/mosquitto/broker/ (0500 / 0400, uid 1883); cheia CA-ului e în secrets/mosquitto/ca/, în
+  # afara oricărei montări.
+  mosquitto:
+    # Pinuit pe digest, ca restul: tag-ul doar ca etichetă lizibilă (calea pluginului şi formatul
+    # fişierului Dynamic Security sunt verificate pe exact această imagine în poarta `mqtt`)
+    image: docker.io/library/eclipse-mosquitto:2.0.22@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279
+    profiles: [mqtt]
+    restart: unless-stopped
+    logging: *default-logging
+    user: "1883:1883"
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:size=4m
+    # memory_limit din mosquitto.conf = 128 MiB pentru mesaje; plafonul containerului îl acoperă
+    mem_limit: 192m
+    pids_limit: 64
+    volumes:
+      - ./deploy/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./secrets/mosquitto/broker:/mosquitto/secrets:ro
+      # scriibil de 1883: un volum nou ia proprietarul directorului din imagine (mosquitto:mosquitto)
+      - mosquitto-data:/mosquitto/data
+    networks: [mqtt, mqtt-clients]
 
   # ─── Authentik (SSO) — OPŢIONAL ──────────────────────────────────────────────
   # Porneşte DOAR cu profilul `authentik` activ: pune `COMPOSE_PROFILES=authentik` în .env
@@ -538,6 +587,7 @@ volumes:
   traefik-acme:
   # 3.6.38: listele allow/deny pentru /agent/ws (scrise de app, citite read-only de Traefik)
   edge-lists:
+  mosquitto-data:
   authentik-pg:
   authentik-redis:
 
@@ -572,4 +622,12 @@ networks:
     internal: true
   # fără acces la exterior: Authentik ↔ Postgres/Redis (doar cu profilul `authentik`)
   akinternal:
+    internal: true
+  # 3.9 — event publishing: app ↔ broker. Intern (fără ieşire), deci nu schimbă ruta implicită a
+  # aplicaţiei; aplicaţia îl primeşte şi fără profilul `mqtt` (rămâne gol).
+  mqtt:
+    internal: true
+  # broker ↔ consumatori (Klopot pe acelaşi host: `external: true, name: <proiect>_mqtt-clients`).
+  # Aplicaţia NU e pe ea: un consumator vede brokerul, nu portul 8000 al aplicaţiei.
+  mqtt-clients:
     internal: true

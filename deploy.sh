@@ -13,6 +13,8 @@
 # Without an argument: the image from .env, or :latest — same guard and rollback.
 # `--tag vX.Y.Z` is the human label stored next to a digest pin (WEBTERM_IMAGE_TAG, shown in
 # the UI); upgrade.sh passes it. It never changes WHICH image is deployed.
+# `--with-mqtt [--mqtt-name N]…` (3.9) adds the bundled Mosquitto broker (profile `mqtt`) and
+# provisions it once; event publishing stays off until an Owner turns it on in Settings.
 set -euo pipefail
 
 # `.env` se CITEŞTE, nu se execută. Era sursat cu `. ./.env` — adică bash îl rula, ca root.
@@ -79,11 +81,19 @@ lifecycle_lock "$PWD"
 # --with-authentik: porneşte şi Authentik (SSO) în acelaşi stack (profilul compose `authentik`),
 # generând secretele unic la acest deploy. Un tag de versiune (vX.Y.Z) rămâne argument poziţional.
 WITH_AUTHENTIK=""
+# 3.9: --with-mqtt pregăteşte brokerul MQTT inclus (profilul `mqtt`, EVENT-PUBLISHING.md §14.3);
+# publicarea rămâne OPRITĂ până când un Owner o porneşte în Setări. --mqtt-name: nume/IP în plus în
+# certificatul brokerului (repetabil; `mosquitto` e mereu acolo).
+WITH_MQTT=""
+MQTT_NAMES=()
 VERSION=""
 TAG_HINT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --with-authentik) WITH_AUTHENTIK=1; shift ;;
+    --with-mqtt) WITH_MQTT=1; shift ;;
+    --mqtt-name) MQTT_NAMES+=(--mqtt-name "${2:-}"); shift 2 ;;
+    --mqtt-name=*) MQTT_NAMES+=(--mqtt-name "${1#--mqtt-name=}"); shift ;;
     --tag) TAG_HINT="${2:-}"; shift 2 ;;
     --tag=*) TAG_HINT="${1#--tag=}"; shift ;;
     --*) echo "unknown flag: $1" >&2; exit 1 ;;
@@ -126,6 +136,22 @@ set_env() {
   done < .env > "$tmp"
   [ "$found" = 1 ] || printf '%s=%s\n' "$k" "$v" >> "$tmp"
   chmod 600 "$tmp" && mv "$tmp" .env
+}
+
+# COMPOSE_PROFILES e o MULŢIME separată prin virgule (3.9, §14.3): `--with-authentik` scria
+# „authentik" peste tot ce era acolo, deci un `mqtt` deja activ dispărea la următorul deploy.
+profile_has() {   # profile_has NAME → 0 dacă NAME e în COMPOSE_PROFILES
+  local p=",${COMPOSE_PROFILES:-},"
+  p=${p// /}
+  case "$p" in *",$1,"*) return 0 ;; *) return 1 ;; esac
+}
+profile_add() {   # profile_add NAME — îl adaugă la mulţime (în .env şi în mediu), fără să şteargă restul
+  profile_has "$1" && return 0
+  local p=${COMPOSE_PROFILES:-}
+  p=${p// /}
+  COMPOSE_PROFILES="${p:+$p,}$1"
+  set_env COMPOSE_PROFILES "$COMPOSE_PROFILES"
+  export COMPOSE_PROFILES
 }
 
 # curl with a bearer token WITHOUT the token in argv. `-H "Authorization: Bearer $T"` shows
@@ -260,13 +286,23 @@ if [ ! -f "$MK_DIR/master.key" ] && [ -z "${WEBTERM_MASTER_KEY_FILE:-}" ] && [ -
   echo "  this installation's backups cannot be restored)."
 fi
 
+# --- the managed MQTT client directory (3.9, §14.1) -------------------------------------------
+# Montat de `app` la /run/webterm-mqtt ORICUM (şi fără profilul `mqtt`): un director gol = nicio
+# sursă gestionată. Îl facem noi (0700, 10001) ca un upgrade de la 3.8 să-l aibă cu drepturile bune.
+MQ_DIR="$SECRETS_DIR/mqtt-client"
+if [ ! -d "$MQ_DIR" ]; then
+  mkdir -p "$MQ_DIR" && chmod 0700 "$MQ_DIR" && { chown 10001:10001 "$MQ_DIR" 2>/dev/null || true; }
+fi
+if [ -n "$WITH_MQTT" ] || profile_has mqtt; then
+  profile_add mqtt
+fi
+
 # --- optional bundled Authentik (SSO) ---
 # --with-authentik (sau COMPOSE_PROFILES=authentik deja în .env) porneşte Authentik în acelaşi
 # stack. Generăm secretele lipsă unic la ACEST deploy — niciodată copiate între instalări.
 gen_secret() { head -c 48 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | cut -c1-50; }
-if [ -n "$WITH_AUTHENTIK" ] || printf '%s' "${COMPOSE_PROFILES:-}" | grep -qw authentik; then
-  set_env COMPOSE_PROFILES "authentik"
-  export COMPOSE_PROFILES="authentik"
+if [ -n "$WITH_AUTHENTIK" ] || profile_has authentik; then
+  profile_add authentik
   : "${AUTHENTIK_DOMAIN:?set AUTHENTIK_DOMAIN in .env — the subdomain Authentik answers on (needs its own DNS record)}"
   for _n in authentik_secret_key pg_pass authentik_bootstrap_password authentik_bootstrap_token; do
     if [ -z "$(secret_read "$_n")" ]; then
@@ -350,6 +386,25 @@ if ! $COMPOSE -f "$FILE" pull; then
     echo "✗ pull failed and ${WEBTERM_IMAGE:-the image} is not available locally." >&2
     exit 1
   fi
+fi
+# --- the bundled MQTT broker's files (3.9, profile `mqtt`; EVENT-PUBLISHING.md §14.3) ------------
+# Odată per instalare, într-un container de unică folosinţă al imaginii tocmai trase, FĂRĂ reţea:
+# CA-ul (rămâne în afara montărilor), certificatul brokerului, cele trei conturi legate de client id
+# (Dynamic Security) şi sursa gestionată a aplicaţiei. Nu atinge volumul de date, DB-ul sau cheia
+# (INV-14). Parolele nu trec prin argv şi nu apar în ieşire. NICIODATĂ WEBTERM_MQTT_ENABLED.
+if profile_has mqtt && [ ! -f "$SECRETS_DIR/mosquitto/provision.json" ]; then
+  MQ_IMG=${WEBTERM_IMAGE:-$($COMPOSE -f "$FILE" config --images 2>/dev/null | grep -m1 '/webterm[:@]' || true)}
+  [ -n "$MQ_IMG" ] || { echo "✗ cannot tell which WebTerm image to provision the MQTT broker with" >&2; exit 1; }
+  echo "→ Provisioning the bundled MQTT broker (secrets/mosquitto/, secrets/mqtt-client/)…"
+  if ! docker run --rm --network none --user 0:0 --entrypoint python3 -v "$SECRETS_DIR:/out" "$MQ_IMG" \
+       -m app.admin mqtt-provision --out /out ${MQTT_NAMES[@]+"${MQTT_NAMES[@]}"}; then
+    echo "✗ the bundled MQTT broker could not be provisioned (an image older than 3.9?); nothing was started" >&2
+    exit 1
+  fi
+  echo "  publishing stays OFF: an Owner turns it on in Settings → Alert delivery → Event publishing (MQTT)"
+elif profile_has mqtt && [ ${#MQTT_NAMES[@]} -gt 0 ]; then
+  echo "  --mqtt-name applies to the first provisioning only; add a name with mqtt-provision --renew-cert"
+  echo "  (deploy/mosquitto/README.md)"
 fi
 # ── 3.8: graniţa migrării la criptarea la repaus (H1, recenzia PR4; R-H1, recheck) ──────────
 # Un volum migrat (keys.wtk, migrating.wtm, master.key, nume rezervate `.wt*`, seturi de restore
@@ -833,7 +888,7 @@ fi
 # --- auto-provision the OIDC app in the bundled Authentik (idempotent, best-effort) ---
 # Rulează doar cu profilul `authentik` activ şi cât timp SSO nu e încă legat. Nu lasă niciodată
 # un stack stricat: dacă Authentik nu e gata la timp, WebTerm rămâne pornit şi tipărim comanda.
-if { [ -n "$WITH_AUTHENTIK" ] || printf '%s' "${COMPOSE_PROFILES:-}" | grep -qw authentik; } \
+if { [ -n "$WITH_AUTHENTIK" ] || profile_has authentik; } \
    && [ -z "${WEBTERM_OIDC_ISSUER:-}" ]; then
   PROV="deploy/authentik/provision.py"
   AK_TOKEN=$(secret_read authentik_bootstrap_token)

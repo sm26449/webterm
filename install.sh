@@ -61,6 +61,7 @@ REPO_URL=https://github.com/sm26449/webterm.git
 BRANCH=main
 DOMAIN="" EMAIL="" CF_TOKEN="" GHCR_USER=sm26449 GHCR_TOKEN="" IMAGE=""
 WITH_AUTHENTIK="" AUTHENTIK_DOMAIN=""
+WITH_MQTT="" MQTT_NAMES=()
 DO_PORTCHECK=1
 DO_CERTCHECK=1
 DO_HOSTHEALTH=1
@@ -79,6 +80,9 @@ Options:
   --ghcr-token-file <f> read the ghcr token from a file (preferred over --ghcr-token)
   --with-authentik      also run Authentik (SSO) in this stack; generates its secrets
   --authentik-domain <fqdn>  subdomain for Authentik (needs its own DNS record)
+  --with-mqtt           also prepare the bundled MQTT broker (event publishing, 3.9);
+                        publishing stays off until an Owner turns it on in Settings
+  --mqtt-name <name>    an extra name/IP in the broker certificate (repeatable)
   --image <ref>         the image (default: ghcr.io/sm26449/webterm:v3.8.2)
   --dir <path>          installation directory (default: /opt/webterm)
   --repo <url>          repository to take the files from (standalone mode)
@@ -104,6 +108,8 @@ while [ $# -gt 0 ]; do
     --ghcr-token-file) GHCR_TOKEN="$(cat "$2")"; shift 2 ;;
     --with-authentik) WITH_AUTHENTIK=1; shift ;;
     --authentik-domain) AUTHENTIK_DOMAIN="$2"; shift 2 ;;
+    --with-mqtt) WITH_MQTT=1; shift ;;
+    --mqtt-name) MQTT_NAMES+=(--mqtt-name "$2"); shift 2 ;;
     --image) IMAGE="$2"; shift 2 ;;
     --dir) INSTALL_DIR="$2"; shift 2 ;;
     --repo) REPO_URL="$2"; shift 2 ;;
@@ -254,6 +260,10 @@ if [ "$FILES_SRC" != "$INSTALL_DIR" ]; then
     "$FILES_SRC/deploy/authentik/provision.sh" "$INSTALL_DIR/deploy/authentik/"
   install -m 0644 "$FILES_SRC/deploy/authentik/blueprints/webterm.yaml" \
     "$INSTALL_DIR/deploy/authentik/blueprints/"
+  # 3.9: brokerul MQTT inclus (profilul `mqtt`): configuraţia lui + README-ul
+  install -d "$INSTALL_DIR/deploy/mosquitto"
+  install -m 0644 "$FILES_SRC/deploy/mosquitto/mosquitto.conf" "$FILES_SRC/deploy/mosquitto/README.md" \
+    "$INSTALL_DIR/deploy/mosquitto/"
 fi
 [ -n "${TMP_CLONE:-}" ] && rm -rf "$TMP_CLONE"
 cd "$INSTALL_DIR"
@@ -462,6 +472,10 @@ else
   say "  (docs/INSTALL.md → Encryption at rest)."
 fi
 
+# 3.9: directorul sursei MQTT gestionate, montat de `app` şi fără profilul `mqtt` (gol = nicio sursă);
+# altfel Docker l-ar crea gol, al lui root (EVENT-PUBLISHING.md §14.1)
+install -d -m 0700 -o 10001 -g 10001 "$SECRETS_DIR/mqtt-client"
+
 # --with-authentik: rulează Authentik (SSO) în acelaşi stack (profilul compose `authentik`),
 # generând secretele unic la ACEASTĂ instalare — niciodată copiate. Se provisionează după pornire.
 if [ -n "$WITH_AUTHENTIK" ]; then
@@ -472,7 +486,9 @@ if [ -n "$WITH_AUTHENTIK" ]; then
     ask AUTHENTIK_DOMAIN "Authentik subdomain (its own DNS record → this server)" "" "auth.$DOMAIN"
   fi
   [ -n "$AUTHENTIK_DOMAIN" ] || { err "--with-authentik needs --authentik-domain <fqdn>"; exit 1; }
-  set_env COMPOSE_PROFILES "authentik"
+  # 3.9: COMPOSE_PROFILES e o mulţime (authentik,mqtt): adăugăm, nu suprascriem
+  _p=$(sed -n 's/^COMPOSE_PROFILES=//p' .env 2>/dev/null | tail -1 | tr -d ' ')
+  case ",$_p," in *",authentik,"*) ;; *) set_env COMPOSE_PROFILES "${_p:+$_p,}authentik" ;; esac
   set_env AUTHENTIK_DOMAIN "$AUTHENTIK_DOMAIN"
   for _n in authentik_secret_key pg_pass authentik_bootstrap_password authentik_bootstrap_token; do
     [ -n "$(secret_read "$_n")" ] || \
@@ -568,7 +584,8 @@ fi
 # load_env a exportat valorile .env-ului de la începutul rulării; WEBTERM_IMAGE din mediu ar bate
 # .env-ul la compose. deploy.sh îşi citeşte singur .env-ul, deci nu-i lăsăm nimic moştenit aici.
 unset WEBTERM_IMAGE WEBTERM_IMAGE_TAG
-if ! ./deploy.sh ${WITH_AUTHENTIK:+--with-authentik}; then
+if ! ./deploy.sh ${WITH_AUTHENTIK:+--with-authentik} ${WITH_MQTT:+--with-mqtt} \
+     ${MQTT_NAMES[@]+"${MQTT_NAMES[@]}"}; then
   err "The stack was not started, or not confirmed healthy, by ./deploy.sh (see above)."
   err "Fix the cause, then run: cd $INSTALL_DIR && sudo ./deploy.sh   — never 'docker compose up' directly."
   exit 1

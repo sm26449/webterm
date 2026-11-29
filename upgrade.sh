@@ -184,6 +184,14 @@ $COMPOSE version >/dev/null 2>&1 || die "docker compose is missing"
 [ -x ./deploy.sh ] || die "deploy.sh missing in $ROOT"
 
 FILE=docker-compose.prod.yml
+# 3.9 (EVENT-PUBLISHING.md §14.3): COMPOSE_PROFILES e o mulţime separată prin virgule. Cu `mqtt`
+# activ, brokerul inclus are nevoie de fişierele provizionate; un upgrade nu face niciodată
+# secrete, deci refuză cu comanda de rulat în loc să pornească un Mosquitto fără conturi.
+case ",$(printf '%s' "${COMPOSE_PROFILES:-}" | tr -d ' ')," in
+  *",mqtt,"*)
+    [ -f secrets/mosquitto/provision.json ] && [ -d secrets/mosquitto/broker ] \
+      || die "the mqtt profile is on but secrets/mosquitto/ is missing — provision the bundled broker first: cd $ROOT && sudo ./deploy.sh --with-mqtt (it never enables publishing)" ;;
+esac
 FREE_MB=$(df -Pm . | awk 'NR==2{print $4}')
 [ "$FREE_MB" -lt 2048 ] && warn "only ${FREE_MB}MB free — the image plus the backup need room"
 echo "  free space: ${FREE_MB}MB"
@@ -818,6 +826,7 @@ if docker run --rm --entrypoint sh "$IMAGE" -c 'cd /srv/webterm/deploy-kit && ta
            deploy/authentik/.env.prod.example deploy/authentik/.env.example \
            deploy/authentik/provision.py deploy/authentik/provision.sh \
            deploy/authentik/blueprints/webterm.yaml \
+           deploy/mosquitto/mosquitto.conf deploy/mosquitto/README.md \
            deploy/webterm-backup.service deploy/webterm-backup.timer \
            deploy/webterm-cert-check.service deploy/webterm-cert-check.timer \
            deploy/webterm-host-health.service deploy/webterm-host-health.timer \
@@ -915,6 +924,14 @@ BEFORE_CID=$($COMPOSE -f "$FILE" ps -q app 2>/dev/null | head -1 || true)
 BEFORE_ID=""
 if [ -n "$BEFORE_CID" ]; then
   BEFORE_ID=$(docker inspect "$BEFORE_CID" --format '{{.Image}}' 2>/dev/null || true)
+fi
+# 3.9: directorul sursei MQTT gestionate e montat de `app` ŞI fără profilul `mqtt`; un upgrade de la
+# 3.8 nu-l are — îl facem gol, 0700, al aplicaţiei (10001), înainte ca Docker să-l creeze al lui root.
+# Niciun secret aici (doar `deploy.sh --with-mqtt` provizionează).
+if [ ! -d secrets/mqtt-client ]; then
+  mkdir -p secrets/mqtt-client && chmod 0700 secrets/mqtt-client \
+    && { chown 10001:10001 secrets/mqtt-client 2>/dev/null || true; }
+  echo "  created the empty secrets/mqtt-client/ (the bundled MQTT broker's managed source; empty = none)"
 fi
 ./deploy.sh "$IMAGE" --tag "$TARGET"
 

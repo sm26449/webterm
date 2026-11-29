@@ -62,6 +62,8 @@ COPY scripts/backup.sh scripts/restore.sh scripts/cert-check.sh scripts/cert-ren
 # `deploy.sh --with-authentik` să poată provisiona OIDC-ul pe host, iar topologia „Authentik
 # central, N WebTerm" să aibă compose-ul separat la îndemână.
 COPY deploy/authentik/ ./deploy-kit/deploy/authentik/
+# 3.9: brokerul MQTT inclus (profilul `mqtt`): configuraţia + README, sincronizate de upgrade.sh
+COPY deploy/mosquitto/mosquitto.conf deploy/mosquitto/README.md ./deploy-kit/deploy/mosquitto/
 # Unit-urile systemd (backup + cert-check): fără ele în trusă, pasul 5b din upgrade.sh n-are
 # de unde să le sincronizeze, iar pe prod au rămas din iulie cu `Persistent=true  # …` pe aceeaşi
 # linie — systemd îl respinge („Failed to parse boolean value, ignoring”) şi timerul nu mai
