@@ -1228,6 +1228,8 @@ const en: Lang = {
     'err.auth.ssoOnly': "This account signs in with SSO only. Use the SSO button.",
     'err.auth.accountDisabled': "This account is disabled. An Owner can re-enable it.",
     'err.auth.credentialsInUrl': "Passwords and 2FA codes must not be sent in the URL ({param}). Send them in the request body, or open the host's step-up window first.",
+    'err.auth.crossSite': "Sign-in requests from another website are refused. Open EverShell directly and sign in there.",
+    'err.auth.jsonRequired': "The sign-in request must be sent as JSON.",
     'err.account.scimManaged': "This account is managed by your identity provider (SCIM). Change it there.",
     'err.account.lastBreakGlass': "You are the last permanent Owner with a local password — the break-glass account that still signs in when the identity provider is down. Make another account a permanent Owner with a local password first (a time-bound Owner does not count).",
     'err.scim.noToken': "Create a SCIM token first.",

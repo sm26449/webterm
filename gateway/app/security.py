@@ -431,6 +431,37 @@ def refuse_credentials_in_url(request: Request) -> None:
                        vars={"param": names[0]})
 
 
+# Rutele care DESCHID o sesiune fără să aibă încă un cookie: garda CSRF din main.py (care cere
+# Origin doar cererilor cu cookie) nu le vedea, iar /api/login îşi citeşte singur corpul, deci un
+# POST text/plain (fără preflight) de pe orice pagină ajungea la el: login CSRF şi blocarea IP-ului
+# victimei 15 minute cu cinci parole greşite (audit 2026-11-29 #8).
+_AUTH_ENTRY = ("/api/login", "/api/setup", "/api/webauthn/login/")
+
+
+def refuse_cross_site_auth(request: Request) -> None:
+    """403 `auth.crossSite` pentru un `Origin` prezent şi străin, 415 `auth.jsonRequired` pentru un
+    corp care nu e JSON. Fără `Origin` (curl, scripturi de provisioning) trece: acelea nu sunt un
+    browser păcălit de altă pagină. Originea proprie = PUBLIC_URL sau gazda cererii, ca la CSRF."""
+    path = request.url.path
+    if request.method != "POST" or not (path in _AUTH_ENTRY[:2] or path.startswith(_AUTH_ENTRY[2])):
+        return
+    origin = request.headers.get("origin")
+    if origin is not None:
+        ours = {urlparse(config.PUBLIC_URL).netloc.lower()}
+        host_hdr = (request.headers.get("host") or "").lower()
+        if host_hdr:
+            ours.add(host_hdr)
+        if urlparse(origin).netloc.lower() not in ours:
+            log.warning("cross-site sign-in refused: %s origin=%r", path, origin[:80])
+            raise ApiError(403, "auth.crossSite", "sign-in requests from another site are refused")
+    # un POST fără corp (cererea de opţiuni passkey a paginii de login) nu are ce „contrabanda"
+    has_body = (request.headers.get("content-length") or "0").strip() not in ("", "0") \
+        or bool(request.headers.get("transfer-encoding"))
+    ctype = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if has_body and ctype != "application/json":
+        raise ApiError(415, "auth.jsonRequired", "the request body must be JSON (Content-Type: application/json)")
+
+
 def _sso_max_age() -> float:
     """3.6.5: vârsta absolută maximă (secunde) a sesiunii unui cont legat de SSO; 0 = fără."""
     return float(config.OIDC_SESSION_MAX_HOURS or 0) * 3600

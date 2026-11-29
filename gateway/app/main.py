@@ -407,6 +407,7 @@ async def no_credentials_in_url(request: Request, call_next):
     # subdomeniile de forward (ex. Grafana, cu propriul /api/) nu trec pe aici.
     try:
         security.refuse_credentials_in_url(request)
+        security.refuse_cross_site_auth(request)      # audit 2026-11-29 #8
     except ApiError as e:
         return await _api_error_handler(request, e)
     return await call_next(request)

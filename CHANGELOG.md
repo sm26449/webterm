@@ -10,6 +10,11 @@ back.
 ## [Unreleased]
 
 ### Security
+- **Another website can no longer send sign-in requests in your browser.** The sign-in, first-run
+  setup and passkey sign-in endpoints accepted form-like posts from any page, so a malicious site
+  could sign a visitor in to an attacker's account or lock the visitor's IP out for 15 minutes with
+  a few wrong passwords. These requests are now refused when they come from another site, and
+  their body must be JSON. Scripts that call the API without an `Origin` header are unaffected.
 - **Revoking a live share link while a guest is joining keeps the guest out.** Without encrypted
   recordings, a revocation that arrived during the few moments a guest was attaching left the guest
   connected until the next check a minute later. The link is now read again right before the guest
