@@ -196,6 +196,49 @@ async def main():
     security.record_login_success("203.0.113.77", security.login_key("low@b.co"))
     check("M3: un passkey pe ALT cont nu le şterge nici el", len(security._ip_fails.get("203.0.113.77", [])) == 1)
 
+    # ── audit 3.9.1, M6: `app.admin unlock-login` — calea break-glass independentă de istoric ──
+    import argparse
+    from app import admin
+    reset()
+    security._acct_recent_ip.clear()
+    acct = security.login_key("a@b.co")
+    hard = "login-hard:" + acct[6:]
+    for _ in range(security._HARD_MAX_FAILS):
+        security.record_login_failure(hard)
+    for _ in range(security._IP_MAX_FAILS):
+        security.record_login_failure(acct)
+    async with client(ip="198.51.100.250", headers={}) as c:
+        r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
+    check("M6: cont sub plafonul dur, IP nou, parola corectă → 429", r.status_code == 429, r.status_code)
+    await admin.cmd_unlock_login(argparse.Namespace(email="a@b.co", ip=None))
+    security._unlock_seen.clear()
+    async with client(ip="198.51.100.250", headers={}) as c:
+        r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
+    check("M6: după `unlock-login` → 200 de pe acelaşi IP nou", r.status_code == 200, r.text[:120])
+    row = await db.fetchone("SELECT detail FROM audit_log WHERE path='/admin/unlock-login'")
+    check("M6: comanda e în jurnalul de audit", row is not None and "a@b.co" in row["detail"])
+    # marcajul se aplică o singură dată: încă un plafon dur → refuz din nou
+    for _ in range(security._HARD_MAX_FAILS):
+        security.record_login_failure(hard)
+    security._unlock_seen.clear()
+    async with client(ip="198.51.100.251", headers={}) as c:
+        r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
+    check("M6: marcajul se aplică o dată (plafonul dur atins din nou → 429)", r.status_code == 429, r.status_code)
+    # --ip: lockout-ul per IP al adresei (ieşire comună) + scutire de plafonul dur
+    reset()
+    for _ in range(security._IP_MAX_FAILS):
+        security.record_login_failure("203.0.113.99")
+    for _ in range(security._HARD_MAX_FAILS):
+        security.record_login_failure(hard)
+    await admin.cmd_unlock_login(argparse.Namespace(email="a@b.co", ip=["203.0.113.99"]))
+    security._unlock_seen.clear()
+    async with client(ip="203.0.113.99", headers={}) as c:
+        r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
+    check("M6: --ip şterge lockout-ul adresei şi pe cel al contului → 200", r.status_code == 200, r.text[:120])
+    await db.execute("DELETE FROM app_settings WHERE key=?", security.unlock_setting_key(acct))
+    reset()
+    await db.execute("UPDATE users SET totp_enabled=0 WHERE email='a@b.co'")
+
     # ── #2 TOTP: plafon pe cont ──
     reset()
     uid = (await db.fetchone("SELECT id FROM users WHERE email='a@b.co'"))["id"]

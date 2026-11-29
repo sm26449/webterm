@@ -16,6 +16,7 @@ proces se spune explicit, în loc să se pretindă făcut.
     docker exec -it webterm-app-1 python3 -m app.admin passwd you@example.com
     docker exec -it webterm-app-1 python3 -m app.admin disable-2fa you@example.com
     docker exec -it webterm-app-1 python3 -m app.admin logout-all you@example.com
+    docker exec -it webterm-app-1 python3 -m app.admin unlock-login you@example.com [--ip 203.0.113.7]
     docker exec -it webterm-app-1 python3 -m app.admin roles you@example.com
     docker exec -it webterm-app-1 python3 -m app.admin promote you@example.com
     docker exec -it webterm-app-1 python3 -m app.admin sso-only someone@example.com [--force]
@@ -44,6 +45,8 @@ import asyncio
 import contextlib
 import getpass
 import io
+import ipaddress
+import json
 import os
 import sys
 import time
@@ -360,6 +363,36 @@ async def cmd_disable_2fa(args) -> None:
     print("· revoked: web sessions (log in again with the password)")
 
 
+async def cmd_unlock_login(args) -> None:
+    """3.9.1 (audit M6): the break-glass way past the sign-in limits, independent of the sign-in
+    history. The limits live in the running gateway's memory, so this leaves a marker in the database
+    that the gateway applies at the account's next refused sign-in (within UNLOCK_TTL): the
+    account's 15-minute and 1-hour locks are cleared, and each `--ip` address gets its own lock
+    cleared and is exempt from the 1-hour lock while the marker lasts. A restart clears every limit
+    too; this works without one."""
+    user = await _find(args.email)
+    ips = []
+    for ip in args.ip or []:
+        try:
+            ips.append(str(ipaddress.ip_address(ip.strip())))
+        except ValueError:
+            print("not an IP address: %s" % ip, file=sys.stderr)
+            raise SystemExit(2)
+    acct = security.login_key(user["email"])
+    await db.set_setting(security.unlock_setting_key(acct), json.dumps({"t": time.time(), "ips": ips}))
+    await db.execute(
+        "INSERT INTO audit_log(ts, actor, ip, method, path, status, detail, actor_id, via)"
+        " VALUES(?,?,?,?,?,?,?,?,?)", time.time(), "admin-cli", "-", "CLI", "/admin/unlock-login", 200,
+        "sign-in limits of %s cleared from the server%s" % (user["email"],
+                                                          (" (addresses: %s)" % ", ".join(ips)) if ips else ""),
+        user["id"], "cli")
+    print("✓ sign-in limits of %s will be cleared at its next sign-in attempt, within %d minutes"
+          % (user["email"], security.UNLOCK_TTL // 60))
+    if ips:
+        print("· and for %s: that address's own lock, plus an exemption from the 1-hour limit" % ", ".join(ips))
+    print("· sign in now; if someone keeps guessing, the limits apply again after the reset")
+
+
 async def cmd_logout_all(args) -> None:
     user = await _find(args.email)
     await _revoke_everything(user["id"], "requested")
@@ -462,7 +495,8 @@ async def cmd_vacuum(_args) -> None:
 # comandă doar-DB nu poate scrie peste un DB pe jumătate înlocuit; cu gateway-ul pornit normal
 # lacătul e liber şi break-glass-ul rămâne online (`.lock` nu e atins).
 NEEDS_LOCK = frozenset(("vacuum",))
-DB_ONLY = frozenset(("passwd", "disable-2fa", "logout-all", "promote", "sso-only", "enable"))
+DB_ONLY = frozenset(("passwd", "disable-2fa", "logout-all", "promote", "sso-only", "enable",
+                     "unlock-login"))
 
 
 def _writer_lock(cmd: str):
@@ -518,6 +552,10 @@ async def main() -> None:
     p.add_argument("email")
     p = sub.add_parser("logout-all", help="kill every web session and share link of the account")
     p.add_argument("email")
+    p = sub.add_parser("unlock-login", help="clear the account's sign-in locks (break-glass; the "
+                                            "gateway applies it at the next attempt)")
+    p.add_argument("email")
+    p.add_argument("--ip", action="append", help="also clear this address's lock (repeatable)")
     p = sub.add_parser("roles", help="show the account's role bindings")
     p.add_argument("email")
     p = sub.add_parser("promote", help="make the account Owner over all hosts (break-glass)")
@@ -564,6 +602,7 @@ async def main() -> None:
     try:
         fn = {"list": cmd_list, "passwd": cmd_passwd,
               "disable-2fa": cmd_disable_2fa, "logout-all": cmd_logout_all,
+              "unlock-login": cmd_unlock_login,
               "roles": cmd_roles, "promote": cmd_promote,
               "sso-only": cmd_sso_only, "enable": cmd_enable,
               "vacuum": cmd_vacuum}[args.cmd]

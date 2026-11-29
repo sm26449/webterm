@@ -149,6 +149,7 @@ docker exec -it webterm-app-1 python3 -m app.admin list
 docker exec -it webterm-app-1 python3 -m app.admin passwd you@example.com
 docker exec -it webterm-app-1 python3 -m app.admin disable-2fa you@example.com
 docker exec -it webterm-app-1 python3 -m app.admin logout-all you@example.com
+docker exec -it webterm-app-1 python3 -m app.admin unlock-login you@example.com [--ip 203.0.113.7]
 docker exec -it webterm-app-1 python3 -m app.admin roles you@example.com
 docker exec -it webterm-app-1 python3 -m app.admin promote you@example.com
 ```
@@ -178,6 +179,17 @@ never passed on the command line, so it stays out of your shell history.
 The SQL remains here for the case where the container will not start.
 
 Work down this list; stop at the first one that applies.
+
+**The password is right but sign-in answers "too many attempts" (429).** Someone is guessing
+your password, or you mistyped it often. The 15-minute limit lets the correct password through;
+the 1-hour per-account limit (50 wrong passwords) does not, except from an address the account
+has signed in from at least three times over more than a day (IPv6: the same /64), and the
+per-address limit (5) blocks everyone behind that address, including a shared office or VPN exit.
+`unlock-login` clears the account's limits from the server; add `--ip <your address>` to clear
+that address's limit too and exempt it from the 1-hour limit for 15 minutes. The gateway applies
+it at your next attempt (within 15 minutes), once; if the guessing goes on, the limits fill up
+again, so sign in right away and change the password. Restarting the app container clears every
+limit as well (they live in memory).
 
 **You still have a passkey.** Use it. A passkey login issues the session directly — it needs
 neither the password nor a 2FA code (it *is* the stronger factor). Once in, set a new password

@@ -415,7 +415,8 @@ def test_exclusion():
           all(admin._writer_lock(c) is None for c in ("list", "roles", *admin.DB_ONLY)))
     check("doar vacuum cere lock-ul; break-glass-ul doar-DB e complet",
           set(admin.NEEDS_LOCK) == {"vacuum"}
-          and set(admin.DB_ONLY) == {"passwd", "disable-2fa", "logout-all", "promote", "sso-only", "enable"})
+          and set(admin.DB_ONLY) == {"passwd", "disable-2fa", "logout-all", "promote", "sso-only", "enable",
+                                       "unlock-login"})
     bootkeys.release()
     lk = admin._writer_lock("vacuum")
     check("cu gateway-ul oprit, vacuum ia lock-ul", lk is not None)

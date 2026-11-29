@@ -41,6 +41,14 @@ This release tightens several rules; read these before upgrading.
   guests); each user unlocks with their own second factor.
 - **Changing your password ends only your own share links, replay links and port-forward
   tickets**, not every account's. *Revoke all* by an Owner still ends every link in the instance.
+- **The 1-hour per-account sign-in limit and its break-glass exemption.** After 50 wrong passwords
+  in an hour the account refuses even the correct password, except from an address it has signed
+  in from at least three times over more than a day. That history is read from the existing
+  sign-in records, so most usual addresses are exempt from the first day; IPv6 networks (/64) are
+  recorded only from 3.9.1 on, so someone whose IPv6 address rotates may not be exempt yet. A
+  shared exit address (office, VPN) locked by the per-address limit blocks everyone behind it.
+  If you are locked out, run `python3 -m app.admin unlock-login you@example.com [--ip <address>]`
+  on the server (RUNBOOK §5), or restart the app container.
 
 ### Security
 - **Blocked addresses cannot be smuggled in another notation.** An IPv4 written as one number,
@@ -58,8 +66,9 @@ This release tightens several rules; read these before upgrading.
 - **The per-account sign-in limit now holds for its full hour**, the account owner is alerted when
   it trips, and addresses the account regularly signs in from stay exempt (an established address
   from the sign-in history, which survives restarts and upgrades; IPv6 counted by its /64 network),
-  so an attacker cannot lock the owner (or the break-glass account) out. A passkey sign-in or a host test no longer clears another
-  account's failed attempts.
+  so an attacker cannot easily lock the owner (or the break-glass account) out; for the remaining
+  cases (a new network, a shared exit address) `app.admin unlock-login` clears the limits from the
+  server. A passkey sign-in or a host test no longer clears another account's failed attempts.
 - **The sign-in limits also hold for requests sent all at once.** Each limit was checked before
   the password was verified and the failure counted after it, so dozens of wrong passwords sent at
   the same moment all got through (40 from one address, where the limit is 5). Every attempt now

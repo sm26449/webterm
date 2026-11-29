@@ -1077,7 +1077,7 @@ async def breakglass_ip_ok(account: str, user_id: Optional[int], ip: str) -> boo
     repornire — inclusiv la upgrade-ul care aduce plafonul —, deci contează şi locurile STABILITE
     din `seen_logins` (aceeaşi regulă ca alertele de login nou: ≥3 login-uri, mai vechi de o zi),
     pe adresa exactă sau, pentru IPv6, pe /64 (review 3.9.1, M-1)."""
-    if account_known_ip(account, ip):
+    if account_known_ip(account, ip) or admin_unlock_ip(account, ip):
         return True
     if not user_id:
         return False
@@ -1089,6 +1089,64 @@ async def breakglass_ip_ok(account: str, user_id: Optional[int], ip: str) -> boo
                                 user_id, sha256_hex(k))
         return _established(row)
     return False
+
+
+# ── Deblocarea de pe server (`python3 -m app.admin unlock-login`, audit 3.9.1 M6) ──
+# Contoarele de login trăiesc în memoria gateway-ului; CLI-ul e alt proces, deci lasă un marcaj în
+# DB (`app_settings`, cheia de mai jos), iar gateway-ul îl citeşte DOAR când o poartă refuză. Marcajul
+# e valabil UNLOCK_TTL şi se aplică O dată: şterge lockout-urile moale şi dur ale contului (şi
+# lockout-ul per IP al adreselor date cu --ip). Adresele date cu --ip sunt, cât ţine marcajul, şi
+# scutite de plafonul dur (ca un loc stabilit, INV-07). Calea break-glass independentă de istoricul de
+# login: cine are shell pe server o poate folosi, cine n-are nu-l poate scrie.
+UNLOCK_TTL = 900
+_unlock_applied: dict = {}      # cont -> marcajul deja aplicat
+_unlock_seen: dict = {}         # cont -> ultima citire (cel mult una la 2 s, sub o furtună de refuzuri)
+_unlock_ips: dict = {}          # cont -> adresele date cu --ip la marcajul aplicat
+
+
+def unlock_setting_key(account: str) -> str:
+    return "login_unlock:" + account[6:]
+
+
+async def _admin_unlock(account: str) -> Optional[dict]:
+    now = time.time()
+    if now - _unlock_seen.get(account, 0) < 2:
+        return None
+    _unlock_seen[account] = now
+    if len(_unlock_seen) > 4096:
+        _unlock_seen.clear()
+    raw = await db.get_setting(unlock_setting_key(account))
+    if not raw:
+        return None
+    try:
+        d = json.loads(raw)
+        t = float(d["t"])
+        ips = [str(x) for x in d.get("ips", [])][:16]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if now - t > UNLOCK_TTL:
+        return None
+    return {"t": t, "ips": ips}
+
+
+async def apply_admin_unlock(account: str, ip: str) -> bool:
+    """Aplică marcajul CLI-ului (o dată). True = s-a şters ceva, apelantul re-evaluează porţile."""
+    d = await _admin_unlock(account)
+    if d is None or _unlock_applied.get(account) == d["t"]:
+        return False
+    _unlock_applied[account] = d["t"]
+    _unlock_ips[account] = set(d["ips"])
+    for k in [account, "login-hard:" + account[6:]] + d["ips"]:
+        _ip_fails.pop(k, None)
+        _ip_locked.pop(k, None)
+    log.warning("login locks of an account cleared by `app.admin unlock-login`")
+    return True
+
+
+def admin_unlock_ip(account: str, ip: str) -> bool:
+    """Adresa a fost dată cu `--ip` la un marcaj încă valabil (scutire de plafonul dur)."""
+    d_t = _unlock_applied.get(account)
+    return bool(d_t) and time.time() - d_t < UNLOCK_TTL and ip in _unlock_ips.get(account, ())
 
 
 def record_login_success(ip: str, account: Optional[str] = None) -> None:

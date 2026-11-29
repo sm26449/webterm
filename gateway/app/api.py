@@ -345,6 +345,9 @@ async def login(request: Request, response: Response):
         raise ApiError(400, "auth.badCredentials", "wrong email or password")
     ip = security.client_ip(request)
     allowed, retry = security.login_allowed(ip)
+    # M6 (audit 3.9.1): deblocarea de pe server (`app.admin unlock-login --ip`) — citită DOAR la refuz
+    if not allowed and await security.apply_admin_unlock(security.login_key(creds.email), ip):
+        allowed, retry = security.login_allowed(ip)
     if not allowed:
         edgeguard.note_web_refusal("login_locked", ip)     # încercare în timpul lockout-ului (3.6.38)
         # Lockout: NU marcăm actorul şi NU scriem rând de audit (429 fără actor e picat în
@@ -385,6 +388,15 @@ async def _login_attempt(request: Request, response: Response, creds, ip: str, r
         hold.add(acct_hard)
     # INV-07: IP-ul de pe care ACEST cont s-a autentificat recent nu e blocat de plafonul dur —
     # Ownerul (break-glass) intră de la el chiar cât un atacator îi ţine contul sub asediu
+    if not hard_ok:
+        if await security.apply_admin_unlock(acct, ip):
+            # M6: lockout-urile contului tocmai au fost şterse de pe server — re-evaluăm, sincron
+            acct_ok = security.login_allowed(acct)[0]
+            hard_ok = security.login_allowed(acct_hard)[0]
+            if acct_ok:
+                hold.add(acct)
+            elif hard_ok:
+                hold.add(acct_hard)
     if not hard_ok:
         urow = await db.fetchone("SELECT id FROM users WHERE email=?", creds.email.strip().lower())
         if not await security.breakglass_ip_ok(acct, urow["id"] if urow else None, ip):
