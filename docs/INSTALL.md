@@ -1044,7 +1044,7 @@ host scripts hand the work to the gateway's own code, run in the app image
 - **Each host archive is a full copy** of the volume (database, keys, recordings). Budget
   `WEBTERM_BACKUP_KEEP` × the archive size in `WEBTERM_BACKUP_DIR`, ideally on another disk than
   the data volume. Incremental host backups, where a night copies only the recordings that are
-  new, are planned for **3.8.1** (design: [ENCRYPTION-AT-REST.md §12.10.2](design/ENCRYPTION-AT-REST.md#12102-incremental-host-backups-backup-sets-wtbs1-38-step-a)).
+  new, are planned for **3.9.x** (design: [ENCRYPTION-AT-REST.md §12.10.2](design/ENCRYPTION-AT-REST.md#12102-incremental-host-backups-backup-sets-wtbs1-39x)).
 - **Recordings dominate the size.** Encrypted recordings are compressed before encryption, so an
   archive is close to a gzip of the plaintext (terminal output usually shrinks 10–15×); without
   compression (`WEBTERM_TX_COMPRESS=0`), or with recordings encrypted by an early 3.8 build that the

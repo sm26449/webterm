@@ -19,7 +19,7 @@ implementation notes of every PR; §12 is normative and wins over any earlier wo
 | Erasure journal `WTJ1`, off-host attestation (SFTP / FTPS only), quarantine, Owner recovery / release, conflict resolution, retiring a destination | implemented (Owner panel in Settings → Backup, and the API) | §12.5, §12.11.4, §12.11.8 |
 | Control socket for host backups of a running gateway with encrypted recordings | implemented | §12.11.3 |
 | Downgrade guard in `deploy.sh` / `rollback.sh` / `upgrade.sh` | implemented | §12.9, INV-14 |
-| Incremental host backups (backup sets `WTBS1`) | **planned for 3.9.x**, design (owner answers recorded) | §12.10.2 |
+| Incremental host backups (backup sets `WTBS1`) | **planned for 3.9.x**, design revision 2 (review dispositions, owner answers) | §12.10.2 |
 | The database file (SQLCipher) | **not in 3.8.0**; phase 2 after its supply-chain gate | §7 |
 | `agent-signing.key`, `vapid.key`, `setup-token` under the keyring | **not in 3.8.0**: plain files in the volume (the signing pair travels inside the encrypted `WTS1` of every backup) | §10 |
 | Master key rotation command, recovery-kit export (UI / CLI) | **not in 3.8.0** | §3.3, §11 |
@@ -1598,303 +1598,474 @@ chunk, so a different file is refused before anything is published. WTBK1 and 3.
 still read whole (≤ 2 GiB, as before): every WTBK1 written by earlier 3.8 release candidates
 restores unchanged.
 
-### 12.10.2 Incremental host backups: backup sets `WTBS1` (3.8, step A)
+### 12.10.2 Incremental host backups: backup sets `WTBS1` (3.9.x)
 
-Normative design, **no code yet: planned for 3.9.x** (3.8.0 ships the single-file host archive of
-§12.10.1, a full copy of the volume every night). Host path only (`scripts/backup.sh` → `hostops`, `restore.sh`).
-The in-app routes (download, scheduled `.wts`, cloud / SFTP / FTPS upload, pre-restore safety copy)
-and the single-file host archive of §12.10.1 stay byte for byte as they are. Where §12.10.1 or
-§12.11.3 differ for a set, this section wins.
+Normative design, revision 2 (after the independent review of 2026-11-29, dispositions at the end).
+**No code yet: planned for 3.9.x.** 3.9.0 ships the single-file host archive of §12.10.1, a full
+copy of the volume every night. Host path only (`scripts/backup.sh`, `scripts/restore.sh`,
+`hostops`). The in-app routes (download, scheduled `.wts`, cloud / SFTP / FTPS upload, pre-restore
+safety copy) and the single-file host archive stay byte for byte as they are. Where §12.10.1 or
+§12.11.3 differ for a set, this section wins; the owner answers at its end win over this section.
 
-*Why.* The nightly host archive copies every recording. A sealed WTX generation never changes
-(§12.11.0: never renamed, truncated or rewritten; only `retire` removes it), so after the first
-night almost every byte copied is a copy already held. Production: 274 recordings, ~4 GB before
-recompaction (§12.11.14), `WEBTERM_BACKUP_KEEP=2`, the destination on the volume's filesystem: two
-full copies of every recording, rewritten every night.
+*Why.* A sealed WTX generation never changes (§12.11.0: never renamed, truncated or rewritten; only
+`retire` removes it), so after the first night almost every byte a host archive copies is a copy
+it already holds. Production (2026-11): 274 recordings, a few GB, `WEBTERM_BACKUP_KEEP=2`, the
+backup directory on the volume's filesystem: two full copies of every recording, rewritten nightly.
 
-**Model (decision).** A **backup set**: a content-addressed store of sealed generations plus, per
-night, one **self-contained index archive** that references them. Rejected: full + incremental
-chain (restore must replay a chain, retention must keep a full and every link, one bad link breaks
-every later backup, and erasure would have to be reasoned per link). Properties of the chosen model:
+**Scope of the first version (L1).** Local only. backup.sh never mirrors a set: with any off-host
+destination configured (`WEBTERM_BACKUP_RSYNC`, `_FTPS` or `_REMOTE`) it writes the single-file
+archive and says why. No single-file export of an index (later, if asked: a downgrade first takes
+one `WEBTERM_BACKUP_LAYOUT=single` backup). No hash cache (owner answer 4).
 
-- Every index is a complete backup on its own: DB, keys, journal, every non-sealed generation inline,
-  and the exact list (gen id, SHA-256, length) of the sealed generations it needs. Restore = one
-  index + the objects it names, verified before anything is applied; no other index is read.
-- Objects are immutable and named by content (gen id + SHA-256). An object is kept while **any**
-  retained index references it, and deleted after that by a garbage collection that only needs the
-  references. Deleting an index never breaks another one.
-- Only **sealed** generations become objects. Live and recovered generations, legacy plaintext, the
-  DB, `keys.wtk`, the signing pair and `erasures.wtj` stay members of the index, as today.
-- Step A saves writes and space, not reads: the gateway's verify pass still reads and checks every
-  generation each night (§12.11.3 step 3; it also computes the SHA-256 the index records). A hash
-  cache that skips unchanged sealed generations is out of scope (owner question 4 below).
+**Model.** A **backup set** = a content-addressed store of sealed generations plus, per committed
+run, one **self-contained index** that references them. Rejected: full + incremental chain (restore
+replays links, one bad link breaks every later backup, erasure per link). Properties:
+
+- An index is a complete backup on its own: DB, keys, journal, every non-sealed generation inline,
+  and the exact list (gen id, SHA-256, length) of the sealed generations it needs. A restore reads
+  one index and the objects it names; no other index.
+- Objects are immutable, named by gen id + SHA-256 of the generation file, never reused by sid,
+  plaintext equality or a shortened hash. An object lives while a **retained** index references it.
+- Only **sealed** generations become objects. Live and recovered generations (with their captured
+  prefix), legacy plaintext, the DB, `keys.wtk`, the signing pair and `erasures.wtj` stay index
+  members, as today.
+- Saves writes and space, not reads: the gateway's verify pass still reads every generation each
+  night (§12.11.3 step 3; it also yields the SHA-256 the index records).
+
+**Trust boundaries.**
+
+- **Restore authority** = the index's WTS1, authenticated under the master key (MK). The passphrase
+  layers (index, objects, refs) give confidentiality and transport integrity only.
+- **Retention authority** = the passphrase. Refs (`WTBR1`) are MACed under it so rotation and GC
+  never need the MK. A passphrase holder can therefore forge refs and make GC keep or delete
+  objects: an availability risk only (a restore never trusts refs), the same as that holder deleting
+  files, and caught by the weekly whole-set verification (manifest external list ≠ refs).
+- **Live key boundary (H2).** While the app runs, the only process that opens keys is the
+  gateway. The set writer is a keyless helper that talks to the gateway's control socket; it holds
+  the passphrase, never the MK, keys.wtk or any data file.
 
 #### Layout
 
 ```
-WEBTERM_BACKUP_DIR/                         (0700, as today; single-file archives keep living here)
-  webterm-<stamp>.wtbk | .tar.gz(.enc)      single-file archives (fallback, older runs)
-  .webterm-backup.lock                      flock: set writer exclusive, set restore shared
-  set-<set_id hex32>/                       one backup set (0700)
-    SET                                     WTBS1 set header (below)
-    webterm-<stamp>.wtbi                    index archive: WTBK2 with content = 2 (below)
-    webterm-<stamp>.wtbr                    references of that index: WTBR1 (below)
-    objects/<gg>/<gen hex32>.<sha256 hex64>.wtbo    sealed generation, WTBO1; gg = first 2 hex of gen
-    .tmp/                                   writer temporaries (O_EXCL, deleted on every exit path)
+WEBTERM_BACKUP_DIR/                       0700; single-file archives keep living here
+  webterm-<stamp>.wtbk | .tar.gz(.enc)    single-file archives (layout single, older runs)
+  .webterm-backup.lock                    flock (below); created once, never rotated or replaced
+  set-<set_id hex32>/                     one backup set, 0700
+    SET                                   WTBS1 set header
+    idx-<seq %012d>-<run_id hex32>.wtbi   index: WTBK2, content 2
+    idx-<seq %012d>-<run_id hex32>.wtbr   refs of that index: WTBR1 (its commit record)
+    objects/<gg>/<gen hex32>.<sha256 hex64>.wtbo    WTBO1; gg = first 2 hex of the gen id
+    objects/.bad/<object name>.<run_id hex32>       quarantined damaged objects
+    .tmp/                                 writer temporaries
 ```
 
-Every file is created 0600 with `O_EXCL|O_NOFOLLOW` and opened relative to the set's directory fd;
-a symlink, a non-regular file or a name outside these patterns anywhere in the set is refused by
-every reader and never deleted by GC (named in the report instead). Generation files of the volume
-are **never** hardlinked or reflinked into the store (the reader's `st_nlink == 1` rule, §12.11.0,
-and the outer layer below make the bytes differ anyway).
+Every file is created 0600 with `O_EXCL|O_NOFOLLOW`, relative to its directory fd; every published
+name is published **without replacement** (link + unlink of the temp, as §12.10.1; never `rename`
+over a name). A symlink, a non-regular file or a name outside these patterns is refused by every
+reader, named in host health, and **never deleted**, including by a whole-set deletion. Volume
+generation files are never hardlinked or reflinked into the store. `seq` (decimal, 12 digits) is
+the commit order, `run_id` 16 random bytes; neither is a clock reading.
 
-#### Formats (integers little-endian unless marked BE; vectors in the appendix "v3")
+#### Formats (byte-exact; vectors in the appendix "v3")
 
-**`SET` (WTBS1, 100 B):** `"WTBS1" | ver u8 = 1 | kdf u8 = 1 (scrypt) | log2_n u8 | r u8 | p u8 |
-reserved 2 B = 0 | set_id 16 B | installation_id 16 B | created u64 ms | salt 16 B | mac 32 B`,
-`mac = HMAC-SHA-256(HKDF(K_set, "wt/v1/wtbs-hdr"), all bytes before)`, `K_set = scrypt(passphrase,
-salt, N, r, p, 32 B)` with the writer parameters and the reader limits of WTBK2 (§12.10.1), checked
-before the KDF. One scrypt per run, not per object. `set_id`, `salt`: random at set creation.
+**Common.** Integers little-endian unless marked BE. Passphrase = the exact UTF-8 bytes of
+`WEBTERM_BACKUP_PASSPHRASE` (no normalization, as WTBK2). `scrypt(pw, salt, N = 2^log2_n, r, p,
+32 B)` with the writer parameters (log2_n 16, r 8, p 1) and the reader limits of WTBK2 (log2_n
+15–20, 128·r·N ≤ 256 MiB, p ≤ 4) checked **before** the KDF. `HKDF(ikm, info)` = HKDF-SHA-256, salt
+= 32 zero bytes, 32 B output; `derive(k, L)` = `HKDF(k, L ‖ 0x00)` (keyring.derive). Randomness:
+`secrets.token_bytes` only. **Chunk layer** (WTBK2's, exposed by `wtbk.py` as one primitive with the
+key, nonce prefix and header MAC as parameters, never copied): n = max(1, ⌈L / 2^20⌉) chunks;
+chunk i = AES-256-GCM(key, nonce = prefix ‖ i u32 BE, AAD = hdr_mac ‖ i u32 BE ‖ final u8 (1 only
+for i = n − 1)) of plaintext bytes [i·2^20, min((i+1)·2^20, L)); nothing after chunk n − 1; L <
+2^52. A zero-length plaintext is one empty final chunk. File length = header + MAC + L + 16·n,
+checked against `fstat` before any chunk is read.
+
+**`SET` (WTBS1, 100 B):** `"WTBS1" | ver u8 = 1 | kdf u8 = 1 | log2_n u8 | r u8 | p u8 | reserved
+2 B = 0 | set_id 16 B | installation_id 16 B | created u64 (UTC ms) | salt 16 B | mac 32 B`; `K_set =
+scrypt(pw, salt, …)`, `mac = HMAC-SHA-256(derive(K_set, "wt/v1/wtbs-hdr"), the 68 bytes before)`.
+One scrypt per run for the whole set. `set_id`, `salt` random at creation.
 
 **Object (WTBO1):** header `"WTBO1" | ver u8 = 1 | chunk_log2 u8 = 20 | reserved u8 = 0 | set_id
-16 B | gen_id 16 B | sha256 32 B | plain_len u64 | obj_salt 16 B` (96 B), then `hdr_mac 32 B =
-HMAC-SHA-256(HKDF(K_obj, "wt/v1/wtbo-hdr"), header)`, then the WTBK2 chunk layer unchanged (§12.10.1:
-1 MiB chunks, AES-256-GCM, `AAD = hdr_mac ‖ i u32 BE ‖ final u8`, nothing after the last chunk) with
-`key = HKDF(K_obj, "wt/v1/wtbo-body")`, `nonce = 8 zero bytes ‖ i u32 BE`. `K_obj = HKDF(K_set,
-"wt/v1/wtbo" ‖ set_id ‖ obj_salt)`; `obj_salt` random per object write, so the key is unique per
-file and a rewrite after a crash never reuses a key. Plaintext = exactly the generation's
-`phys_len` bytes; `sha256` = their SHA-256; the file name repeats `gen_id` and `sha256` and must
-match the header. The codec is `wtbk.py`'s chunk layer, shared, not copied.
+16 B | gen_id 16 B | sha256 32 B | plain_len u64 | obj_salt 16 B` (96 B), `hdr_mac =
+HMAC-SHA-256(derive(K_obj, "wt/v1/wtbo-hdr"), header)` (32 B), then the chunk layer with `key =
+derive(K_obj, "wt/v1/wtbo-body")`, prefix = 8 zero bytes. `K_obj = HKDF(K_set, "wt/v1/wtbo" ‖ 0x00
+‖ set_id ‖ obj_salt)`; `obj_salt` random per write, so each file has its own key and the fixed
+prefix never repeats a (key, nonce). Plaintext = exactly the generation file's `phys_len` bytes;
+`sha256` = their SHA-256; the name must repeat `gen_id` and `sha256`. Length = 128 + L + 16·n.
 
-**References (WTBR1):** `"WTBR1" | ver u8 = 1 | reserved 2 B = 0 | set_id 16 B | index_sha256
-32 B | count u32 | count × (gen_id 16 B | sha256 32 B | plain_len u64)`, sorted by gen_id, unique,
-then `mac = HMAC-SHA-256(HKDF(K_set, "wt/v1/wtbr"), all bytes before)`. `index_sha256` = SHA-256 of
-the `.wtbi` file. Refs exist so retention and GC need only the passphrase (never the master key);
-they are not the restore's authority (the index is).
+**Refs (WTBR1):** `"WTBR1" | ver u8 = 1 | reserved 2 B = 0 | set_id 16 B | run_id 16 B | seq u64 |
+created u64 (UTC ms) | index_sha256 32 B | index_len u64 | count u32` (100 B), `count × (gen_id 16
+B | sha256 32 B | plain_len u64)` sorted by gen_id, unique, then `mac = HMAC-SHA-256(derive(K_set,
+"wt/v1/wtbr"), all bytes before)`. `index_sha256` / `index_len` = of the whole `.wtbi` file; `seq`
+and `run_id` must equal the name. Bounds before reading entries: count ≤ 2^20, file size = 132 +
+56·count. Cleartext on purpose (see "Metadata").
 
-**Index (`.wtbi`):** a WTBK2 (§12.10.1) whose header has `content u8 = 2`: the inner WTS1 carries
-content manifest `wts-content-3` = `wts-content-2` (§12.11.3) + generation state `external`
-(`{gen, phys_len, sha256}`, never a member) + `set: {set_id, external_count, external_bytes}`.
-`unpacked_len` stays the size of the inner tar (members only). The manifest is bound under the
-master key like every WTS1 manifest; its `external` entries must equal the refs entries exactly
-(same set, same sha256 and length) and `set_id` must equal `SET`'s and every object's. A generation
-is `external` iff its pair is `included` and its state in the authentic descriptor of the VACUUM
-copy is `sealed`; everything else follows §12.11.3 unchanged.
+**Index (`.wtbi`):** a WTBK2 (§12.10.1) with `content u8 = 2`. Its WTS1 carries content manifest
+`wts-content-3` = `wts-content-2` (§12.11.3) + generation state `external` (`{gen, phys_len,
+sha256}`, never a member) + `set: {set_id, run_id, external_count, external_bytes}` (the ids
+the helper sent in `snapshot.start`), all under the MK like every WTS1 manifest. A generation is
+`external` iff its pair is `included` and its descriptor state in the VACUUM copy is `sealed`;
+everything else follows §12.11.3. `unpacked_len` = the inner tar's size (members only). The
+manifest's `external` list must equal the refs entries.
+
+**Restore bundle (WTBK2 `content u8 = 3`, transient, never kept):** plaintext `"WTBM1" | ver u8 =
+1 | reserved 2 B = 0 | set_id 16 B | run_id 16 B | wts_len u64 | count u32` (52 B), `count ×
+(gen_id | sha256 | plain_len)` as WTBR1, then the index's WTS1 (`wts_len` B), then each object's
+plaintext in that order. Header `unpacked_len` = index `unpacked_len` + Σ plain_len (what the
+materialized tree holds). Fresh salt and prefix per bundle.
+
+**Who accepts which content byte (M6).** Every existing reader (in-app restore, `hostops verify` /
+`stage-restore` on a non-set input, 3.8 / 3.9.0 images) keeps `content = 1` only and refuses 2 and 3
+at the header, before the KDF. `content = 3` is accepted only by `hostops verify` and
+`stage-restore` (the bundle route); `content = 2` only by the set reader (bundle builder,
+verification). A `wts-content-3` manifest outside a bundle is refused (`index-without-set`).
+
+#### Metadata visible without the passphrase (leakage contract, M7)
+
+| Visible to whoever reads the backup directory | single file | set |
+|---|---|---|
+| total size, run times | yes | yes |
+| each sealed generation: gen id (= the volume's file name), SHA-256 of its (RK-encrypted) bytes, length ≈ compressed size, first-backed-up time | no | yes (object names, sizes, mtimes) |
+| exact membership, count and bytes of each index | no | yes (WTBR1 entries, cleartext, MACed) |
+| when a generation stops being referenced (erasure, purge, recompaction: indistinguishable) | no | yes (successive refs / GC) |
+| sid, kind, created time, contents, DB | no | no (inside WTBO1 / the index, and under RK / MK) |
+| installation id; linkage between sets of the same installation (a new set after a passphrase change repeats the gen ids and digests) | no | yes |
+
+The passphrase hides object bytes, not this metadata, and does not authenticate a recording (only
+the MK path does). The same facts are visible to whoever reads the volume (§2 N4); sealed objects
+never change, so repeated observation adds nothing to the §12.11.14 length oracle (live generations
+stay inside the index). The operator guide states the table. Keyed object names are a later option.
 
 #### Writer
 
-`hostops backup --set DIR` (in the app image, the backup directory mounted at `DIR`), under
-`.webterm-backup.lock` exclusive (non-blocking: taken → refused, exit 3) and backup.sh's lifecycle
-lock as today.
+`hostops set-backup --set DIR`, started by backup.sh in the app image, under backup.sh's
+`.deploy.lock` and the set lock (below).
 
-- *Live app:* the snapshot is the gateway's (§12.11.3, the "never read a live volume directly" rule
-  stands). The helper runs as `docker run` of the app image, `--network none`, `--user` the gateway
-  uid, with the backup directory mounted rw and the data volume mounted **read-only, only to reach
-  the control socket** (SHOULD be `volume-subpath=.ctl` where the engine supports it); it opens
-  nothing else under `/data` (a test asserts it). If the real-container test shows the socket cannot
-  be reached through a read-only mount, the implementation stops and returns here: a second
-  container never gets the live volume read-write.
-- *App stopped:* as today (`docker run`, boot lock, `backup_snapshot` in process); the backup
-  directory is mounted as well.
+- **Live app (socket only):** `docker run --rm --network none --user <gateway uid>` with the backup
+  directory rw and **only `DATA_DIR/.ctl`** mounted read-only (`--mount type=volume,…,
+  volume-subpath=.ctl,readonly`, or a read-only bind of the volume's mountpoint + `/.ctl` on the
+  local driver). No MK mount, no MK env, no other part of the volume; the env carries the
+  passphrase only. Neither mount possible → single-file archive (`docker exec`, as today) with the
+  reason. Never a live data mount, read-write or otherwise.
+- **App stopped:** as today's stopped route (`docker run`, volume rw, MK, boot lock,
+  `backup_snapshot` in process) plus the backup directory; the same writer with an in-process source
+  implementing the four calls below.
 
-Control socket, two additions (allowlisted keys; a request without them is the rc6 protocol, byte
-for byte): `snapshot.start {…, layout: "set"}` emits only non-external members into the spool and
-answers, besides size / SHA-256 / unpacked, `external: n, external_bytes: b`;
-`snapshot.objects {snap, after, limit ≤ 256}` pages the external list (gen, phys_len, sha256);
-`snapshot.object {snap, gen, offset, length ≤ 1 MiB}` reads an external generation from its
-**pinned** fd, never past `phys_len`. In set layout the pins of external generations last until
-`snapshot.release`, bounded by an object phase of ≤ 60 min in total and ≤ 60 s between requests
-(then the snapshot is aborted, pins released). The barrier is held only in step 1, as today; a
-`retire` deferred by these pins (an erasure meanwhile) runs at release.
+**Control socket additions (H2, M1).** Allowlisted keys; a request without `layout` is today's
+protocol byte for byte.
 
-Order (each step durable before the next; any failure before 5 → nothing published, temporaries
-deleted, exit 3):
+- `snapshot.start {profile: "portable", recordings, layout: "set", set_id, run_id}` (both hex32,
+  required with `layout`): the gateway takes step 1 (barrier, VACUUM INTO, pins), runs the verify
+  pass (every generation `verify_generation_fd` under its RK; the SHA-256 per generation), writes the
+  core spool (all members except externals, `wts-content-3`), and runs `verify_spool` on it in full
+  under the MK, which also checks the manifest's external list equals the verify pass's. Answer:
+  `size, sha256, unpacked` as today + `installation` (hex), `external` (count), `external_bytes`,
+  `external_digest` = SHA-256 of the canonical list (count u32 ‖ entries as WTBR1). The spool
+  admission is today's (estimate + 10 %, half the filesystem, headroom).
+- `snapshot.objects {snap, after: gen hex32 | "", limit 1–256}` → `{items: [[gen, sha256, len]…],
+  more}` in gen order, answer frame ≤ 64 KiB. The helper recomputes `external_digest` over all pages
+  and refuses on a mismatch.
+- `snapshot.object {snap, gen, offset, length 1 B–1 MiB}` → header frame + data frame, like
+  `snapshot.read`. At most **one open object per snapshot**: `offset = 0` opens `gen` through
+  `_open_gen` (ledger inode check; closes any other), every later read must start at the previous
+  end, never past `phys_len`; the bytes are re-hashed and the read that reaches `phys_len` sends its
+  data frame only if the hash equals the verify pass's (else error `changed`, as `gen_chunks`). Only
+  gens of this snapshot's external list, each served at most once from 0 to its end; total served ≤
+  `external_bytes`. One fd at a time, never one per object.
+- `snapshot.release {snap}` as today: the pins drop, retires deferred meanwhile run.
+- Snapshots belong to their connection (another connection's `snap` → error, close). Limits
+  unchanged: the whole pinned lifecycle, from step 1 to release, stays inside `BACKUP_HOLD_SECS`
+  (600 s) **in total** and 60 s between requests; beyond → aborted, pins and spool released, nothing
+  published. Pinning is never extended: an erasure or recompaction retire waits at most as long as
+  for a single-file backup today. A first full copy that does not fit converges over runs (its
+  published objects are reused), reported `incomplete`. Every end (release, abort, timeout,
+  disconnect, worker failure) runs `BackupSnapshot.release` once: the open object fd closed, the
+  pins dropped, the spool and DB copy unlinked.
 
-1. Open or create the set: an existing `set-*` whose `SET` verifies under the passphrase and holds
-   this installation id is the current set; none, a MAC failure (passphrase changed) or another
-   installation → a **new set** (full copy; old sets age out whole, below). A `SET` that is not a
-   valid WTBS1 → new set and a warning.
-2. Snapshot (`snapshot.start` layout `set`); the core spool is streamed into `.tmp/` as a WTBK2
-   content 2, exactly as §12.10.1 wraps it.
-3. **Budget** (exact, before the first object byte): new objects = external entries with no object of
-   that name; need = core + Σ (their plain_len + WTBO overhead) in the backup directory, plus, when
-   it is on the volume's filesystem (`hostops estimate` device rule, unknown = same), the spool and
-   `backup.headroom` of that filesystem (§12.10.1). Short → refused. Every write to the set is
-   metered (`backup.write_budget`) with that reserve.
-4. For each new object: `.tmp/` file, streamed from `snapshot.object`, hashed while written (must
-   equal the listed sha256 and length, else the run fails `backup.changed`), fsync, rename into
-   `objects/<gg>/`, fsync the directory. An object that already exists is never rewritten.
-5. Verify (below, nightly level) the index temp against the set; release the snapshot.
-6. Publish: refs temp → fsync → rename to `webterm-<stamp>.wtbr` → fsync dir; then the index with
-   `ln -T` (as §12.10.1) → fsync dir. Refs are published first, so a crash between the two leaves
-   protected objects and no index (cleaned at the next run), never an index whose objects GC may
-   delete.
-7. Retention and GC (below), only after 6 succeeded.
+The copy is a snapshot **at the DB cut**: an erase during the run removes the live RK but not the
+backup's copy; retention counts from the cut, and the restore's journal recheck decides (below).
 
-`backup.sh` keeps its contract: one host-health record (`archive` = the index name, plus `set`,
-`objects_new`, `bytes_new`, `objects_reused`), exit 0 only after 6. Its early `estimate` check is
-replaced in set mode by the helper's exact check in step 3, still before anything is written to
-the backup directory.
+**Order** (each step durable before the next; any failure before the commit (step 10) → nothing
+committed, the snapshot released, temporaries removed, exit 3):
 
-#### Verification
+1. Set lock exclusive (non-blocking; taken → exit 3). Scan every `set-*/SET` header and every name;
+   an I/O error → exit 3 (never a new set on an unreadable filesystem).
+2. Choose the set (deterministic): exactly one `set-*` whose `SET` MAC verifies → current set; two
+   → refused (ambiguous); none → a new `set_id` (not yet written). A structurally valid set of this
+   installation whose MAC fails (passphrase changed) is **inactive** (Retention); a structurally
+   invalid one is `damaged`: never rotated or deleted, reported until the operator removes it. Draw
+   `run_id`;
+   `seq` = 1 + the highest seq of any `idx-*` name in the current set.
+3. `snapshot.start` (with `set_id`, `run_id`) and `snapshot.objects`, or the in-process source.
+4. Installation check: the answer's `installation` must equal the current set's `installation_id`,
+   and no `set-*` may carry another installation's id → else **refused** ("the backup directory
+   holds another installation's backup set"; a shared directory is not supported).
+5. Startup cleanup of the current set: `.tmp/` entries, an uncommitted index (Retention 1).
+6. **Admission** (before any write, M4): new objects = external entries with no object of that
+   name. Need W = len(index) + Σ len(new objects) + len(refs) + 1 MiB metadata (+ `SET` and the
+   directories of a new set), by the length formulas above. Refused unless free − W ≥ R, R =
+   `backup.headroom` of the backup filesystem, or of the volume's filesystem when they share a device
+   (unknown = shared, as `estimate`). Already-allocated files (the spool) are in `free`, never added
+   again.
+7. Create the set if new: `.tmp/` dir → `SET` → fsync → no-replace publish of `set-<id>/` → fsync
+   `WEBTERM_BACKUP_DIR`. Create `objects/` and each new `<gg>/`, each fsynced in its parent before
+   the first object in it is published.
+8. Index temp in `.tmp/`: the core via `snapshot.read` wrapped as WTBK2 content 2 (the last chunk
+   only after the SHA-256 matched, as today). Each new object (gen order): `.tmp/` file streamed
+   from `snapshot.object`, hashed (must equal sha256 and length), fsync, no-replace publish into
+   `objects/<gg>/`, fsync the shard. An existing object is never rewritten.
+9. `snapshot.release`. The helper then verifies **its finished files from disk** under the
+   passphrase (H2): the index temp in full (header MAC, every chunk, final, EOF) with its plaintext
+   SHA-256 = the gateway's `sha256`; every new object deep (the same + plaintext SHA-256 and length =
+   the attested entry); every reused object shallow (name, regular, header MAC, header fields = the
+   entry, file length = the formula). The digest chain closes the loop: the gateway verified those
+   exact plaintext bytes under the MK / RK, the helper that the files hold them.
+10. Commit: index temp → fsync → no-replace publish `idx-<seq>-<run_id>.wtbi` → fsync dir; refs temp
+    → fsync → no-replace publish `.wtbr` → fsync dir. **The refs file is the commit point.**
+11. Retention and GC (below). 12. The weekly whole-set pass when due (Verification).
 
-- **Nightly** (step 5): the core exactly as §12.10.1 (`preflight_wts`, the staging's acceptance);
-  every object written this run **deep**; every reused object **shallow**: present under its name,
-  regular, header MAC, `set_id` / `gen_id` / `sha256` / `plain_len` equal to the manifest entry,
-  file size consistent with `plain_len`. A failure fails the run.
-- **Deep** (every referenced object): shallow + every chunk tag, the final chunk, nothing after it,
-  SHA-256 of the plaintext, then `verify_full` of the generation with the RK and descriptor of the
-  index's DB (version from the descriptor, state sealed, exact `phys_len`). One object at a time;
-  scratch ≤ the largest object + the DB, under the scratch filesystem's reserve.
-- **Deep runs at:** `hostops verify --for-restore` (restore.sh, before the app is stopped), the
-  staging, `restore.sh --verify <index>`, and backup.sh on the newest index every
-  `WEBTERM_BACKUP_DEEP_DAYS` (default 7; owner question 2). An object that fails a deep check is
-  moved to `objects/.bad/` (never deleted), every index that references it is reported not
-  restorable in host health, and the next run writes it again from the live volume if the
-  generation still exists.
+The live helper opens nothing under its `.ctl` mount but `backup.sock` (a real-container test traces
+it). backup.sh: one host-health record, exit 0 only after step 10; its early `estimate` check is
+replaced in set mode by step 6, still before the first write to the backup directory.
 
-#### Restore
+#### Locks (M5)
 
-`restore.sh <set>/webterm-<stamp>.wtbi`: a `.wtbi` whose directory holds a `SET` is the set route;
-any other file is today's route. Under `.webterm-backup.lock` **shared** for the whole run (GC
-cannot run meanwhile). The index alone is copied into the private pinned copy and pinned by SHA-256
-(M5); objects are read in place, which is safe because each is bound by name, header and plaintext
-hash to the pinned index's manifest and re-verified at stage. `verify --for-restore` and
-`stage-restore` take `--set DIR` (mounted read-only) and:
+One order everywhere: **`.deploy.lock`** (backup.sh / restore.sh, whole run) → **set lock**
+(`WEBTERM_BACKUP_DIR/.webterm-backup.lock`, flock, taken by the helper itself, never by its parent
+too) → the data directory's `.lock` / `.maint.lock` (hostops, app stopped) → `.restore.lock`
+(staging). The gateway's barrier and snapshot slot are taken by the gateway on a request and never
+wait on the set lock, so no cycle. The lock file is created once (`O_CREAT|O_NOFOLLOW`, regular,
+0600) and never unlinked, rotated or replaced; flock works across the bind mount because it is the
+same inode. **Exclusive:** writer, retention, GC, quarantine, repair. **Shared:** the bundle builder
+(restore, `--verify`, weekly verification). restore.sh holds it only while it builds the bundle, so
+never together with a stopped app. A consistent copy of a set: `flock -s <dir>/.webterm-backup.lock
+rsync -a <dir>/set-<id>/ <dest>/`; a naked copy racing a run is not a backup.
 
-- refuse before anything else when: the `SET` does not verify, `set_id` differs between `SET`, the
-  manifest, the refs and any object; the manifest's `external` list ≠ the refs; any referenced
-  object is missing, duplicated, misnamed, a symlink or fails a deep check. **Refused, never
-  partial:** stage runs the shallow pass over every referenced object before its first write, then
-  streams the core and each object (deep) into the staged set; a failure after the first write is
-  the staging's existing path (exit 4, the flag is never committed, nothing is ever applied).
-- space: `restore_space_need(unpacked_len + external_bytes)` (§12.10.1), same rules for verify and
-  stage.
-- everything after staging (apply, continuity, erasure re-apply, `rebind_restored_sync`) is §12.10 /
-  §12.11.3 unchanged: an external generation lands as `transcripts/<sid>.<k>.<gen>.wtx`, exactly the
-  member a single-file archive would have carried.
+#### Space budget by phase (M2, M4)
 
-#### Retention and garbage collection
-
-Under the exclusive lock, after a successful publish:
-
-1. Backups = top-level single-file archives (today's patterns) + every `set-*/webterm-*.wtbi` that has
-   its `.wtbr`, ordered by the stamp in the name. `KEEP` counts all of them together; the newest `KEEP`
-   are kept (the index just published is always among them, `KEEP ≥ 1`).
-2. Delete each older index: `.wtbi` first, then its `.wtbr`, fsync the directory. Also delete, in
-   every set: a `.wtbi` without `.wtbr`, a `.wtbr` without `.wtbi` (crashed runs: the lock rules
-   out a concurrent writer), and `.tmp/` entries.
-3. GC of the current set: roots = the entries of every remaining `.wtbr` (MAC verified). If any refs
-   file of the set fails its MAC or cannot be read, **GC is skipped** this run (never delete on
-   uncertain roots) and host health warns. Otherwise every object not in the roots is unlinked,
-   then the directories fsynced. `objects/.bad/` is kept until no index references its objects.
-4. A set with no index left is deleted whole (no key needed). An older set (passphrase or
-   installation changed) is never GC'd object by object; it goes when its last index ages out.
-
-Local rotation and the off-host `*_KEEP_DAYS` deletions (`find -mtime`, `rclone --min-age`) MUST NOT
-touch set directories: objects keep old modification times while new indexes reference them.
-
-#### Erasure (INV-14) and quarantine
-
-- **Bound.** An erased recording survives in a set only through indexes taken before the erasure
-  (their DB copy holds its RK, their manifest its objects). Indexes taken after it reference none of
-  its generations (descriptors and RK are deleted in erase step 2, before any later VACUUM copy).
-  Once the last earlier index is pruned, GC deletes its objects in the same run: at most `KEEP`
-  runs after the erasure, plus the runs in which GC was skipped (each warned). This is the existing
-  promise for backups (§12.11.4 "copies in backups expire with their retention"), not a new one.
-- **A leftover object matters.** An unreferenced object is ciphertext under an RK that no retained
-  index and no volume holds, so it is crypto-erased; it MUST still be deleted (an exported or
-  off-host copy of an old index could hold the RK). Host health counts unreferenced objects and
-  warns when one survives two runs.
-- **Restore of an old index after erasures** is §12.11.4 "Continuity at restore" unchanged: the
-  index carries its own journal; J_v, the destinations, the threshold and the intents decide;
-  tombstoned sids lose their RK before any reader and their generations are retired at boot. A set
-  adds no erasure source and is never consulted as one.
-- Erase intents, quarantine rows and recording status live in the DB copy and restore as they do
-  today; externalization does not change a pair's status or exclusion.
-
-#### Metadata visible without the passphrase
-
-| Seen by whoever reads the backup directory | single file (today) | set |
+| Phase | Where | Peak need above the reserve R |
 |---|---|---|
-| total size, backup times | yes | yes |
-| number of sealed generations, each one's size (≈ its compressed size), when it was first backed up | no | yes |
-| gen ids (random, equal to the volume's file names) | no | yes |
-| when a sealed generation stops being referenced (erasure, purge, recompaction: indistinguishable) | no | yes, from successive states |
-| sid, kind, created time, contents | no | no (inside WTBO1 and the index) |
-| installation id | no | yes (`SET`; already in the off-host journal's object names) |
+| gateway spool (live) | volume fs | today's spool admission: estimate + 10 %, now the core only |
+| writer, steps 7–10 | backup fs | W (step 6): index + new objects + refs + metadata; with a shared device the spool is already counted in `free` |
+| retention | backup fs | none: deletes after commit; the transient peak is KEEP + 1 indexes; never deletes the last committed index to make room |
+| bundle (restore, `--verify`, weekly) | the restore's private dir / a private dir under the backup dir | len(bundle) = 88 + P + 16·⌈P/2^20⌉, P = 52 + 56·count + wts_len + Σ plain_len |
+| `hostops verify` / staging of the bundle | volume fs | today's: `restore_space_need(unpacked_len)` with the bundle's `unpacked_len`, the preflight writing every WTX in scratch as for a single file |
+| apply | volume fs | today's `_apply_space` (staging + next-boot copies + safety copy), rechecked at apply |
 
-Accepted for step A: the same set of facts is already visible to whoever reads the volume (§2 N4),
-the backup directory is 0700, and sealed objects never change, so repeated observation gives the
-§12.11.14 length oracle nothing beyond a single one (live generations stay inside the passphrase
-layer). The new exposure is to off-host storage, which used to see one blob per night; the operator
-guide says so.
+Every writer is metered (`backup.write_budget(R)`): object and index temps, refs, the bundle, a
+repair. Steady state of a set ≈ S (the sealed bytes) + the bytes retired during the last KEEP
+committed runs. A recompaction wave (§12.11.14) replaces every v1 generation by a v2 one with a new
+id: until the last index taken before it retires, the set holds both, up to ≈ 2·S, on the same
+filesystem as the live volume's own recompaction peak when they share a device. Single-file mode
+for comparison: KEEP × the archive. **Space recovery** without a successful run: `backup.sh
+--set-gc` (operator-run) runs the writer's steps 1, 2 and 5 and the GC below, from committed
+roots only.
 
-#### Portability and off-host
+#### Retention and garbage collection (H1, M8)
 
-- A set directory is self-contained (`SET`, indexes, refs, objects): copy it whole (`rsync -a`) and
-  restore on any host with `restore.sh <copy>/webterm-<stamp>.wtbi`, the passphrase and the master
-  key, as today.
-- **Single-file export:** `hostops export --set DIR` (restore.sh `--export <index> <out.wtbk>`) deep
-  verifies the index, then writes the host WTBK2 with `content = 1` that a non-set run would have
-  written at that moment (external generations inlined as members, new content key, wts-content-2),
-  and checks it like §12.10.1 before publishing. It restores with any 3.8 build that reads WTBK2
-  (rc5+) and through the in-app restore within that route's caps. The in-app download stays the
-  single-file format.
-- **Off-host by backup.sh:** a set is mirrored only to destinations that can delete, in this order:
-  objects (no delete) → `SET`, refs, then indexes → delete remote indexes and refs that are not
-  local → delete remote objects that are not local. rsync (`-a`, then `--delete` passes) and rclone
-  (`copy`, then `sync`) qualify. FTPS does not in step A: with `WEBTERM_BACKUP_FTPS` set, backup.sh
-  stays in single-file mode and says why (owner question 3). The in-app SFTP / cloud destination is
-  untouched (DB-only by default).
+Under the exclusive lock, after a commit (or `--set-gc`; steps 1–5 of the writer first):
+
+1. **Classify the current set's indexes** by `seq` (never by time): committed = `.wtbi` + `.wtbr`
+   whose refs MAC verifies, whose `set_id`, `seq`, `run_id` equal the names and whose `index_sha256`
+   / `index_len` equal the index file. *Uncommitted* = a `.wtbi` without `.wtbr` whose `seq` is
+   greater than every committed seq (a crash before the commit point): deleted at the next run's
+   startup. *Half-deleted* = a `.wtbr` without `.wtbi` whose `seq` is below every committed seq
+   (deletion goes oldest first and finishes each index before the next, so only the oldest can be
+   half-deleted, whatever KEEP is now): its deletion is finished. Anything else (an index without
+   refs below a committed one, refs without index above the oldest committed one, a MAC or hash
+   mismatch, an unreadable file) is **retained damage**: nothing is deleted this run, GC is
+   skipped, health reports it.
+2. **Cohorts.** Active = the committed indexes of the current set. Inactive = top-level single files
+   and inactive sets (never a `damaged` one). Keep the newest KEEP active indexes (the one just
+   committed always among them). While the active cohort has fewer than KEEP, keep the newest
+   KEEP − n inactive backups (single file: mtime; inactive set: its newest `.wtbr` mtime; clock only
+   matters across cohorts, never inside a set); once it has KEEP, every inactive backup goes.
+3. **Delete an index**: unlink `.wtbi` → fsync dir → unlink `.wtbr` → fsync dir, oldest first. An
+   inactive set goes whole: only names of the layout patterns, regular files, then `rmdir` of its
+   known directories; anything unknown keeps the set and is reported.
+4. **GC** of the current set, only when step 1 found no damage and every retained refs file was
+   read and verified **in this sweep**: roots = the union of their entries; every object (and
+   `.bad` entry) whose name is not a root is unlinked, then each shard dir fsynced. An unknown name
+   is never deleted. Any doubt → GC skipped and reported, never partial on uncertain roots.
+
+In single mode (fallback) backup.sh rotates single files as today and never deletes a set; health
+reports the bytes an inactive set still holds.
+
+**What retention guarantees (M8).** It is not a physical erasure deadline. An object leaves the
+disk at the first **successful GC** after the last retained index referencing it stops being
+retained, so the bound counts successful, GC-complete runs, not nights. It is extended by failed
+runs, skipped GCs (damage, unreadable roots), retained damage until the operator acts, an inactive
+cohort kept while the active one fills, and an unavailable filesystem. Health shows retained bytes
+by category (referenced, unreferenced, `.bad`, inactive sets, single files) and the runs since the
+last successful GC. The in-app off-host copies keep their own retention and erasure behaviour.
+
+#### Verification (M3)
+
+- **Nightly** (step 9): the gateway's full verification of the core and of every generation's
+  bytes, the helper's from-disk check of the index and new objects (deep) and of reused objects
+  (shallow). A shallow check cannot see a flipped payload or tag bit in a reused object.
+- **Weekly, the whole set** (owner answer 2; due when the last **successful** whole-set pass is
+  `WEBTERM_BACKUP_DEEP_DAYS` = 7 days old or unknown, UTC; its time is kept in host health's state):
+  for **every** retained committed index, newest first, the writer builds its bundle (below) under
+  its exclusive lock, then backup.sh runs `hostops verify --sha256` on it (the restore's own
+  acceptance, read-only, against this volume) and deletes it. Objects shared by several indexes are
+  read once per index (no deduplication in this version, so every per-index descriptor check
+  happens). An index is reported restorable only once this pass passed it; the scope (indexes and
+  objects checked / total) is reported, and inactive sets (another passphrase) are outside it.
+- **Damage.** Physical damage shows at the passphrase layer (an object's plaintext digest was the
+  gateway-verified one when written), so the bundle builder finds it. A read-only builder
+  (restore, `--verify`) only reports it. The weekly pass is the writer, under the exclusive lock: it
+  moves the object to `.bad/` (evidence kept, the affected indexes listed in health as not
+  restorable). The next run writes it again when the generation still exists live (a normal new
+  object, deep-checked before commit); otherwise the affected indexes stay unrestorable until they
+  age out (Recompaction). A `.bad` entry is GC'd like an object once no retained index names it (it
+  may hold an erased recording).
+
+#### Restore (H3, H4, M6): one path
+
+`restore.sh <set>/idx-….wtbi` (a `.wtbi` in a directory with a `SET`) is the set route; anything
+else is today's route.
+
+1. **Bundle** (the pin): a keyless `docker run` of the app image (`--network none`, the set
+   directory read-only, restore.sh's private directory rw, the passphrase) runs `hostops set-bundle`
+   under the set lock **shared**: refs and index verified (MAC, names, hash), every listed object
+   verified **deep** under the passphrase (header, every chunk, final, EOF, plaintext SHA-256 and
+   length = the entry), written as the bundle into the private directory (metered), lock released.
+   The bundle is the pinned copy: restore.sh hashes it, and from here on nothing reads the set, so
+   a later GC cannot change what is restored.
+2. `hostops verify --for-restore --sha256` and then `stage-restore --sha256` read the bundle exactly
+   as they read a WTBK2 today (live: `docker exec`; stopped: `docker run`), before and after the
+   stop. Their one acceptance (`_preflight_wts`) gains a single step, **materialization**, between
+   the container check and the erasure / recording rules:
+   - the bundle's directory = the MK-authenticated manifest's `external` list exactly, its
+     `set_id` / `run_id` = the manifest's `set`, and the header's `unpacked_len` − Σ plain_len = the
+     tar's (the existing `expect_unpacked` check);
+   - each external gen resolves to exactly one descriptor in the copied DB (unique gen id across the
+     archive), state sealed, the same `phys_len`, its pair `included`; the target name
+     `transcripts/<sid>.<kind>.<gen>.wtx` is derived from that descriptor and is not a tar member;
+     members and externals partition the generations `wts-content-2` would list (none both, none
+     missing);
+   - each plaintext is written to that name in the scratch / staging directory (`O_EXCL`, metered),
+     hashed, and must equal sha256 and length; then EOF of the bundle, then the pinned digest
+     (checked when the input ends, so before any publication).
+   After it, the tree is exactly what a single-file archive of that night yields, and **everything
+   else is unchanged**: every WTX verified in full against its descriptor (size, final chunk, EOF),
+   recording membership, the erasure plan on the archive's own journal, intents, quarantine and the
+   live destinations (`_erasure_stage`), `wt-restore-1` with canonical names and standard hashes,
+   `_stage_publish` (the previous staged set kept on failure, `StageProgress` separating refusal from
+   uncertainty), `_apply_protected` with its recheck, `rebind_restored_sync` and `write_receipt(gen,
+   "protected")`, so the MQTT hold (INV-15) applies with no set-specific code. The apply ID stays the
+   staging's, unrelated to `set_id` / `run_id`; no receipt is stored in a set.
+3. Space: the bundle phase and today's `restore_space_need`, both before the stop.
+
+**Erasure (INV-14, H4).** A set is never evidence of continuity and adds no erasure source or
+attestation; the index's own journal and copied intents are backup evidence exactly as a single
+file's. An index taken before an erasure still holds the RK and its objects: the restore's erasure
+plan (J_v, destinations, threshold, intents, quarantine) tombstones it on the same volume,
+quarantines it on a fresh host without proof (never auto-released), and any authentic branch's
+erasure wins before a recorder or reader gets an RK; the stage-to-apply recheck catches an erase
+between the two. Indexes taken after the erasure reference none of its generations (descriptors
+and RK are gone in erase step 2, before any later VACUUM copy). Outside EverShell, an old index +
+the passphrase + the MK decrypt a recording that was erased since; retention limits only the copies
+the operator keeps here, and revokes nothing already copied away.
+
+#### Recompaction (M2)
+
+Old indexes keep the exact v1 objects; new indexes reference the new v2 ones; both stay until the
+last old index retires (space: above). A damaged v1 object whose generation no longer exists live
+cannot be repaired from its v2 replacement: every affected index is reported, never rewritten.
+
+#### Host health (L2)
+
+One `backup` record per run, times in UTC: `layout` (`set` | `single`, and why single ran),
+`result` (`committed` | `committed-warning` | `refused`), `retention` (`ok` | `skipped: <reason>`),
+`gc` (`ok` | `skipped: <reason>`), `objects_new`, `bytes_new`, `objects_reused`, retained bytes by
+category. One `backup-verify` record per whole-set pass: `ok` | `damage` | `skipped: space`, with its
+scope, and `last_ok`; overdue (> 8 days) is a warning. A successful write or a shallow pass is never
+reported as a passed whole-set check.
 
 #### Compatibility
 
-- **Reading:** WTBK1, WTBK2 `content = 1` and 3.7 `.tar.gz(.enc)` restore exactly as today.
-- **Mode:** `WEBTERM_BACKUP_LAYOUT=set|single`; set mode applies only to protected volumes (legacy
-  volumes keep the 3.7 tar). Default: owner question 1.
-- **Script / image pairing:** both scripts ask the image `hostops capabilities` (new; prints
-  `set: 1`). An image without it: backup.sh writes a single file with a note; restore.sh refuses a
-  set index ("this app image cannot restore a backup set; export it to a single file with a newer
-  image"). An rc6 backup.sh with a new image: single-file mode, unchanged (`hostops backup` without
-  `--set` and the socket without `layout` are byte-identical to rc6).
-- **Downgrade:** an rc5 / rc6 reader refuses a `.wtbi` at the WTBK2 header (`content ≠ 1`,
-  `bad-content-type`), before the KDF and before any byte is staged; rc6 restore.sh prints its
-  standard refusal. The new reader, given a `.wtbi` without its set directory, says "a backup-set
-  index: restore it with its set directory, or export it to a single file". To go back to an older
-  build, export a single file first (INSTALL documents it).
+- **Reading:** WTBK1, WTBK2 `content = 1` and 3.7 archives restore exactly as today (fixtures kept).
+- **Mode:** `WEBTERM_BACKUP_LAYOUT=set|single`, default `set` for protected volumes (owner answer 1)
+  when the image has the capability, no off-host destination is set and the live mount is possible;
+  legacy volumes keep the 3.7 tar.
+- **Script / image pairing:** both scripts ask `hostops capabilities` (new; `set: 1`). Without it:
+  backup.sh writes a single file with a note; restore.sh refuses a set index ("this app image cannot
+  restore a backup set"). A 3.9.0 backup.sh with a new image: single file, unchanged (no `--set`, no
+  `layout`).
+- **Downgrade:** a 3.8 / 3.9.0 reader refuses content 2 and 3 at the header (`bad-content-type`),
+  before the KDF; its restore.sh prints its generic refusal. The new reader, given a `.wtbi` alone,
+  says "a backup-set index: restore it from its set directory". To go back to an older image, take
+  one `WEBTERM_BACKUP_LAYOUT=single` backup first (INSTALL documents it).
 
-#### Tests and real-container plan (implementation phase)
+#### Implementation plan (3.9.x)
 
-Unit (`tests/backupset_test.py`, new: `CI_TESTS` + the CONTRIBUTING count in the same commit):
-vectors and tamper per field for WTBS1 / WTBO1 / WTBR1 / WTBK2 content 2, parameter limits before
-the KDF; a second run writes only new objects; erasure between runs → no reference in the next
-index and the objects gone after `KEEP` runs; passphrase / installation change → new set, old set
-deleted whole; `KEEP` 1–3 across single files and sets; a crash injected at every writer and
-retention step (object temp, object rename, index temp, refs, index publish, each unlink, GC) → the
-next run converges and every published index restores; GC skipped on a bad refs MAC; lock
-contention (writer vs writer, writer vs restore). Restore: missing, truncated, bit-flipped,
-misnamed, symlinked, other-set and swapped objects, manifest ≠ refs → refused with nothing staged;
-`verify --for-restore` deep before the stop. `txbackup_test`: `layout: "set"`, paging, object reads
-from pinned fds while an erasure's retire is deferred, the object-phase limits, disconnect; a request
-without `layout` byte-identical to rc6. `erasure_test`: restore of an old index after an erasure
-(the continuity cases through the set route). `host_backup_script_test`: set mode, fallback on an
-image without the capability, FTPS fallback, mirror order (fake rsync / rclone), `KEEP_DAYS` never
-touching a set. Compatibility: the existing WTBK1 / WTBK2 / 3.7 vectors unchanged; export →
-restore gives the same DB and byte-identical recordings.
+Each phase: its tests green, `PY=… scripts/run-tests.sh ci`, then an independent review before the
+next. New suite `tests/backupset_test.py` (`CI_TESTS` + the CONTRIBUTING count, same commit).
 
-Real containers (disposable stack and volume, never production, no Traefik labels): (1) a volume with
-≥ 300 recordings (v1 and v2, sealed and one live, ~1 GB); (2) three set runs with `KEEP=2` and
-recording in between: objects and bytes written per run, GC on the third, time and disk against
-single-file mode; (3) live mode through the read-only (and subpath) mount, the helper's opens under
-`/data` traced; (4) `kill -9` of the helper at each step, re-run; (5) the backup directory on a small
-size-limited filesystem, and on the volume's filesystem (reserve kept); (6) restore of the newest and
-the oldest index on the same volume and on a fresh volume with the key; an erasure between runs,
-then the old index restored → erased (J_v) or quarantined (fresh host); (7) a corrupted object →
-refused before the stop, moved to `.bad` by the deep check, re-copied by the next run; (8) the set
-rsync'd elsewhere and restored; an exported single file restored by an rc6 image, and rc6
-restore.sh refusing the index; (9) the `ci-local.sh backup` gate extended with the set path.
+1. **Codec.** `wtbk.py` chunk primitive + content allow-list per caller; WTBS1 / WTBO1 / WTBR1 /
+   WTBM1. Tests: the appendix vectors byte for byte; tamper per field; limits before the KDF;
+   negative vectors (cross-set object, swapped labels, final flag, length formula, count bounds);
+   existing WTBK2 / WTBK1 vectors unchanged. *Review: crypto.*
+2. **Set store, keyless.** Layout, set choice, admission, publication, classification, cohorts,
+   deletion, GC, `--set-gc`, against a fake source. Tests: crash (and fsync failure) injected at every
+   barrier of steps 7–10 and of deletion / GC → the next run converges, no committed index loses an
+   object; same `seq`, replayed or swapped refs, refs without index in range, index without refs
+   below a commit → damage, nothing deleted; foreign installation, two sets, unreadable `SET`, unknown
+   names; KEEP 1–3 across cohorts; lock contention (writer / writer, writer / bundle). *Review.*
+3. **Gateway side.** `wts-content-3` writer and `verify_spool`; socket ops and limits; in-process
+   source. Tests (`txbackup_test`, ctlsock): paging and digest, one open object, sequential offsets,
+   foreign `snap`, `changed`, hold and idle limits, disconnect, deferred retire during the run, a
+   concurrent recompact and erase, a live generation inline then sealed next run; a request without
+   `layout` byte-identical. *Security review: the socket boundary.*
+4. **Restore.** Bundle builder; materialization in `_preflight_wts`. Tests: missing, truncated,
+   bit-flipped, misnamed, symlinked, other-set, swapped objects, directory ≠ manifest, duplicate gen
+   → refused with nothing staged, before the stop; restored tree identical to a single file of the
+   same night; `erasure_test`: an erased recording whose object is still in the set (same volume →
+   tombstone; fresh host → quarantine), remote authentic fork, erase between preflight and apply; MQTT
+   hold after apply (env-enabled), both decisions, wrong-key boot with no mutation. *Review: INV-14.*
+5. **Scripts.** backup.sh / restore.sh set mode, capabilities, off-host fallback, weekly pass,
+   health records. Tests: `host_backup_script_test` (mode choice, fallbacks, cohorts, `KEEP_DAYS`
+   never touching a set), restore.sh refusal on an old image. Real containers (disposable stack, no
+   Traefik labels, never production): ≥ 300 recordings v1 + v2 with one live; three runs with
+   `KEEP=2` (bytes and time vs single); live helper's opens traced with external-file, env and
+   in-volume keys; `kill -9` at each step; size-limited backup filesystem, same and separate device;
+   newest and oldest index restored on the same and a fresh volume; corrupted object refused before
+   the stop and repaired; `ci-local.sh backup` extended. *Release acceptance: the review's list,
+   then the set default.*
+
+**Later:** off-host set mirror (rsync / rclone, delete sequencing), the gateway hash cache, a
+streaming WTX check without scratch, single-file export of an index, keyed object names.
+
+#### Review dispositions (2026-11-29, `.audit/2026-11-29-backup-sets-design-codex.md`)
+
+| Finding | Decision | Where |
+|---|---|---|
+| H1 GC roots | Unique `seq` + `run_id` names, no-replace publication, refs = commit record bound to set, seq, run and index hash; delete index before refs with fsyncs; classification separates uncommitted / half-deleted / damage; GC only from roots all verified in the sweep; foreign installation → refused; passphrase holder trusted for retention only | Layout, Formats, Writer 1–10, Retention |
+| H2 live key boundary | Keyless helper on a `.ctl`-only mount; the gateway verifies core and generations under MK / RK; the helper verifies its finished files from disk; four socket ops with limits; weekly historical checks go through `hostops verify` in the keyed process | Trust, Writer, Verification |
+| H3 one restore path | Bundle (pin) → one materialization step → the existing acceptance, staging and apply unchanged | Restore |
+| H4 INV-14 | The archive's journal and the existing plan decide; set never evidence; tests named | Restore "Erasure" |
+| M1 pins | No extension of the 600 s budget; one fd at a time; sequential reads bound to snapshot and connection; DB-cut semantics | Writer |
+| M2 recompaction | Two generations kept until the last old index retires; in the budget; no repair from v2 | Recompaction, Space |
+| M3 whole set | Every retained index weekly through the restore acceptance; read-only passes report only; quarantine only under the writer's lock | Verification |
+| M4 budget | Admission before any write; phase table; metered writes; `--set-gc` | Writer 6, Space |
+| M5 locks | One order; lock file never replaced; shared vs exclusive holders; locked copy | Locks |
+| M6 receipts | Standard staging ⇒ receipt and MQTT hold unchanged; content allow-list | Restore, Formats |
+| M7 vectors, leakage | Byte-exact formats and appendix vectors (independent reference implementation); leakage table | Formats, Metadata, appendix v3 |
+| M8 retention | Stated as successful-GC bound with its extenders; bytes by category | Retention |
+| L1 scope | Local only, single fallback with any off-host destination, export deferred | Scope |
+| L2 text, health | 3.9.x labels, seq not clock, UTC, separate outcomes, layout reported | Host health |
+| Release acceptance | Phase 5 and its review gate | Implementation plan |
+
+#### Decisions for Stefan (taken here fail-closed; confirm or change)
+
+1. A backup directory holding another installation's set is **refused** in set mode (rather than
+   partitioned per installation).
+2. With any off-host destination configured, the run is **single-file** (no set), and single-file
+   export of an index is deferred (downgrade = one `LAYOUT=single` backup first).
+3. The weekly whole-set pass verifies every retained index through the full restore acceptance,
+   so it costs KEEP × (read + scratch of one full backup) per week.
 
 #### Owner answers (Stefan, 2026-11-29)
 
@@ -1905,15 +2076,9 @@ restore.sh refusing the index; (9) the `ci-local.sh backup` gate extended with t
 5. Production's `backup.sh` has no off-host destination today, so the first version may be
    local-only; the in-app SFTP backup remains the off-host copy.
 
-#### Owner questions (as asked)
-
-1. Default layout for protected volumes: `set` (recommended) or opt-in.
-2. Deep-verify cadence of the backup set: every 7 days (proposed) or every night (reads every
-   object in the set each night).
-3. FTPS off-host: single-file fallback (proposed) or a `DELE`-based set mirror.
-4. A later gateway-side hash cache so the nightly snapshot stops re-reading unchanged sealed
-   generations (an additive `tx_files` column; it would also drop the nightly scrub of the volume).
-5. Which off-host destinations production's backup.sh uses (decides what step A must support first).
+The questions as asked: (1) default layout `set` or opt-in; (2) deep-verify cadence, 7 days or
+nightly; (3) FTPS: single-file fallback or a `DELE`-based mirror; (4) a later gateway hash cache (an
+additive `tx_files` column); (5) which off-host destinations production's backup.sh uses.
 
 ### 12.11 Recordings: publication, readers, backup coherence, erasure (PR5 design)
 
@@ -4000,19 +4165,41 @@ these.
 
 ## Appendix: Test vectors (v3, backup sets, §12.10.2)
 
-Placeholders: the values are filled in, and asserted in `tests/backupset_test.py`, by the
-implementation PR; until then no writer exists. Inputs: passphrase `"correct horse battery
-staple"`, log2_n 15, r 8, p 1, salt `000102…0f`, set_id `101112…1f`, installation id `a0a1…af`,
-created 1795305600000 ms; object: gen_id `202122…2f`, obj_salt `303132…3f`, plaintext = the v1
-sealed generation of the appendix v1 (header ‖ DATA 0 ‖ DATA 1 ‖ SEAL); index: the `WTBK2` vector
-inputs above with `content = 2`.
+Computed by an independent reference implementation of the §12.10.2 text (Python `hashlib.scrypt` +
+`cryptography` HKDF / AES-GCM, not `wtbk.py`), which also reproduces the `WTBK2` vector of the
+appendix v1 byte for byte. The implementation asserts them in `tests/backupset_test.py` (phase 1);
+a change to any byte is a change of the format. All values hex.
+
+Inputs: passphrase `"correct horse battery staple"`; log2_n 15, r 8, p 1; salt `000102…0f`;
+set_id `101112…1f`; installation id `a0a1…af`; created 1795305600000 ms; run_id `404142…4f`; seq 1.
+Object: gen_id `101112…1f`, obj_salt `303132…3f`, plaintext = the v1 sealed generation of the
+appendix v1 (header ‖ hdr_mac ‖ DATA 0 ‖ DATA 1 ‖ SEAL, 232 B, SHA-256
+`a4b807ea612b654fc62b22de56ec08372bf79ed10ffd2c4fa4c3244c7f833354`). Index and bundle: WTBK2 salt `000102…0f`, nonce prefix `f0f1…f7`; the
+index's plaintext is `"hello"` with unpacked_len 10240 (the codec does not look inside the WTS1);
+the bundle's WTS1 is the same `"hello"` and its one object the generation above.
 
 | Value | Bytes |
 |---|---|
-| `K_set` | TBD |
-| `SET` (WTBS1, whole file) | TBD |
-| `K_obj` | TBD |
-| WTBO1 header ‖ hdr_mac | TBD |
-| WTBO1 object (whole file) | TBD |
-| WTBR1 refs (one entry: the object above; index_sha256 = SHA-256 of the index vector) | TBD |
-| WTBK2 `content = 2` header ‖ header MAC | TBD |
+| `K_set` | `7a8e34241db898d59175c696538c417467a975ffe569068425f16188d3159c58` |
+| `SET` (WTBS1, whole file, 100 B) | `575442533101010f08010000101112131415161718191a1b1c1d1e1fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf00748d00a2010000000102030405060708090a0b0c0d0e0f78a825b1a51cecce50a5d59d3cf13cdbd0cb509eb6ced093edfaa735785ffa22` |
+| `K_obj` | `2d05c71d917378d561f8e272489215ab1863f3e03013f2f9d8db282b2c610bc1` |
+| WTBO1 header ‖ hdr_mac (128 B) | `5754424f31011400101112131415161718191a1b1c1d1e1f101112131415161718191a1b1c1d1e1fa4b807ea612b654fc62b22de56ec08372bf79ed10ffd2c4fa4c3244c7f833354e800000000000000303132333435363738393a3b3c3d3e3f5827f0993764fb441a3797345adca85b257ef72fff5af1ea76c1864fe6437c09` |
+| WTBO1 object (whole file, 376 B) | `5754424f31011400101112131415161718191a1b1c1d1e1f101112131415161718191a1b1c1d1e1fa4b807ea612b654fc62b22de56ec08372bf79ed10ffd2c4fa4c3244c7f833354e800000000000000303132333435363738393a3b3c3d3e3f5827f0993764fb441a3797345adca85b257ef72fff5af1ea76c1864fe6437c099046423702d3e8eb0cc75b94dec20d1fd482f641d74444076b17bb543d6cf3d5f0c461910cb95d1b7d21bbf35f2b73c2d70c83513a6c44e03238fed05be0c287661d32e7210822a7b0db74e393207451e725b08b6754831e64d45d0bc1631105d42e8d7f33eacb447306c2b85d93dba998483ee4b3bcea0eedd13157e672c63072daa6109953ae38662a6f13f4e981239f783ddba95624669d165c7f4804841238b3d90c7eb834be6543414cee52e3e4136a4191abf00f85b10ff939e2c0304674f9d9b81255f0cb4aa35a6a8a52048c6558340bc43b8a87330254cc5500efe4061d8f212224545856fcbff1221e5fe8b055a4fe4242c5ec` |
+| index `.wtbi` (WTBK2 `content = 2`, whole file) | `5754424b3201010f08011402000102030405060708090a0b0c0d0e0ff0f1f2f3f4f5f6f705000000000000000028000000000000000000006fa96601b33ba1a2dfeffebf98507000ca842c1dfdf5614b50181fed242ca5cd93ac6db5c8454cc9d6764c67ed4344488dbfa4f841` |
+| SHA-256 of the index | `3ba2f953f8c440fa33b8b5f301d73a28926287f67990f45bac0adcb26d5f02c4` |
+| WTBR1 refs (one entry: the object above; whole file, 188 B) | `5754425231010000101112131415161718191a1b1c1d1e1f404142434445464748494a4b4c4d4e4f010000000000000000748d00a20100003ba2f953f8c440fa33b8b5f301d73a28926287f67990f45bac0adcb26d5f02c46d0000000000000001000000101112131415161718191a1b1c1d1e1fa4b807ea612b654fc62b22de56ec08372bf79ed10ffd2c4fa4c3244c7f833354e800000000000000632660983c61848dc1680e50ced907b59d34ab0f7726767c49ee17b8f1c3ddc3` |
+| bundle (WTBK2 `content = 3`): header ‖ header MAC | `5754424b3201010f08011403000102030405060708090a0b0c0d0e0ff0f1f2f3f4f5f6f75901000000000000e828000000000000000000006b789a6763f4f1ba275c538973a63973d1823deeaffec6d2bb37b875eae99558` |
+| bundle: length, SHA-256 of the whole file | 449 B, `7a49fd43efff06b94f97055e1e955751b97f16ea6e72e4cac64b6e3b938ba89a` |
+
+Negative vectors (each refused with nothing written; reasons as the phase-1 codes):
+
+- the WTBO1 object above with its only chunk sealed `final = 0` (last 32 bytes
+  `330254cc5500efe4061d8f21222454584dc17124aff774d977c8ba817f40e5bf 376`, same length) → `bad-chunk`;
+- the object above under a `SET` with another set_id (the K_obj info changes) → header MAC;
+- each label swapped for another role's (`wtbs-hdr`, `wtbr`, `wtbo-hdr`) → MAC;
+- `SET` with log2_n 21, or r · N over 256 MiB → `bad-kdf-params` before the KDF;
+- WTBR1 with `count` = 2^20 + 1, or a file size ≠ 132 + 56·count → refused before reading entries;
+- WTBO1 with plain_len 2^52, or a file length ≠ 128 + L + 16·n → refused before any chunk;
+- the index with `content = 1` restored through the bundle route, or the bundle with `content = 1`
+  read by the set reader → `bad-content-type`; `content = 2` or `3` to any content-1 reader →
+  `bad-content-type` before the KDF.
