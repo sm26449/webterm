@@ -49,7 +49,10 @@ This release tightens several rules; read these before upgrading.
   SSH/Telnet hosts can no longer reach the EverShell server's own loopback. The connection test of
   a new SSH host checks the address before reading its host key, and refuses the EverShell
   server's own address like a direct connection does (it could otherwise tell which of the
-  gateway's own ports were open).
+  gateway's own ports were open). A direct SSH or Telnet connection resolves the name once,
+  checks the addresses and connects to the checked address (SSH keeps the configured name for the
+  host key), so a name that changes its answer between the check and the connection cannot reach
+  a blocked address, and a name that does not resolve at the check is refused.
 - **Deploy-key targets with an IPv6 zone (`%…`) or an `@` are refused**, closing a way to inject a
   command or redirect the connection through the reported hostname.
 - **The per-account sign-in limit now holds for its full hour**, the account owner is alerted when

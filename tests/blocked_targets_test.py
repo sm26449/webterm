@@ -174,6 +174,58 @@ async def main():
     finally:
         core.resolve_target = real
         core._own_addrs = None
+    # ── audit 3.9.1, M1: o singură rezolvare; dial-ul se conectează la adresa VERIFICATĂ ──
+    async def no_dns(h, p):
+        raise core.ProbeFailed("tcp", "dns")
+    core.resolve_target = no_dns
+    try:
+        check("M1: nume care nu se rezolvă la verificare → refuz (fail closed, nu o rezolvare proprie)",
+              await _raises(core.check_dial_target("gone.example", 22), OSError))
+    finally:
+        core.resolve_target = real
+    calls = []
+
+    async def once(h, p):
+        calls.append(h)
+        return [(socket.AF_INET, ("10.0.0.5", p))] if len(calls) == 1 else [(socket.AF_INET, ("169.254.169.254", p))]
+    core.resolve_target = once
+    opened = []
+    real_open = core.open_validated
+
+    async def spy_open(addrs, timeout=0):
+        opened.append(list(addrs))
+        raise ConnectionRefusedError("test: no server")
+    core.open_validated = spy_open
+    try:
+        row = {"id": 988, "hostname": "rebind.example", "ssh_port": 22, "known_hosts": "x",
+               "ssh_username": "u", "connection_type": "ssh", "auth_method": "password",
+               "credential_policy": "ask", "credential_encrypted": None}
+        real_hk = core._hostkey_kwargs
+        core._hostkey_kwargs = lambda r: ({}, {"key": None})
+        try:
+            await _raises(core.dial_ssh(row, {"password": "x"}), OSError)
+        finally:
+            core._hostkey_kwargs = real_hk
+        check("M1: dial_ssh rezolvă o singură dată şi se conectează la adresa verificată",
+              calls == ["rebind.example"] and opened == [[(socket.AF_INET, ("10.0.0.5", 22))]], (calls, opened))
+    finally:
+        core.open_validated = real_open
+    calls.clear()
+    seen_hosts = []
+    real_tn = core.telnetlib3.open_connection
+
+    async def spy_tn(host, port, **kw):
+        seen_hosts.append((host, port))
+        raise ConnectionRefusedError("test: no server")
+    core.telnetlib3.open_connection = spy_tn
+    try:
+        row = {"id": 989, "hostname": "rebind.example", "ssh_port": 23, "connection_type": "telnet"}
+        await _raises(core.dial_telnet(row, {}), OSError)
+        check("M1: dial_telnet se conectează la adresa verificată, nu la nume",
+              calls == ["rebind.example"] and seen_hosts == [("10.0.0.5", 23)], (calls, seen_hosts))
+    finally:
+        core.telnetlib3.open_connection = real_tn
+        core.resolve_target = real
     ac = core.AgentConnection.__new__(core.AgentConnection)
     check("AgentConnection.open_forward(169.254.169.254) → ForwardError, fără cerere la agent",
           await _raises(ac.open_forward("169.254.169.254", 80), core.ForwardError))

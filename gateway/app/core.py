@@ -5173,19 +5173,22 @@ async def dial_ssh(host_row, credential: dict) -> SshSource:
         host = host_row["hostname"]
         port = host_row["ssh_port"] or 22
         stored = host_row["known_hosts"]
-        # ÎNAINTE de orice conectare, inclusiv citirea cheii de host la primul contact (review 3.9.1)
-        await check_dial_target(host, port)
+        # ÎNAINTE de orice conectare, inclusiv citirea cheii de host la primul contact (review 3.9.1).
+        # M1 (audit 3.9.1): ne conectăm la adresele VERIFICATE (socket deschis de noi), nu lăsăm
+        # asyncssh să rezolve numele a doua oară; `host` rămâne numele configurat (identitatea).
+        addrs = await check_dial_target(host, port)
         if _needs_first_contact(host_row, credential):
             _pending_first_contact(host_row)
-            key = await peek_host_key(dict(host=host, port=port,
-                                            username=host_row["ssh_username"]))
+            key = await peek_host_key(dict(host=host, username=host_row["ssh_username"],
+                                            sock=await open_validated(addrs)))
             raise await _hostkey_first_contact(host_row, key)
-        kwargs = dict(host=host, port=port)
+        kwargs = dict(host=host)
         kwargs.update(_ssh_auth_kwargs(host_row, credential))
         pin_kwargs, holder = _hostkey_kwargs(host_row)
         kwargs.update(pin_kwargs)
 
         try:
+            kwargs["sock"] = await open_validated(addrs)    # ultimul pas înainte de handshake
             conn = await asyncssh.connect(**kwargs)
         except asyncssh.HostKeyNotVerifiable as e:
             raise await _hostkey_mismatch(host_row, holder, e)
@@ -5471,12 +5474,23 @@ async def dial_telnet(host_row, credential: dict) -> TelnetSource:
         existing = sources.get(host_row["id"])
         if isinstance(existing, TelnetSource):
             return existing
-        await check_dial_target(host_row["hostname"], host_row["ssh_port"] or 23)
-        reader, writer = await asyncio.wait_for(
-            telnetlib3.open_connection(
-                host_row["hostname"], host_row["ssh_port"] or 23,
-                term="xterm-256color", encoding="utf8", connect_minwait=0.05),
-            SSH_CONNECT_TIMEOUT)
+        addrs = await check_dial_target(host_row["hostname"], host_row["ssh_port"] or 23)
+        # M1 (audit 3.9.1): telnet n-are identitate de host — ne conectăm direct la adresele
+        # verificate, în ordine, fără o a doua rezolvare a numelui (telnetlib3 n-are `sock`)
+        last: Optional[BaseException] = None
+        reader = writer = None
+        for _fam, sa in addrs:
+            try:
+                reader, writer = await asyncio.wait_for(
+                    telnetlib3.open_connection(
+                        sa[0], sa[1],
+                        term="xterm-256color", encoding="utf8", connect_minwait=0.05),
+                    SSH_CONNECT_TIMEOUT)
+                break
+            except OSError as e:
+                last = e
+        if writer is None:
+            raise last if last is not None else OSError("no address to connect to")
         src = TelnetSource(host_row["id"], reader, writer, credential)
         sources[host_row["id"]] = src
         return src
@@ -5562,20 +5576,23 @@ async def resolves_to_gateway(hostname: str, resolved: list) -> bool:
     return any(str(sa[0]).split("%", 1)[0] in own for _fam, sa in resolved)
 
 
-async def check_dial_target(hostname: str, port: int) -> None:
+async def check_dial_target(hostname: str, port: int) -> list:
     """Audit 2026-11-29 #6: gateway-ul nu deschide o conexiune spre metadatele cloud, link-local
     sau adresa nespecificată — nici când numele salvat SE REZOLVĂ acolo. Ridică OSError (refuz de
-    conectare, deci aceeaşi cale de eroare ca un port închis). Un nume care nu se rezolvă trece:
-    conectarea însăşi eşuează imediat după, cu eroarea ei. Fereastra dintre cele două rezolvări
-    (DNS rebinding) rămâne — e o plasă, nu singura barieră (validarea la salvare e pe literal)."""
+    conectare, deci aceeaşi cale de eroare ca un port închis).
+
+    M1 (audit 3.9.1): întoarce adresele VERIFICATE [(family, sockaddr)], iar dial-ul se conectează
+    exact la ele (`open_validated`), fără o a doua rezolvare: un nume care răspundea altceva la
+    conectare (DNS rebinding) nu mai trece. Un nume care NU se rezolvă e refuzat (fail closed) —
+    înainte trecea, iar conectarea îşi făcea propria rezolvare, neverificată."""
     # dial DIRECT al gateway-ului: şi loopback-ul (serviciile gateway-ului însuşi) e refuzat
     if netnames.blocked_target(hostname, direct=True):
         raise ConnectionRefusedError("refused: %s is a blocked address (metadata, link-local, loopback…)"
                                      % (hostname or "")[:80])
     try:
         resolved = await resolve_target(hostname, int(port or 0))
-    except ProbeFailed:
-        return
+    except ProbeFailed as e:
+        raise OSError("cannot resolve %s" % (hostname or "")[:80]) from e
     if await resolves_to_gateway(hostname, resolved):
         raise ConnectionRefusedError("refused: %s resolves to the EverShell gateway itself"
                                      % (hostname or "")[:80])
@@ -5586,6 +5603,28 @@ async def check_dial_target(hostname: str, port: int) -> None:
             continue
         if netnames.blocked_ip(ip, direct=True):
             raise ConnectionRefusedError("refused: %s resolves to a blocked address" % (hostname or "")[:80])
+    return resolved
+
+
+async def open_validated(addrs: list, timeout: float = 0) -> socket.socket:
+    """Un socket TCP conectat la prima adresă din `addrs` (deja verificate de `check_dial_target`)
+    care răspunde. OSError dacă niciuna; asyncio.TimeoutError după `timeout` (implicit
+    SSH_CONNECT_TIMEOUT) pe o adresă care nu răspunde deloc."""
+    loop = asyncio.get_running_loop()
+    last: Optional[BaseException] = None
+    for fam, sa in addrs:
+        s = socket.socket(fam, socket.SOCK_STREAM)
+        s.setblocking(False)
+        try:
+            await asyncio.wait_for(loop.sock_connect(s, sa), timeout or SSH_CONNECT_TIMEOUT)
+            return s
+        except asyncio.TimeoutError:
+            s.close()
+            raise
+        except OSError as e:
+            s.close()
+            last = e
+    raise last if last is not None else OSError("no address to connect to")
 
 
 async def resolve_target(hostname: str, port: int) -> list:
