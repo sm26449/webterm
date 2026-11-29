@@ -129,6 +129,23 @@ async def main():
     finally:
         security._HARD_MAX_FAILS = old_hard
 
+    # ── burst ÎNAINTE de lockout-ul moale (audit 3.9.1, M5): cererile peste plafonul moale merg pe
+    #    plafonul DUR, deci tot burst-ul e mărginit de moale + dur, nu doar de cel moale ──
+    security._HARD_MAX_FAILS = 20
+    try:
+        reset()
+        argon_calls[0] = 0
+        codes = await burst(80, "a@b.co", "q%d", lambda i: "198.18.%d.%d" % (i // 200, i % 200 + 1))
+        check("M5: 80 simultane pe un cont NEBLOCAT, IP-uri diferite → cel mult %d (moale) + 20 (dur) "
+              "verificări, restul 429" % cap,
+              argon_calls[0] <= cap + 20 and codes[429] == 80 - codes[401] and codes[429] >= 80 - cap - 20,
+              (dict(codes), argon_calls[0]))
+        hard = "login-hard:" + security.login_key("a@b.co")[6:]
+        check("M5: …eşecurile de peste plafonul moale s-au numărat pe cel dur (închis acum)",
+              not security.login_allowed(hard)[0])
+    finally:
+        security._HARD_MAX_FAILS = old_hard
+
     # ── parola corectă încă trece după un burst eşuat de pe alt IP (lockout moale = fără DoS) ──
     reset()
     await burst(cap, "a@b.co", "z%d", lambda i: "192.0.2.%d" % (i + 1))
@@ -142,7 +159,19 @@ async def main():
     secret = totp_mod.new_secret()
     await db.execute("UPDATE users SET totp_enabled=1, totp_secret_encrypted=? WHERE id=?",
                      security.encrypt_secret(secret), uid)
-    codes = await burst(30, "a@b.co", "parolabuna1", lambda i: "203.0.114.%d" % (i + 1), totp_code="000000")
+    real_2f = security.verify_second_factor
+    n2f = [0]
+
+    async def slow_2f(u, code):
+        n2f[0] += 1
+        await asyncio.sleep(0.05)        # suprapunere reală: fără rezervare toate ar trece de poartă
+        return await real_2f(u, code)
+    security.verify_second_factor = slow_2f
+    try:
+        codes = await burst(30, "a@b.co", "parolabuna1", lambda i: "203.0.114.%d" % (i + 1), totp_code="000000")
+    finally:
+        security.verify_second_factor = real_2f
+    check("M5: …şi cel mult %d verificări ale codului TOTP" % cap, n2f[0] <= cap, n2f[0])
     check("M-1: 30 coduri TOTP greşite simultane (IP-uri diferite) → cel mult %d × 401, restul 429" % cap,
           codes[401] <= cap and codes[429] == 30 - codes[401], dict(codes))
     await db.execute("UPDATE users SET totp_enabled=0 WHERE id=?", uid)
