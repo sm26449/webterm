@@ -452,7 +452,7 @@ These routes return data about more than one host. Each one filters with
 | `GET /api/snippets` | all | all (it is a shared library); a snippet's `targets.tags` stays a hint, not access |
 | `GET /api/split-views` | already per user | a pane whose session is no longer visible renders as "no access" |
 | `GET /api/hosts/export.csv` | all hosts | `host.view` ∩ `hosts.export` |
-| `GET /api/fs/copy/{job}` | any job by id | the job's creator (jobs carry `user_id`), or Owner |
+| `GET /api/fs/copy/{job}` | any job by id | the job's creator only (jobs carry `user_id`); another account's job id answers 404, for an Owner too |
 | `/api/hosts/{id}/connections` | | per host, `toolbox.use` |
 | WS roster (`broadcast_roster`) | who is attached (emails, IPs) | unchanged: you already have the session |
 
@@ -1915,8 +1915,8 @@ describe the pre-3.6 state this design started from.
 | `/api/hosts/{host_id}/fs/rename` | POST | `files.write` | H(host_id) | su | (rename over an existing file = delete → also `files.delete` when `overwrite`) |
 | `/api/hosts/{host_id}/fs/delete` | POST | `files.delete` | H(host_id) | su | |
 | `/api/fs/copy` | POST | `files.read` (src) + `files.write` (dst) | H(body: src, dst) | su (both) | job stores `user_id`; the running job re-checks both perms, the starting web session and the step-up cap (`fscopy.CopyGuard`: on every authz epoch bump, before each file and each block at least every 10 s) and stops with `files.copyAccessRevoked` when one is lost |
-| `/api/fs/copy/{job_id}` | GET | — (job owner / Owner) | S | | ⚠ today any account sees any job |
-| `/api/fs/copy/{job_id}` | DELETE | — (job owner / Owner) | S | | |
+| `/api/fs/copy/{job_id}` | GET | — (job owner) | S | | starter-only lookup (`fscopy.get`): another account's job id is 404, for an Owner too |
+| `/api/fs/copy/{job_id}` | DELETE | — (job owner) | S | | same starter-only lookup |
 | `/api/fs/copy/{job_id}/retry` | POST | — (job owner; re-checks `files.read` + `files.write`) | S + H(job) | su | the new job gets the same in-flight guard as `POST /api/fs/copy` |
 
 ### A.9 Run, Docker, services, Toolbox, serial
