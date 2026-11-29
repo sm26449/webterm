@@ -25,6 +25,12 @@ back.
   one on another host or another user's private root terminal (certificate renewal, System health
   fix). The session must now be on that host and be yours, or you need *watch sessions* there; a
   private root terminal stays its owner's alone.
+- **Revoking a replay link now also stops a playback already in progress** on installs without
+  encrypted recordings (the default). The link was checked once when the request started and the
+  whole recording or text view was then sent, so a request that began just before *Revoke* still
+  delivered everything. The link is now re-checked right before the response starts and before
+  every 64 KiB chunk, and the raw recording is read from disk chunk by chunk, as encrypted
+  recordings already did: a revoked or expired link stops at the next chunk.
 
 ## [3.9.0] — 2026-11-29 · agent (61)
 

@@ -898,6 +898,63 @@ async def replay_meta(request: Request):
         media_type="application/json", headers=_REPLAY_HEADERS)
 
 
+# ── [replay] Înregistrări în clar (txhub inactiv): acelaşi contract de revocare ca 3.8 ────────
+# Calea veche verifica link-ul O DATĂ, la început, apoi citea şi trimitea tot răspunsul. O cerere
+# pornită înainte de revocare livra înregistrarea întreagă după „Revocă": exact ce butonul promite
+# că nu se mai întâmplă. Cu txhub activ accesul se re-verifică înainte de antete şi înaintea
+# fiecărei bucăţi; aici, fără store şi fără contoare, re-verificăm RÂNDUL link-ului (`_replay_row`:
+# expirare, revocare, acelaşi hash de token, sesiunea + înregistrarea încă există, emitentul încă
+# are dreptul) în aceleaşi două momente. O re-verificare costă o citire din DB pe bucată de 64 KiB:
+# preţ mic pentru o înregistrare care altfel scapă după revocare.
+_LEGACY_CHUNK = txstore.STREAM_CHUNK
+
+
+def _legacy_link_check(request: Request, row):
+    """`still_valid()` pentru link-ul cererii: True doar dacă acelaşi token rezolvă ACUM la
+    acelaşi link şi aceeaşi sesiune, cu toate verificările de la deschidere."""
+    h = security.sha256_hex(request.headers.get("x-replay-token") or "")
+    sid, link_id = row["sid"], row["id"]
+
+    async def still_valid() -> bool:
+        r = await _replay_row(h)
+        return r is not None and r["id"] == link_id and r["sid"] == sid
+    return still_valid
+
+
+async def _legacy_ready(request: Request, still_valid) -> None:
+    """Imediat înainte de antete: link-ul încă e valid, altfel acelaşi 404 ca la deschidere."""
+    if not await still_valid():
+        replay.record_miss(security.client_ip(request))
+        raise ApiError(404, "link.invalid", "invalid or expired link", headers=_REPLAY_HEADERS)
+
+
+async def _legacy_emit(still_valid, data: bytes):
+    """Un corp din memorie, în bucăţi; fiecare bucată doar după o re-verificare a link-ului."""
+    for i in range(0, len(data), _LEGACY_CHUNK):
+        if not await still_valid():
+            raise txstore.Revoked("revoked", "replay link no longer valid")
+        yield data[i:i + _LEGACY_CHUNK]
+
+
+async def _legacy_emit_file(still_valid, path, size: int):
+    """`.cast`-ul brut citit din fişier bucată cu bucată, DUPĂ re-verificare: un link revocat
+    opreşte şi citirea, nu doar trimiterea. Fişierul mai scurt decât antetul Content-Length →
+    eroare (corp tăiat vizibil), nu un răspuns „complet" greşit."""
+    f = await asyncio.to_thread(open, path, "rb")
+    try:
+        sent = 0
+        while sent < size:
+            if not await still_valid():
+                raise txstore.Revoked("revoked", "replay link no longer valid")
+            piece = await asyncio.to_thread(f.read, min(_LEGACY_CHUNK, size - sent))
+            if not piece:
+                raise OSError("recording shrank while it was being sent")
+            sent += len(piece)
+            yield piece
+    finally:
+        await asyncio.to_thread(f.close)
+
+
 @router.get("/api/replay/cast")
 async def replay_cast(request: Request):
     """Public: înregistrarea (asciicast v2, formatul player-ului), mascată dacă link-ul o cere."""
@@ -905,16 +962,23 @@ async def replay_cast(request: Request):
     if txhub.active():
         return await _tx_replay_cast(request, row)
     _, cast_path = core.transcript_paths(row["sid"])
+    still_valid = _legacy_link_check(request, row)
     try:
         if row["redact"]:
             data = await asyncio.to_thread(replay.redacted_cast_file, cast_path)
+            size = len(data)
         else:
-            data = await asyncio.to_thread(cast_path.read_bytes)
+            data = None
+            size = (await asyncio.to_thread(cast_path.stat)).st_size
     except OSError:
         replay.record_miss(security.client_ip(request))
         raise ApiError(404, "link.invalid", "invalid or expired link", headers=_REPLAY_HEADERS)
+    await _legacy_ready(request, still_valid)
     await _replay_opened(request, row, "played")
-    return Response(content=data, media_type="application/octet-stream", headers=_REPLAY_HEADERS)
+    body = _legacy_emit(still_valid, data) if data is not None else \
+        _legacy_emit_file(still_valid, cast_path, size)
+    return StreamingResponse(body, media_type="application/octet-stream",
+                             headers={**_REPLAY_HEADERS, "Content-Length": str(size)})
 
 
 @router.get("/api/replay/text")
@@ -923,11 +987,17 @@ async def replay_text(request: Request):
     row = await _replay_lookup(request)
     if txhub.active():
         return await _tx_replay_text(request, row)
+    still_valid = _legacy_link_check(request, row)
     text = await asyncio.to_thread(core.transcript_text, row["sid"], TEXT_VIEW_TAIL)
     if row["redact"]:
         text = await asyncio.to_thread(replay.mask_secrets, text)
+    data = text.encode("utf-8")
+    del text
+    # conversia şi mascarea au durat: re-verificat înainte de antete, apoi pe fiecare bucată
+    await _legacy_ready(request, still_valid)
     await _replay_opened(request, row, "read as text")
-    return Response(content=text, media_type="text/plain; charset=utf-8", headers=_REPLAY_HEADERS)
+    return StreamingResponse(_legacy_emit(still_valid, data), media_type="text/plain; charset=utf-8",
+                             headers={**_REPLAY_HEADERS, "Content-Length": str(len(data))})
 
 
 # ── [replay] 3.8: public replay readers on encrypted recordings ───────────────────────────────────

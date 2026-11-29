@@ -29,7 +29,8 @@ os.environ["WEBTERM_PUBLIC_URL"] = "http://localhost:8000"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gateway"))
 
 import httpx  # noqa: E402
-from app import api, authz, config, core, db, email_alerts, replay, security, shares  # noqa: E402
+from starlette.requests import Request  # noqa: E402
+from app import api, authz, config, core, db, email_alerts, replay, security, share_api, shares, txhub, txstore  # noqa: E402
 
 _ORIGIN = {"origin": os.environ["WEBTERM_PUBLIC_URL"]}
 from app.main import app  # noqa: E402
@@ -510,6 +511,136 @@ async def main():
         check("curăţarea periodică aplică aceeaşi regulă (session.manage)", (await db.fetchone(
             "SELECT COUNT(*) AS c FROM replay_links WHERE token_hash=?", security.sha256_hex(t_other2)))["c"] == 0)
         await db.execute("UPDATE sessions SET created_by_id=NULL WHERE id=?", S_OK)
+
+        # ── 3.9.1: înregistrări în clar (txhub inactiv) — revocarea ţine până la ultima bucată ──
+        # Înainte: link verificat o dată, la început, apoi tot răspunsul plecat fără re-verificare.
+        check("suita rulează pe calea în clar (txhub inactiv)", not txhub.active())
+        S_BIG = "0123456789abcdef" * 2
+        big_events = [[0.1 * i, "o", ("linie %05d " % i) + "x" * 200 + "\r\n"] for i in range(1200)]
+        await _mk_session(S_BIG, hid, "closed", big_events)
+        await db.execute("UPDATE sessions SET created_by_id=? WHERE id=?", u1, S_BIG)
+        big_cast = core.transcript_paths(S_BIG)[1].read_bytes()
+        check("înregistrarea de test are mai multe bucăţi", len(big_cast) > 3 * txstore.STREAM_CHUNK,
+              len(big_cast))
+
+        def _mkreq(t):
+            return Request({"type": "http", "method": "GET", "path": "/", "query_string": b"",
+                            "client": ("203.0.113.9", 1), "headers": [(b"x-replay-token", t.encode())]})
+
+        async def _link_id(t):
+            r = await db.fetchone("SELECT id FROM replay_links WHERE token_hash=?", security.sha256_hex(t))
+            return r["id"] if r else None
+
+        async def _open_count(lid):
+            r = await db.fetchone("SELECT open_count FROM replay_links WHERE id=?", lid)
+            return r["open_count"] if r else None
+
+        async def _raw_plain(sid, uid):
+            t = await _raw_link(sid, uid)            # `_raw_link` face linkuri mascate
+            await db.execute("UPDATE replay_links SET redact=0 WHERE token_hash=?", security.sha256_hex(t))
+            return t
+
+        t_full = await _raw_plain(S_BIG, u1)
+        replay.reset_limits()
+        # fără gzip (middleware-ul ar scoate Content-Length): verificăm antetul pe care îl punem noi
+        r = await anon.get("/api/replay/cast", headers={**_pub(t_full), "accept-encoding": "identity"})
+        check("link valid → .cast-ul întreg, în bucăţi (Content-Length corect)",
+              r.status_code == 200 and r.content == big_cast
+              and r.headers.get("content-length") == str(len(big_cast)),
+              (r.status_code, len(r.content), len(big_cast), r.headers.get("content-length"),
+               r.headers.get("content-encoding")))
+
+        # (a) revocat DUPĂ verificarea de la început, ÎNAINTE de antete → nimic trimis
+        opens_before = (await db.fetchone("SELECT COUNT(*) AS c FROM replay_opens"))["c"]
+        real_lookup = share_api._replay_lookup
+        for path, redact in (("/api/replay/cast", 0), ("/api/replay/cast", 1), ("/api/replay/text", 0),
+                             ("/api/replay/text", 1)):
+            t = await _raw_link(S_BIG, u1)
+            await db.execute("UPDATE replay_links SET redact=? WHERE token_hash=?", redact,
+                             security.sha256_hex(t))
+            lid = await _link_id(t)
+
+            async def lookup_then_revoke(request, _lid=lid):
+                row = await real_lookup(request)
+                rr = await a.delete(f"/api/replay-links/{_lid}")
+                assert rr.status_code == 200, rr.text
+                return row
+            share_api._replay_lookup = lookup_then_revoke
+            try:
+                replay.reset_limits()
+                r = await anon.get(path, headers=_pub(t))
+            finally:
+                share_api._replay_lookup = real_lookup
+            check(f"{path} redact={redact}: revocat între verificare şi antete → 404 link.invalid",
+                  r.status_code == 404 and r.json().get("code") == "link.invalid"
+                  and "linie 00001" not in r.text, "%s %s" % (r.status_code, r.text[:120]))
+        check("…şi nicio deschidere contabilizată pe vreun link revocat",
+              (await db.fetchone("SELECT COUNT(*) AS c FROM replay_opens"))["c"] == opens_before)
+
+        # (b) revocat ÎN MIJLOCUL fluxului → se opreşte la bucata următoare
+        for route, redact in ((share_api.replay_cast, 0), (share_api.replay_cast, 1),
+                              (share_api.replay_text, 0)):
+            t = await _raw_link(S_BIG, u1)
+            await db.execute("UPDATE replay_links SET redact=? WHERE token_hash=?", redact,
+                             security.sha256_hex(t))
+            lid = await _link_id(t)
+            replay.reset_limits()
+            resp = await route(_mkreq(t))
+            it = resp.body_iterator
+            first = await it.__anext__()
+            second = await it.__anext__()
+            rr = await a.delete(f"/api/replay-links/{lid}")
+            try:
+                await it.__anext__()
+                stopped = False
+            except txstore.Revoked:
+                stopped = True
+            finally:
+                await it.aclose()
+            name = "%s redact=%d" % (route.__name__, redact)
+            check(f"{name}: revocat după 2 bucăţi → fluxul se opreşte la următoarea",
+                  rr.status_code == 200 and stopped and len(first) == len(second) == txstore.STREAM_CHUNK,
+                  (rr.status_code, stopped, len(first), len(second)))
+
+        # (b') pe fişierul brut: după revocare nu se mai CITEŞTE nimic, nu doar nu se mai trimite
+        t = await _raw_plain(S_BIG, u1)
+        lid = await _link_id(t)
+        replay.reset_limits()
+        resp = await share_api.replay_cast(_mkreq(t))
+        reads = []
+        real_thread = share_api.asyncio.to_thread
+
+        async def counting_thread(fn, *args, **kw):
+            if getattr(fn, "__name__", "") == "read":
+                reads.append(args)
+            return await real_thread(fn, *args, **kw)
+        share_api.asyncio.to_thread = counting_thread
+        try:
+            it = resp.body_iterator
+            await it.__anext__()
+            n_before = len(reads)
+            await a.delete(f"/api/replay-links/{lid}")
+            try:
+                await it.__anext__()
+            except txstore.Revoked:
+                pass
+            await it.aclose()
+        finally:
+            share_api.asyncio.to_thread = real_thread
+        check(".cast brut: după revocare nicio citire în plus din fişier",
+              n_before == 1 and len(reads) == 1, (n_before, len(reads)))
+
+        # o schimbare de roluri care NU atinge dreptul emitentului → fluxul continuă
+        t = await _raw_plain(S_BIG, u1)
+        replay.reset_limits()
+        resp = await share_api.replay_cast(_mkreq(t))
+        it = resp.body_iterator
+        got = [await it.__anext__()]
+        authz.bump_epoch()
+        async for piece in it:
+            got.append(piece)
+        check("bump de roluri fără efect asupra emitentului → fluxul se termină întreg",
+              b"".join(got) == big_cast, len(b"".join(got)))
 
         # ── plafoanele ţin sub cereri SIMULTANE ──────────────────────────────────────────
         await db.execute("DELETE FROM replay_links")
