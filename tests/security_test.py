@@ -58,6 +58,11 @@ async def main():
             ok("X-Frame-Options DENY", hh.get("x-frame-options") == "DENY")
             ok("X-Content-Type-Options nosniff", hh.get("x-content-type-options") == "nosniff")
             ok("Referrer-Policy set", hh.get("referrer-policy") == "no-referrer")
+            # audit 2026-11-29 (Low): form-action + no-store pe API
+            ok("CSP form-action 'self'", "form-action 'self'" in hh.get("content-security-policy", ""))
+            ok("API: Cache-Control no-store", hh.get("cache-control") == "no-store")
+            r2 = await h.get("/")
+            ok("pagina (index) rămâne no-cache, nu no-store", r2.headers.get("cache-control") == "no-cache")
 
             # ── protected endpoints reject without auth ──
             # Rutele fs sunt cele mai periculoase din API (citire/scriere arbitrară

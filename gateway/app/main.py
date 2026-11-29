@@ -196,7 +196,10 @@ CSP = (
     "style-src 'self' 'unsafe-inline'; "   # xterm sets inline element styles
     "script-src 'self' 'wasm-unsafe-eval'; "   # WASM pt. addon-ul de imagini (sixel); NU permite eval()
     "font-src 'self' data:; "
-    "base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
+    "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; "
+    # audit 2026-11-29 (Low): fără `form-action`, un <form> injectat (HTML în ceva randat) putea
+    # trimite oriunde; aplicaţia nu postează formulare spre alte origini (OIDC pleacă prin GET)
+    "form-action 'self'"
 )
 
 
@@ -593,6 +596,11 @@ async def security_headers(request: Request, call_next):
     # mereu, ca un deploy nou să apară imediat fără hard-refresh
     if request.url.path.startswith("/assets/"):
         resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+    elif request.url.path.startswith(("/api/", "/callback", "/__wtfwd/")):
+        # audit 2026-11-29 (Low): răspunsurile API / de autentificare poartă date de sesiune,
+        # liste de hosturi, transcripturi — `no-cache` le lăsa în cache-ul de disc al browserului
+        # (şi al unui proxy), unde rămân după logout. `no-store`: nu se scriu nicăieri.
+        resp.headers.setdefault("Cache-Control", "no-store")
     else:
         resp.headers.setdefault("Cache-Control", "no-cache")
     return resp

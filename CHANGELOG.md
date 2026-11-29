@@ -10,6 +10,10 @@ back.
 ## [Unreleased]
 
 ### Security
+- **API and sign-in responses are no longer kept in the browser cache** (`Cache-Control: no-store`
+  instead of `no-cache`), so host lists, session data and transcripts do not stay on disk after
+  signing out, and the Content-Security-Policy now limits form submissions to EverShell itself
+  (`form-action 'self'`).
 - **Editing a role that is in use now asks for the crown-jewel confirmation**, as granting it does.
   Adding a shell permission to a role already bound to people gave them a shell on crown-jewel
   hosts (the gateway's own host, the backup host) without the blocking confirmation the role
