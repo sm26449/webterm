@@ -455,6 +455,13 @@ phase 3 the event payloads and the queue).
   raw copy of a live volume until both copies publish. Three takeovers in 10 minutes latch the
   route (persisted, cleared only by an Owner's Reconnect or a route change; a latch that cannot be
   stored still stops reconnecting in the running process).
+- The bundled broker's managed source (3.9 phase 4) stores no copy of its values, only the
+  destination it was saved for (`managed_dest`); every connect re-reads the files (O_NOFOLLOW,
+  regular, bounded, validated like a save), so a rotation applies without a save. Files that are
+  missing or invalid, or that name **another destination** than the saved one, mean **no
+  connection** (a managed-destination move is a move, never a credential change); only an Owner's
+  re-save resumes it, and that save records the destination it left as not retired (its credential
+  is gone). A move off the managed source freezes the files' current values into the handoff.
 
-**Enforced in**: `mqttlink.py` `_may_connect`, `Link._connect`, `test_publish`, `clear_collision`, `_latch`, `_handoff_step`, `_retire`, `_snapshot_tick`, `_lineage`; `mqtthold.py` `derive`, `decide`, `ensure_identity`, `Writer`, `PRUNE_HANDOFFS_SQL`; `mqttevents.py` `observe`, `refresh`, `_sweep`, `_pass_ok`, `build`, `ensure_incarnation`, `supersedes`; `backup_api.py` `observe_backup_records`; `backup.py` `write_receipt`, `_legacy_apply_id`, `read_receipt`; `keys.py` `RESTORE_META_NAMES`; `mqtt_api.py` `save_mqtt`, `decide_hold`, `reconnect_mqtt`, `dismiss_retired`; `main.py` `lifespan`; `mqttqueue.py` `dispatch`, `fields_of`, `render`, `capture`, `bind`, `take`, `requeue`; `email_alerts.py` `_fire`; `mqttlink.py` `_events_tick`, `_bind_queue`, `_status_name`.
-**Tests**: `mqtt_events`, `mqtt_link`, `mqtt_contract`, `backup`, `backup_protected`, `boot_keys`.
+**Enforced in**: `mqtt_api.py` `_handoff_stmt`, `_old_dest`; `mqttlink.py` `read_managed`, `load_route`, `_password_of`, `_may_connect`, `Link._connect`, `test_publish`, `clear_collision`, `_latch`, `_handoff_step`, `_retire`, `_snapshot_tick`, `_lineage`; `mqtthold.py` `derive`, `decide`, `ensure_identity`, `Writer`, `PRUNE_HANDOFFS_SQL`; `mqttevents.py` `observe`, `refresh`, `_sweep`, `_pass_ok`, `build`, `ensure_incarnation`, `supersedes`; `backup_api.py` `observe_backup_records`; `backup.py` `write_receipt`, `_legacy_apply_id`, `read_receipt`; `keys.py` `RESTORE_META_NAMES`; `mqtt_api.py` `save_mqtt`, `decide_hold`, `reconnect_mqtt`, `dismiss_retired`; `main.py` `lifespan`; `mqttqueue.py` `dispatch`, `fields_of`, `render`, `capture`, `bind`, `take`, `requeue`; `email_alerts.py` `_fire`; `mqttlink.py` `_events_tick`, `_bind_queue`, `_status_name`.
+**Tests**: `mqtt_events`, `mqtt_link`, `mqtt_contract`, `mqtt_settings`, `backup`, `backup_protected`, `boot_keys`.
