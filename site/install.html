@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install — EverShell</title>
-<meta name="description" content="Install EverShell on your own server: requirements, the installer, the first account, adding hosts, and upgrading from 3.7 to encryption at rest.">
+<meta name="description" content="Install EverShell on your own server: requirements, the installer, the first account, adding hosts, upgrading from 3.7 to encryption at rest, and the optional MQTT broker for event publishing.">
 <link rel="canonical" href="https://evershell.dev/install.html">
 <link rel="alternate" hreflang="en" href="https://evershell.dev/install.html">
 <link rel="alternate" hreflang="ro" href="https://evershell.dev/ro/install.html">
@@ -98,8 +98,12 @@
       <li><b>Single sign-on</b><p>With Authentik, bundled or your own: <code>deploy.sh --with-authentik</code>.</p></li>
       <li><b>Many hosts at once</b><p>A group enrollment token: one command, run on every machine.</p></li>
       <li><b>Upgrades</b><p><code>sudo ./upgrade.sh vX.Y.Z</code> in <code>/opt/webterm</code>, with a rollback if you need it. Once a volume has moved to encryption at rest, the rollback stays within 3.8.</p></li>
+      <li id="mqtt"><b>Event publishing over MQTT</b><p>From 3.9, <code>install.sh --with-mqtt</code> or, on an existing install, <code>deploy.sh --with-mqtt</code> adds an optional bundled Mosquitto broker with its own CA and TLS. It only prepares the broker: publishing stays off until an Owner turns it on in <strong>Settings → Alert delivery</strong>. An external broker works as well, and Klopot on the same host joins the broker’s clients network.</p></li>
     </ul>
-    <a class="more" href="https://github.com/sm26449/webterm/blob/main/docs/INSTALL.md">The full installation guide →</a>
+    <p style="display: flex; flex-wrap: wrap; gap: 0 28px; margin: 18px 0 0">
+      <a class="more" href="https://github.com/sm26449/webterm/blob/main/docs/INSTALL.md">The full installation guide →</a>
+      <a class="more" href="https://github.com/sm26449/webterm/blob/main/docs/INSTALL.md#optional-event-publishing-over-mqtt-39">Event publishing over MQTT, step by step →</a>
+    </p>
   </div>
 </section>
 <section class="alt" id="from-37" aria-labelledby="i-up">

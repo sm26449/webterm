@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Security — EverShell</title>
-<meta name="description" content="How EverShell is protected: passkeys, per-host step-up, roles and SSO, signed agent updates, an audit log, encryption at rest with a master key you keep apart, and an honest threat model.">
+<meta name="description" content="How EverShell is protected: passkeys, per-host step-up, roles and SSO, signed agent updates, an audit log, encryption at rest with a master key you keep apart, event publishing over MQTT that keeps secrets and terminal content in, and an honest threat model.">
 <link rel="canonical" href="https://evershell.dev/security.html">
 <link rel="alternate" hreflang="en" href="https://evershell.dev/security.html">
 <link rel="alternate" hreflang="ro" href="https://evershell.dev/ro/security.html">
@@ -74,7 +74,7 @@
       <li><b>Passkeys</b><p>WebAuthn sign-in, with TOTP and recovery codes as alternatives.</p></li>
       <li><b>Step-up per host</b><p>Flag a host and everything there asks for a fresh second factor, never the password alone.</p></li>
       <li><b>Single sign-on</b><p>OIDC (Authentik bundled or your own) and SCIM provisioning; group-to-role mapping.</p></li>
-      <li><b>Lockout and alerts</b><p>Failed sign-ins are throttled; new sign-ins and security changes are emailed.</p></li>
+      <li><b>Lockout and alerts</b><p>Failed sign-ins are throttled; new sign-ins and security changes are emailed and, from 3.9, can also be <a href="#events">published over MQTT</a>.</p></li>
     </ul>
   </div>
 </section>
@@ -129,7 +129,32 @@
   </div>
 </section>
 
-<section aria-labelledby="s-ops">
+<section id="events" aria-labelledby="s-events">
+  <div class="wrap">
+    <p class="eyebrow">New in 3.9</p>
+    <h2 id="s-events">Event publishing over MQTT, <b>and what never leaves.</b></h2>
+    <p class="sub">EverShell can publish its alert state and its security and account events to an MQTT 5 broker, for Home Assistant, Node-RED, Klopot or your own scripts. It is off by default and only an Owner turns it on. Email, webhook, push and in-app alerts are unchanged.</p>
+    <ul class="list">
+      <li><b>TLS only</b><p>Only <code>mqtts://</code>, with certificate verification always on. EverShell never subscribes, so nothing on the broker can change what it believes.</p></li>
+      <li><b>One snapshot of the current state</b><p>One retained snapshot lists everything that is bad right now. A condition missing from a fresh snapshot has recovered; a stale or missing snapshot means “unknown”, never “all clear”.</p></li>
+      <li><b>Events with a stable id</b><p>Security and account events go out one by one with QoS 1, each with its own id, so a consumer can drop duplicates.</p></li>
+      <li><b>Personal data only by choice</b><p>Host and certificate names are published by default, exactly as they are named. Account emails and client IPs are off by default.</p></li>
+      <li><b>Never published</b><p>Secrets, credentials and terminal content never leave the server, and neither do remote error text or raw User-Agents.</p></li>
+      <li><b>Every change is guarded</b><p>Turning it on, off or changing a switch asks you to re-authenticate, is audited and is announced as a security change, because silencing or redirecting alerts is what an attacker wants.</p></li>
+      <li><b>Held after a restore</b><p>After a restore, a migration to a master key or a move to another address, publishing is held (nothing connects, not even a test) until an Owner decides whether this instance replaces the original or is a separate copy. A copy never publishes as the original.</p></li>
+      <li><b>A bundled broker, if you have none</b><p><code>--with-mqtt</code> adds a Mosquitto broker with its own CA, on internal networks with no published port. It only prepares the broker: publishing stays off until an Owner turns it on.</p></li>
+    </ul>
+    <div class="callout">
+      <strong>What a switch cannot take back.</strong> A change applies to everything published after it. It cannot unsend events that consumers already received, and the retained snapshot and status stay on the broker until they are rewritten or the snapshot expires.
+    </div>
+    <p style="display: flex; flex-wrap: wrap; gap: 0 28px; margin: 18px 0 0">
+      <a class="more" href="https://github.com/sm26449/webterm/blob/main/docs/ALERTS.md#event-publishing-mqtt">Event publishing, in detail →</a>
+      <a class="more" href="https://github.com/sm26449/webterm/blob/main/docs/ALERTS.md#restores-copies-and-migrations">Restores, copies and migrations →</a>
+    </p>
+  </div>
+</section>
+
+<section class="alt" aria-labelledby="s-ops">
   <div class="wrap">
     <h2 id="s-ops">Running it</h2>
     <ul class="list">

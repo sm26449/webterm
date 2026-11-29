@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Securitate — EverShell</title>
-<meta name="description" content="Cum e protejat EverShell: passkey-uri, al doilea factor pe host, roluri și SSO, update-uri semnate pentru agent, jurnal de audit, criptare la repaus cu o cheie principală ținută separat și un model de amenințări cinstit.">
+<meta name="description" content="Cum e protejat EverShell: passkey-uri, al doilea factor pe host, roluri și SSO, update-uri semnate pentru agent, jurnal de audit, criptare la repaus cu o cheie principală ținută separat, publicarea evenimentelor prin MQTT fără secrete și fără conținutul terminalului și un model de amenințări cinstit.">
 <link rel="canonical" href="https://evershell.dev/ro/security.html">
 <link rel="alternate" hreflang="en" href="https://evershell.dev/security.html">
 <link rel="alternate" hreflang="ro" href="https://evershell.dev/ro/security.html">
@@ -74,7 +74,7 @@
       <li><b>Passkey-uri</b><p>Autentificare WebAuthn, cu TOTP și coduri de recuperare ca alternative.</p></li>
       <li><b>Al doilea factor pe host</b><p>Marchezi un host și tot ce faci acolo cere un al doilea factor proaspăt, niciodată doar parola.</p></li>
       <li><b>Single sign-on</b><p>OIDC (Authentik inclus sau al tău) și provisioning SCIM; grupuri mapate pe roluri.</p></li>
-      <li><b>Blocare și alerte</b><p>Încercările eșuate sunt frânate; autentificările noi și schimbările de securitate vin pe email.</p></li>
+      <li><b>Blocare și alerte</b><p>Încercările eșuate sunt frânate; autentificările noi și schimbările de securitate vin pe email și, din 3.9, pot fi și <a href="#events">publicate prin MQTT</a>.</p></li>
     </ul>
   </div>
 </section>
@@ -129,7 +129,32 @@
   </div>
 </section>
 
-<section aria-labelledby="s-ops">
+<section id="events" aria-labelledby="s-events">
+  <div class="wrap">
+    <p class="eyebrow">Nou în 3.9</p>
+    <h2 id="s-events">Publicarea evenimentelor prin MQTT, <b>și ce nu pleacă niciodată.</b></h2>
+    <p class="sub">EverShell își poate publica starea alertelor și evenimentele de securitate și de cont către un broker MQTT 5, pentru Home Assistant, Node-RED, Klopot sau scripturile tale. E oprită implicit și doar un Owner o pornește. Alertele pe email, webhook, push și în aplicație nu se schimbă.</p>
+    <ul class="list">
+      <li><b>Doar prin TLS</b><p>Doar <code>mqtts://</code>, cu verificarea certificatului mereu pornită. EverShell nu se abonează la nimic, așa că nimic de pe broker nu poate schimba ce crede el.</p></li>
+      <li><b>Un singur snapshot al stării curente</b><p>Un singur snapshot reținut (retained) listează tot ce e în neregulă chiar acum. O problemă care lipsește dintr-un snapshot proaspăt și-a revenit; un snapshot expirat sau lipsă înseamnă „necunoscut”, niciodată „totul e în regulă”.</p></li>
+      <li><b>Evenimente cu un id stabil</b><p>Evenimentele de securitate și de cont pleacă unul câte unul, cu QoS 1, fiecare cu id-ul lui, ca un consumator să poată elimina duplicatele.</p></li>
+      <li><b>Date personale doar dacă alegi</b><p>Numele hosturilor și ale certificatelor se publică implicit, exact cum sunt scrise. Emailurile conturilor și IP-urile clienților sunt oprite implicit.</p></li>
+      <li><b>Nu se publică niciodată</b><p>Secretele, credențialele și conținutul terminalului nu pleacă niciodată de pe server, și nici textul erorilor de la distanță sau User-Agent-urile brute.</p></li>
+      <li><b>Fiecare schimbare e păzită</b><p>Pornirea, oprirea sau schimbarea unui comutator îți cere să te autentifici din nou, e auditată și anunțată ca schimbare de securitate, pentru că oprirea sau redirecționarea alertelor e exact ce urmărește un atacator.</p></li>
+      <li><b>Ținută în așteptare după o restaurare</b><p>După o restaurare, o migrare la o cheie principală sau o mutare la altă adresă, publicarea e ținută în așteptare (nu se conectează nimic, nici măcar un test) până când un Owner decide dacă instanța aceasta o înlocuiește pe cea originală sau e o copie separată. O copie nu publică niciodată în numele originalului.</p></li>
+      <li><b>Un broker inclus, dacă nu ai unul</b><p><code>--with-mqtt</code> adaugă un broker Mosquitto cu propria autoritate de certificare (CA), pe rețele interne, fără niciun port publicat. Doar pregătește brokerul: publicarea rămâne oprită până o pornește un Owner.</p></li>
+    </ul>
+    <div class="callout">
+      <strong>Ce nu poate retrage un comutator.</strong> O schimbare se aplică la tot ce se publică după ea. Nu poate retrage evenimentele pe care consumatorii le-au primit deja, iar snapshotul și starea reținute rămân pe broker până sunt rescrise sau până expiră snapshotul.
+    </div>
+    <p style="display: flex; flex-wrap: wrap; gap: 0 28px; margin: 18px 0 0">
+      <a class="more" href="https://github.com/sm26449/webterm/blob/main/docs/ALERTS.md#event-publishing-mqtt">Publicarea evenimentelor, în detaliu (în engleză) →</a>
+      <a class="more" href="https://github.com/sm26449/webterm/blob/main/docs/ALERTS.md#restores-copies-and-migrations">Restaurări, copii și migrări (în engleză) →</a>
+    </p>
+  </div>
+</section>
+
+<section class="alt" aria-labelledby="s-ops">
   <div class="wrap">
     <h2 id="s-ops">În exploatare</h2>
     <ul class="list">

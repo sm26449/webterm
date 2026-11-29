@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Instalare — EverShell</title>
-<meta name="description" content="Instalează EverShell pe propriul server: cerințe, installer-ul, primul cont, adăugarea hosturilor și upgrade-ul de la 3.7 la criptarea la repaus.">
+<meta name="description" content="Instalează EverShell pe propriul server: cerințe, installer-ul, primul cont, adăugarea hosturilor upgrade-ul de la 3.7 la criptarea la repaus și brokerul MQTT opțional pentru publicarea evenimentelor.">
 <link rel="canonical" href="https://evershell.dev/ro/install.html">
 <link rel="alternate" hreflang="en" href="https://evershell.dev/install.html">
 <link rel="alternate" hreflang="ro" href="https://evershell.dev/ro/install.html">
@@ -98,8 +98,12 @@
       <li><b>Single sign-on</b><p>Cu Authentik, inclus sau al tău: <code>deploy.sh --with-authentik</code>.</p></li>
       <li><b>Multe hosturi deodată</b><p>Un token de înrolare de grup: o singură comandă, rulată pe fiecare mașină.</p></li>
       <li><b>Upgrade-uri</b><p><code>sudo ./upgrade.sh vX.Y.Z</code> în <code>/opt/webterm</code>, cu rollback dacă ai nevoie. După ce un volum a trecut la criptarea la repaus, rollback-ul rămâne în cadrul 3.8.</p></li>
+      <li id="mqtt"><b>Publicarea evenimentelor prin MQTT</b><p>Din 3.9, <code>install.sh --with-mqtt</code> sau, pe o instalare existentă, <code>deploy.sh --with-mqtt</code> adaugă un broker Mosquitto inclus, opțional, cu propria autoritate de certificare (CA) și TLS. Doar pregătește brokerul: publicarea rămâne oprită până o pornește un Owner din <strong>Settings → Alert delivery</strong>. Merge și cu un broker extern, iar Klopot pe același host intră în rețeaua de clienți a brokerului.</p></li>
     </ul>
-    <a class="more" href="https://github.com/sm26449/webterm/blob/main/docs/INSTALL.md">Ghidul complet de instalare (în engleză) →</a>
+    <p style="display: flex; flex-wrap: wrap; gap: 0 28px; margin: 18px 0 0">
+      <a class="more" href="https://github.com/sm26449/webterm/blob/main/docs/INSTALL.md">Ghidul complet de instalare (în engleză) →</a>
+      <a class="more" href="https://github.com/sm26449/webterm/blob/main/docs/INSTALL.md#optional-event-publishing-over-mqtt-39">Publicarea evenimentelor prin MQTT, pas cu pas (în engleză) →</a>
+    </p>
   </div>
 </section>
 <section class="alt" id="from-37" aria-labelledby="i-up">

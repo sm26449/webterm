@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tour — EverShell</title>
-<meta name="description" content="A guided tour of EverShell: persistent named sessions, the New session launcher, adding hosts, files, split views, run on hosts, port forwards, updates, diagnostics, sharing and replay, searchable settings and the EverShell theme.">
+<meta name="description" content="A guided tour of EverShell: persistent named sessions, the New session launcher, adding hosts, files, split views, run on hosts, port forwards, updates, diagnostics, alerts over MQTT, sharing and replay, searchable settings and the EverShell theme.">
 <link rel="canonical" href="https://evershell.dev/tour.html">
 <link rel="alternate" hreflang="en" href="https://evershell.dev/tour.html">
 <link rel="alternate" hreflang="ro" href="https://evershell.dev/ro/tour.html">
@@ -125,6 +125,7 @@
     <ul class="points">
       <li><b>Host page</b> with CPU, memory and disk, live previews of its sessions, and agent status.</li>
       <li><b>Threshold alerts</b> for CPU, RAM and disk, by email or webhook.</li>
+      <li><b>Event publishing over MQTT</b> (from 3.9): the alert state and the security and account events, for Home Assistant, Node-RED, Klopot or your own scripts. Off until an Owner turns it on; <a href="security.html#events">what leaves the server, and what never does</a>.</li>
       <li><b>Wake-on-LAN</b> for an offline machine, through a neighbouring agent.</li>
     </ul>
   </div>
