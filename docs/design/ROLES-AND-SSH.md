@@ -1833,11 +1833,11 @@ describe the pre-3.6 state this design started from.
 
 | Route | Method | Perm | Scope | 2FA | Notes |
 |---|---|---|---|---|---|
-| `/api/hosts` | POST | `hosts.create` | G | | folder chosen must be within the creator's scope (trivial for `all`) |
+| `/api/hosts` | POST | `hosts.create` | G | su (via, jump types) | folder chosen must be within the creator's scope (trivial for `all`); a jump target needs `forward.manage` and the step-up window on a `require_2fa` via; metadata / link-local hostnames refused (`host.blockedTarget`) |
 | `/api/hosts/import` | POST | `hosts.create` | G | | |
-| `/api/hosts/test` | POST | `hosts.create` | G (+ `forward.manage` on `via_host_id`) | su | dials arbitrary targets; SSRF-shaped |
+| `/api/hosts/test` | POST | `hosts.create` | G (+ `forward.manage` on `via_host_id`) | su (host, and via for jump types) | dials arbitrary targets; SSRF-shaped |
 | `/api/hosts/ssh-key/pending` | POST | `hosts.create` | G | | |
-| `/api/hosts/{host_id}` | PATCH | `host.edit` (+ `hosts.create` G if folder/tags change) | H(host_id) | su | bumps authz_epoch on folder/tag change |
+| `/api/hosts/{host_id}` | PATCH | `host.edit` (+ `hosts.create` G if folder/tags change) | H(host_id) | su (+ via for jump targets) | bumps authz_epoch on folder/tag change and re-checks every live/replay link on the host; metadata / link-local hostnames refused |
 | `/api/hosts/{host_id}` | DELETE | `host.admin` | H(host_id) | su | |
 | `/api/hosts/{host_id}/enroll` | POST | `host.admin` | H(host_id) | su | |
 | `/api/hosts/{host_id}/require-2fa` | POST | `host.admin` | H(host_id) | su | turning 2FA off is a downgrade → security alert |

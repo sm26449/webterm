@@ -1,0 +1,96 @@
+"""Audit 2026-11-29 #9 — o ţintă jump printr-un host `require_2fa` cere factor PE acel host (INV-04).
+
+Crearea / editarea unei ţinte ssh-jump / telnet-jump şi testul de conexiune cereau doar
+`forward.manage` pe `via`; un cookie furat deschidea astfel un pivot TCP din reţeaua unui host
+marcat 2FA, fără niciun factor — exact ce `create_forward` refuză.
+  · POST /api/hosts (jump), PATCH (via nou), POST /api/hosts/test (jump) → 403 stepup.* fără
+    fereastra de step-up pe via; cu fereastra deschisă (POST /stepup cu TOTP) → trec;
+  · via fără 2FA → neschimbat.
+"""
+import asyncio
+import os
+import sys
+import tempfile
+
+os.environ["WEBTERM_DATA_DIR"] = tempfile.mkdtemp()
+os.environ["WEBTERM_SETUP_TOKEN"] = "test-setup"
+os.environ["WEBTERM_PUBLIC_URL"] = "http://localhost:8000"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gateway"))
+
+import httpx  # noqa: E402
+from app import api, config, db, security  # noqa: E402
+from app import totp as totp_mod  # noqa: E402
+from app.main import app  # noqa: E402
+
+O = {"origin": "http://localhost:8000"}
+ok = 0
+total = 0
+
+
+def check(name, cond, detail=""):
+    global ok, total
+    total += 1
+    ok += 1 if cond else 0
+    print(f"  {'PASS' if cond else 'FAIL'} {name}" + ("" if cond else f"  --  {detail}"))
+
+
+def _code(r):
+    try:
+        return r.json().get("code") or ""
+    except ValueError:
+        return ""
+
+
+async def main():
+    config.ensure_dirs()
+    security.init_crypto(config.load_secret())
+    await db.connect()
+    await api.init_setup_token()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", headers=O) as c:
+        await c.post("/api/setup", json={"email": "a@b.co", "password": "parolabuna1", "setup_token": "test-setup"})
+        uid = (await db.fetchone("SELECT id FROM users"))["id"]
+        secret = totp_mod.new_secret()
+        await db.execute("UPDATE users SET totp_enabled=1, totp_secret_encrypted=? WHERE id=?",
+                         security.encrypt_secret(secret), uid)
+        via2 = (await c.post("/api/hosts", json={"name": "bastion-2fa", "require_2fa": True})).json()["id"]
+        via1 = (await c.post("/api/hosts", json={"name": "bastion"})).json()["id"]
+
+        def jump(via, name="t"):
+            return {"name": name, "connection_type": "ssh-jump", "hostname": "10.0.0.9", "ssh_username": "u",
+                    "auth_method": "password", "credential_policy": "ask", "via_host_id": via}
+
+        security._stepup_windows.clear()
+        r = await c.post("/api/hosts", json=jump(via2))
+        check("creare ssh-jump prin via 2FA, fără fereastră → 403 stepup.*",
+              r.status_code == 403 and _code(r).startswith("stepup."), r.text[:160])
+        r = await c.post("/api/hosts/test", json={"connection_type": "ssh-jump", "hostname": "10.0.0.9",
+                                                  "ssh_port": 22, "via_host_id": via2, "ssh_username": "u"})
+        check("test de conexiune jump prin via 2FA, fără fereastră → 403 stepup.*",
+              r.status_code == 403 and _code(r).startswith("stepup."), r.text[:160])
+        r = await c.post("/api/hosts", json=jump(via1, "t1"))
+        check("creare ssh-jump prin via FĂRĂ 2FA → 200 (neschimbat)", r.status_code == 200, r.text[:160])
+        t1 = r.json().get("id")
+        r = await c.patch(f"/api/hosts/{t1}", json={"via_host_id": via2})
+        check("PATCH via → host 2FA, fără fereastră → 403 stepup.*",
+              r.status_code == 403 and _code(r).startswith("stepup."), r.text[:160])
+        r = await c.post(f"/api/hosts/{via2}/stepup", json={"stepup_totp": totp_mod.generate(secret)})
+        check("POST /stepup cu TOTP pe via → 200", r.status_code == 200, r.text[:160])
+        r = await c.post("/api/hosts", json=jump(via2, "t2"))
+        check("…apoi crearea prin via 2FA → 200", r.status_code == 200, r.text[:160])
+        r = await c.patch(f"/api/hosts/{t1}", json={"via_host_id": via2})
+        check("…şi PATCH via → host 2FA → 200", r.status_code == 200, r.text[:160])
+    print(f"\n{ok}/{total} teste trecute")
+    return ok == total
+
+
+async def run():
+    try:
+        return await main()
+    finally:
+        await db.close()
+
+
+if __name__ == "__main__":
+    res = asyncio.run(run())
+    sys.stdout.flush()
+    os._exit(0 if res else 1)

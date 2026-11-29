@@ -18,7 +18,7 @@ from typing import Optional
 
 from .errors import ApiError, rate_limited
 from . import (authz, config, core,
-               db, netnames, security, conntypes)
+               db, netnames, security, conntypes, stepup)
 
 log = logging.getLogger("webterm")
 
@@ -398,6 +398,9 @@ async def validate_host(host: HostIn, user, grants=None) -> dict:
         via = await db.fetchone("SELECT connection_type FROM hosts WHERE id=?", host.via_host_id)
         if not via or not conntypes.is_agent(via):
             raise ApiError(400, "sshjump.needsAgent", "pick an agent host to reach the target through")
+        # audit 2026-11-29 #9 / INV-04: ca la `create_forward` — un pivot prin un via `require_2fa`
+        # cere factor PE via (fereastra lui de step-up), nu doar `forward.manage`
+        await stepup.require_host_stepup(host.via_host_id, user)
     port = host.ssh_port or conntypes.default_port(ctype)
     # pin din testul de conexiune: doar cheia pe care TESTUL a văzut-o pe aceeaşi ţintă
     known = None

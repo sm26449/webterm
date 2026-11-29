@@ -94,7 +94,8 @@ whoever answers first receives it.
 
 **Rule.**
 - On a `require_2fa` host, opening a terminal and every risky action (`run`, files, update,
-  provision) needs a second factor for **that user on that host**.
+  provision) needs a second factor for **that user on that host**. That includes using it as a
+  pivot: creating, re-pointing or testing a jump target through it (`hostmodel.validate_host`).
 - A grant is single-use and lasts 120 s (`STEPUP_TTL`).
 - The window closes after 5 minutes of inactivity (`STEPUP_WINDOW`) and **never lasts more than
   60 minutes** (`STEPUP_WINDOW_MAX`). At 60 minutes, open terminals lock (`core.sweep_stepup_caps`).

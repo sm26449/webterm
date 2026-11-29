@@ -10,6 +10,10 @@ back.
 ## [Unreleased]
 
 ### Security
+- **A jump target through a host that requires 2FA now needs a 2FA step-up on that host.**
+  Creating, re-pointing or testing an SSH-jump or Telnet-jump target asked only for the right to
+  manage forwards on the bastion, so a stolen session could open a network pivot through a host
+  marked *Require 2FA* without any factor, while a port forward through it already asked for one.
 - **Another website can no longer send sign-in requests in your browser.** The sign-in, first-run
   setup and passkey sign-in endpoints accepted form-like posts from any page, so a malicious site
   could sign a visitor in to an attacker's account or lock the visitor's IP out for 15 minutes with

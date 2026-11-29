@@ -360,6 +360,9 @@ async def update_host(host_id: int, host: HostPatch, request: Request,
         eff_via = given["via_host_id"] if "via_host_id" in given else row["via_host_id"]
         if eff_via:                 # fără via → refuzat mai jos (400 sshjump.needsAgent)
             await authz.require_on(grants, eff_via, "forward.manage")
+            # audit 2026-11-29 #9 / INV-04: un pivot TCP prin hostul `via` e o acţiune pe el — pe un
+            # via `require_2fa` cere factor acolo, ca la crearea unui forward
+            await stepup.require_host_stepup(eff_via, user)
     # `touches_conn` = un câmp de conexiune se SCHIMBĂ efectiv, nu doar e prezent în payload.
     # UI-ul (AddHostModal) trimite MEREU `connection_type`, chiar şi la o redenumire pură, deci
     # „prezent" însemna că ORICE editare pica pe calea de re-provisioning: agentul deconectat
@@ -1136,6 +1139,9 @@ async def test_host_connection(body: HostTestIn, request: Request, user=Depends(
             raise ApiError(404, "host.missing", "no such host")
         # testul cu credenţialul STOCAT al unui host = conectare la el: aceleaşi cerinţe de step-up
         await stepup.require_host_stepup(body.host_id, user, body.stepup_grant, body.stepup_password, body.stepup_totp)
+    if ctype in conntypes.JUMP and body.via_host_id:
+        # audit 2026-11-29 #9: testul deschide TCP DIN hostul via — pe un via 2FA, factor acolo
+        await stepup.require_host_stepup(body.via_host_id, user)
     _hosttest_rate(user["id"])
     if _is_metadata_target(hostname):
         raise ApiError(400, "hosttest.blocked", "that address is the cloud metadata service")

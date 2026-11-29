@@ -268,13 +268,16 @@ export default function AddHostModal(props: {
     try {
       if (edit) {
         // 3.6.10: un host crown-jewel mutat (folder/tag) sub legături ⚑ noi cere confirmare (409)
-        const r = await withCrownConfirm((crown) => api(`/api/hosts/${edit.id}`,
+        // 3.9.1: o ţintă jump printr-un via cu 2FA cere step-up PE via (serverul refuză altfel)
+        const patch = () => withCrownConfirm((crown) => api(`/api/hosts/${edit.id}`,
           { method: 'PATCH', body: JSON.stringify({ ...body, ...crown }) }), (e) => confirm(crownDialog(e, t)))
+        const r = isJump && viaHost ? await withStepup(viaHost, patch) : await patch()
         if (r === null) return
         props.onSaved?.()
         props.onClose()
       } else {
-        const h = await api<Host>('/api/hosts', { method: 'POST', body: JSON.stringify(body) })
+        const create = () => api<Host>('/api/hosts', { method: 'POST', body: JSON.stringify(body) })
+        const h = isJump && viaHost ? await withStepup(viaHost, create) : await create()
         if (once) { props.onConnect?.(h); props.onClose() }   // efemer → conectează acum, fără ecranul post-creare
         else if (pj) { props.onSaved?.(); props.onClose() }   // ţintă jump salvată → închide; apare cuibărită sub agent
         else setCreated(h)
@@ -320,7 +323,10 @@ export default function AddHostModal(props: {
       { method: 'POST', body: JSON.stringify(body), signal: ctl.ac.signal })
     try {
       // la editarea unui host 2FA, testul cu credenţialul STOCAT cere step-up (ca la conectare)
-      const r = edit ? await withStepup(edit.id, send) : await send()
+      // …iar o ţintă jump printr-un via cu 2FA, şi pe via. Serverul verifică întâi hostul, apoi via,
+      // deci hostul e ÎNĂUNTRU (primul refuz), via în afară (al doilea)
+      const hostSend = () => (edit ? withStepup(edit.id, send) : send())
+      const r = isJump && viaHost ? await withStepup(viaHost, hostSend) : await hostSend()
       if (testAbort.current !== ctl) return
       setTestState({ sig: thisSig, res: r })
       if (!r.ok) {
