@@ -102,9 +102,16 @@ What you need to know:
   inside an IPv6 address (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4, Teredo), and
   IPv6 addresses with a zone (`%eth0`). Saving one is refused with *host.blockedTarget*.
 - **Direct connections** (SSH and Telnet hosts the EverShell server dials itself, and the test
-  without a jump host) also refuse loopback (`127.0.0.0/8`, `::1`): that is the EverShell server's
-  own services. A name that resolves to a refused address is refused at connect time.
-  `WEBTERM_ALLOW_LOOPBACK_TARGETS=1` lifts the loopback rule; it exists for test environments.
+  without a jump host) also refuse loopback (`127.0.0.0/8`, `::1`, and the names `localhost`,
+  `*.localhost`, `ip6-localhost`), already when the host is saved. This protects services that
+  listen on loopback only. The gateway's own application listens on `0.0.0.0`, so it is also
+  reachable through its container address or service name: a direct connection to the gateway's
+  own host name, or to a name resolving to the addresses that host name resolves to, is refused at
+  connect time too. That list is best effort (an address the gateway has on another Docker network
+  may not be in it), so do not rely on it as the only barrier between hosts and the gateway.
+  A name that resolves to a refused address is refused at connect time.
+  `WEBTERM_ALLOW_LOOPBACK_TARGETS=1` lifts the loopback and own-address rules; it is a test and
+  development override, never for production.
 - **Private networks stay allowed**, and so does loopback on the far side of an agent: a forward to
   `127.0.0.1` is the service on the agent's host.
 - **Known limit:** for forwards and jump targets the *agent* resolves the name, so a DNS name that

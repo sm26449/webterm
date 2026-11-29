@@ -5505,6 +5505,27 @@ class _ProbeHostKeyClient(asyncssh.SSHClient):
         return exp is None or key == exp
 
 
+_own_addrs: Optional[frozenset] = None
+
+
+async def _gateway_own_addrs() -> frozenset:
+    """Adresele containerului / maşinii gateway-ului (numele lui de host rezolvat), o dată per
+    proces. Un dial direct spre ele ajunge la ascultătorii pe 0.0.0.0 ai gateway-ului însuşi
+    (aplicaţia, nu doar loopback-ul) — review 3.9.1, L-2."""
+    global _own_addrs
+    if _own_addrs is None:
+        own = set()
+        try:
+            for fam, _t, _p, _c, sa in await asyncio.get_running_loop().getaddrinfo(
+                    socket.gethostname(), None, type=socket.SOCK_STREAM):
+                if fam in (socket.AF_INET, socket.AF_INET6):
+                    own.add(str(sa[0]).split("%", 1)[0])
+        except (OSError, UnicodeError):
+            pass
+        _own_addrs = frozenset(own)
+    return _own_addrs
+
+
 async def check_dial_target(hostname: str, port: int) -> None:
     """Audit 2026-11-29 #6: gateway-ul nu deschide o conexiune spre metadatele cloud, link-local
     sau adresa nespecificată — nici când numele salvat SE REZOLVĂ acolo. Ridică OSError (refuz de
@@ -5519,7 +5540,13 @@ async def check_dial_target(hostname: str, port: int) -> None:
         resolved = await resolve_target(hostname, int(port or 0))
     except ProbeFailed:
         return
+    own = set() if netnames._loopback_allowed() else await _gateway_own_addrs()
+    if (hostname or "").strip().lower() == socket.gethostname().lower() and own:
+        raise ConnectionRefusedError("refused: %s is the EverShell gateway itself" % hostname[:80])
     for _fam, sa in resolved:
+        if str(sa[0]).split("%", 1)[0] in own:
+            raise ConnectionRefusedError("refused: %s resolves to the EverShell gateway itself"
+                                         % (hostname or "")[:80])
         try:
             ip = ipaddress.ip_address(str(sa[0]).split("%", 1)[0])
         except ValueError:

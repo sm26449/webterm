@@ -49,6 +49,10 @@ async def _raises(coro, exc):
         return True
 
 
+async def _resolve_to(addr, port):
+    return [(socket.AF_INET, (addr, port))]
+
+
 async def main():
     for h in ("169.254.169.254", "169.254.1.7", "metadata.google.internal", "METADATA.google.internal.",
               "fd00:ec2::254", "fe80::1", "[fe80::1%eth0]", "::ffff:169.254.169.254", "0.0.0.0", "::", "0.1.2.3"):
@@ -161,6 +165,15 @@ async def main():
               await _raises(core.dial_ssh(row, {"password": "x"}), OSError) and peeked == [], peeked)
     finally:
         core.peek_host_key = real_peek
+    # review 3.9.1 (L-2): adresele / numele gateway-ului însuşi (ascultătorii pe 0.0.0.0) la un dial direct
+    core._own_addrs = frozenset({"10.99.0.7"})
+    core.resolve_target = lambda h, p: _resolve_to("10.99.0.7", p)
+    try:
+        check("check_dial_target(nume care rezolvă la adresa gateway-ului) → refuz",
+              await _raises(core.check_dial_target("evershell-app", 22), OSError))
+    finally:
+        core.resolve_target = real
+        core._own_addrs = None
     ac = core.AgentConnection.__new__(core.AgentConnection)
     check("AgentConnection.open_forward(169.254.169.254) → ForwardError, fără cerere la agent",
           await _raises(ac.open_forward("169.254.169.254", 80), core.ForwardError))
