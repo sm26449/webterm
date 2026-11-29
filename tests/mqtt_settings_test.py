@@ -218,6 +218,19 @@ def read(path):
         return f.read().strip()
 
 
+
+def _overwrite(path, text):
+    """Rescrie un fişier provizionat (0400): fără root, `open(…, "w")` pe 0400 dă EACCES (CI rulează
+    ca utilizator normal) — îl înlocuim ca un operator (unlink + creare cu acelaşi mod)."""
+    try:
+        mode = os.stat(path).st_mode & 0o777
+        os.unlink(path)
+    except FileNotFoundError:
+        mode = 0o400            # fişier nou (ex. `id` scris de operator), ca restul celor provizionate
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
 async def managed_tests(owner, admin):
     print("── the managed source (the bundled broker's files)")
     await reset_route()
@@ -270,8 +283,7 @@ async def managed_tests(owner, admin):
         C("re-saving the same managed source after a rotation is no change (rev kept)",
           r.status_code == 200 and r.json()["rev"] == g["rev"], r.text[:200])
         # ── sursa mutată: fişierele numesc alt broker ──
-        with open(os.path.join(cdir, "url"), "w") as f:
-            f.write("mqtts://other-broker.invalid:8883\n")
+        _overwrite(os.path.join(cdir, "url"), "mqtts://other-broker.invalid:8883\n")
         route3 = await mqttlink.load_route()
         C("files naming another broker = managed_moved (a move, not a credential change)",
           route3.managed_error == "managed_moved", route3.managed_error)
@@ -307,8 +319,7 @@ async def managed_tests(owner, admin):
           and route4.enabled, route4)
         res = await health_of(route4)
         C("…alerts.mqtt critical mqtt_managed_missing", res is not None and res.key == "mqtt_managed_missing", res and res.key)
-        with open(os.path.join(cdir, "id"), "w") as f:
-            f.write(mid + "\n")
+        _overwrite(os.path.join(cdir, "id"), mid + "\n")
         os.symlink(os.path.join(cdir, "password"), os.path.join(cdir, "pw-link"))
         real_files = mqttlink._MANAGED_CAP.copy()
         mqttlink._MANAGED_CAP["pw-link"] = 4097
@@ -322,8 +333,7 @@ async def managed_tests(owner, admin):
             mqttlink._MANAGED_CAP.update(real_files)
         C("managed files are opened with O_NOFOLLOW (a symlink is refused)", not followed)
         # ── o mutare DE PE sursa gestionată îngheaţă valorile fişierelor ──
-        with open(os.path.join(cdir, "url"), "w") as f:
-            f.write("mqtts://mosquitto:8883\n")
+        _overwrite(os.path.join(cdir, "url"), "mqtts://mosquitto:8883\n")
         await reset_route()
         await db.set_setting(mqtthold.K_ID, mid)
         r = await owner.post("/api/settings/mqtt", json=body(source="managed", enabled=True))
