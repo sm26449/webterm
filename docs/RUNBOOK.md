@@ -577,6 +577,14 @@ For the "I have no server access, but I have the app" case: **Settings → Backu
   A **pre-restore** snapshot of the current state is saved automatically to
   `data/backups/` as a safety net.
 - CLI equivalent: same result as `scripts/restore.sh`, but triggered from the UI.
+- **Removing recovery needs your account password (3.9.1).** Deleting a stored backup, turning the
+  automatic backup off or less frequent (or dropping transcripts from it), and removing the off-host
+  destination ask for the same account re-authentication as a download or a restore (an SSO
+  account confirms with a passkey or a fresh SSO sign-in). Each one sends a security alert
+  (`admin_change`: email, webhook, MQTT) and is in the audit log. Over the API, send
+  `current_password` (or `stepup_grant`) in the JSON body: `DELETE /api/backup/stored/{name}`,
+  `POST /api/backup/schedule`, `POST /api/backup/cloud/disconnect`. Turning the schedule on or
+  making it more frequent needs nothing extra.
 - **Event publishing (MQTT, 3.9):** every applied restore leaves `data/restore-receipt.json`, and a
   migration of a legacy volume to a master key changes the installation id; either holds event
   publishing (no connection to the broker at all) until an Owner decides in Settings whether this

@@ -299,6 +299,10 @@ async def main():
               r.status_code == 200 and {"last_run", "last_error", "next_due"} <= set(r.json())
               and r.json()["last_run"]["ok"] is True)
         r = await c.post("/api/backup/cloud/disconnect")
+        check("disconnect FĂRĂ re-auth → 401 auth.wrongPassword (3.9.1), configurarea rămâne",
+              r.status_code == 401 and r.json().get("code") == "auth.wrongPassword"
+              and (await c.get("/api/backup/cloud")).json()["configured"])
+        r = await c.post("/api/backup/cloud/disconnect", json={"current_password": PASSWORD})
         check("disconnect păstrează configurarea, taie tokenul",
               r.json()["configured"] and not r.json()["connected"])
         r = await c.post("/api/backup/cloud/upload")

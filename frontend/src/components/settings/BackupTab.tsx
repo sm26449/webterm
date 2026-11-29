@@ -1,5 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from 'react'
-import { api, ApiError, errText } from '../../lib/api'
+import { api, ApiError, errText, withAccessReauth } from '../../lib/api'
+import { scheduleReduces } from '../../lib/backupPolicy'
+import { fetchSelfRow } from './users/shared'
 import { useI18n } from '../../lib/i18n'
 import { useSectionVisible } from '../../lib/perms'
 import { fmtTs } from '../../lib/tz'
@@ -170,7 +172,14 @@ export default function BackupTab(props: { onAccountChanged: () => void }) {
   async function cloudAction(path: string, okMsg: string) {
     setCloudErr(''); setCloudMsg(''); setCloudBusy(true)
     try {
-      await api(`/api/backup/cloud/${path}`, { method: 'POST' })
+      // 3.9.1: deconectarea destinaţiei off-host taie copia de recuperare → re-auth-ul contului
+      // (parolă; cont SSO: passkey / step-up SSO), ca la descărcarea backup-ului
+      const call = (cred: object) => api(`/api/backup/cloud/${path}`, { method: 'POST', body: JSON.stringify(cred) })
+      const r = path === 'disconnect'
+        ? await withAccessReauth(t, t('settings.backup.reauthDisconnect'), call,
+          { me: await fetchSelfRow().catch(() => null) })
+        : await call({})
+      if (r === null) { setCloudBusy(false); return }
       await loadCloud()
       setCloudMsg(okMsg)
     } catch (e) {
@@ -293,7 +302,11 @@ export default function BackupTab(props: { onAccountChanged: () => void }) {
     }))) return
     setStoredErr('')
     try {
-      await api(`/api/backup/stored/${encodeURIComponent(name)}`, { method: 'DELETE' })
+      // 3.9.1: ştergerea unei copii = mai puţină recuperare → re-auth-ul contului
+      const r = await withAccessReauth(t, t('settings.backup.reauthDelete'),
+        (cred) => api(`/api/backup/stored/${encodeURIComponent(name)}`, { method: 'DELETE', body: JSON.stringify(cred) }),
+        { me: await fetchSelfRow().catch(() => null) })
+      if (r === null) return
       await loadBackup()
     } catch (e) { setStoredErr(errText(e, t) || t('settings.deleteFailed')) }
   }
@@ -302,13 +315,22 @@ export default function BackupTab(props: { onAccountChanged: () => void }) {
     try { await api('/api/backup/seen', { method: 'POST' }); props.onAccountChanged() } catch { /* best-effort */ }
   }
 
+  // 3.9.1: oprirea / rărirea programării sau scoaterea transcripturilor cer re-auth-ul contului
+  // (serverul decide; aici întrebăm doar când chiar scade protecţia). null = omul a renunţat.
+  async function sendSchedule(schedule: 'off' | 'daily' | 'weekly', include: boolean): Promise<BackupStatus | null> {
+    const call = (cred: object) => api<BackupStatus>('/api/backup/schedule', {
+      method: 'POST', body: JSON.stringify({ schedule, include_transcripts: include, ...cred }),
+    })
+    if (!scheduleReduces(bkStatus?.schedule, bkStatus?.include_transcripts ?? false, schedule, include)) return call({})
+    return withAccessReauth(t, t('settings.backup.reauthSchedule'), call, { me: await fetchSelfRow().catch(() => null) })
+  }
+
   async function saveSchedule(schedule: 'off' | 'daily' | 'weekly') {
     if (!canSave(bkState)) return
     setSchedErr(''); setSchedMsg('')
     try {
-      const s = await api<BackupStatus>('/api/backup/schedule', {
-        method: 'POST', body: JSON.stringify({ schedule, include_transcripts: bkStatus?.include_transcripts ?? false }),
-      })
+      const s = await sendSchedule(schedule, bkStatus?.include_transcripts ?? false)
+      if (s === null) return
       setBkStatus(s)
       setSchedMsg(schedule === 'off'
         ? t('settings.backup.autoOff')
@@ -319,9 +341,8 @@ export default function BackupTab(props: { onAccountChanged: () => void }) {
   async function toggleScheduleTx(include: boolean) {
     if (!bkStatus || !canSave(bkState)) return
     try {
-      const s = await api<BackupStatus>('/api/backup/schedule', {
-        method: 'POST', body: JSON.stringify({ schedule: bkStatus.schedule, include_transcripts: include }),
-      })
+      const s = await sendSchedule(bkStatus.schedule, include)
+      if (s === null) return
       setBkStatus(s)
     } catch (e) { setSchedErr(errText(e, t) || t('settings.error')) }
   }

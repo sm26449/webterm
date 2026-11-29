@@ -1,0 +1,209 @@
+"""3.9.1 — distrugerea sau oprirea capacităţii de recuperare cere re-auth-ul contului.
+
+Descărcarea şi restaurarea cereau deja parola contului; ştergerea unui backup stocat, oprirea /
+rărirea programării şi deconectarea destinaţiei off-host — nu. Cu un cookie furat şi
+`backups.manage` se puteau şterge copiile, opri backup-ul automat şi tăia copia off-host.
+
+Pe fiecare operaţie: fără re-auth → 401 `auth.wrongPassword` (codul pe care UI-ul îl tratează,
+ca la descărcare) şi nimic schimbat; parolă greşită → la fel; cu parola → trece, cu alertă de
+securitate `admin_change` (what_key tipizat) şi rând de audit. Cont SSO: fără fereastra SSO /
+passkey → 403 `account.ssoReauth`; cu fereastra account-scope → trece. Ce CREŞTE protecţia
+(pornirea programării, mai des, cu transcripturi) rămâne fără re-auth şi fără alertă.
+"""
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import time
+
+os.environ["WEBTERM_DATA_DIR"] = tempfile.mkdtemp()
+os.environ["WEBTERM_SETUP_TOKEN"] = "test-setup"
+os.environ["WEBTERM_PUBLIC_URL"] = "http://localhost:8000"
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gateway"))
+
+import httpx  # noqa: E402
+from app import api, backup_api, config, db, email_alerts, security  # noqa: E402
+from app.main import app  # noqa: E402
+
+_ORIGIN = {"origin": os.environ["WEBTERM_PUBLIC_URL"]}
+PW = "parola-cont-123456"
+ok = 0
+total = 0
+
+
+def check(name, cond, detail=""):
+    global ok, total
+    total += 1
+    ok += 1 if cond else 0
+    print("  %s %s%s" % ("PASS" if cond else "FAIL", name, "" if cond else "  --  %s" % (detail,)))
+
+
+def _code(r):
+    try:
+        return r.json().get("code")
+    except ValueError:
+        return None
+
+
+async def _alert(what_key, after_id):
+    """Alerta admin_change cu acest what_key, scrisă după `after_id` (fire-and-forget → aşteptăm)."""
+    for _ in range(100):
+        rows = await db.fetchall("SELECT * FROM alerts WHERE id > ? AND kind='admin_change'", after_id)
+        for r in rows:
+            if json.loads(r["msg_params"] or "{}").get("what_key") == what_key:
+                return r
+        await asyncio.sleep(0.02)
+    return None
+
+
+async def _last_alert_id():
+    r = await db.fetchone("SELECT COALESCE(MAX(id), 0) AS m FROM alerts")
+    return r["m"]
+
+
+async def _audit(path_like, after_ts):
+    return await db.fetchone("SELECT * FROM audit_log WHERE path LIKE ? AND ts >= ? AND status=200"
+                             " ORDER BY id DESC LIMIT 1", path_like, after_ts)
+
+
+def _stored(name):
+    d = config.DATA_DIR / "backups"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    p.write_bytes(b"snapshot")
+    return p
+
+
+async def main():
+    config.ensure_dirs()
+    security.init_crypto(config.load_secret())
+    await db.connect()
+    await api.init_setup_token()
+    email_alerts._send_blocking = lambda cfg, subject, body: None
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
+                                 headers=_ORIGIN) as c:
+        r = await c.post("/api/setup", json={"email": "o@b.co", "password": PW, "setup_token": "test-setup"})
+        check("cont creat", r.status_code == 200, r.text[:120])
+        uid = (await db.fetchone("SELECT id FROM users WHERE email='o@b.co'"))["id"]
+
+        # ── (1) ştergerea unui backup stocat ──
+        p = _stored("a.wtsnap")
+        for body, label in ((None, "fără corp"), ({}, "fără parolă"), ({"current_password": "gresita"}, "parolă greşită")):
+            r = await c.request("DELETE", "/api/backup/stored/a.wtsnap",
+                                **({} if body is None else {"json": body}))
+            check(f"DELETE backup stocat {label} → 401 auth.wrongPassword, fişierul rămâne",
+                  r.status_code == 401 and _code(r) == "auth.wrongPassword" and p.exists(),
+                  "%s %s" % (r.status_code, r.text[:120]))
+        a0, t0 = await _last_alert_id(), time.time() - 1
+        r = await c.request("DELETE", "/api/backup/stored/a.wtsnap", json={"current_password": PW})
+        check("DELETE cu parola contului → 200, fişierul şters", r.status_code == 200 and not p.exists(), r.text[:120])
+        al = await _alert("backup_deleted", a0)
+        check("…alertă admin_change backup_deleted (cu numele)", al is not None
+              and json.loads(al["msg_params"]).get("name") == "a.wtsnap", al and dict(al))
+        row = await _audit("/api/backup/stored/%", t0)
+        check("…rând de audit cu detaliul", row is not None and "a.wtsnap" in (row["detail"] or ""),
+              row and dict(row))
+        r = await c.request("DELETE", "/api/backup/stored/webterm.db", json={})
+        check("nume invalid → 400 generic.badName (validarea înaintea re-auth-ului)",
+              r.status_code == 400 and _code(r) == "generic.badName", r.status_code)
+
+        # ── (2) programarea ──
+        r = await c.post("/api/backup/schedule", json={"schedule": "weekly"})
+        check("pornirea programării (off → weekly) fără re-auth → 200", r.status_code == 200
+              and r.json()["schedule"] == "weekly", r.text[:160])
+        r = await c.post("/api/backup/schedule", json={"schedule": "daily", "include_transcripts": True})
+        check("mai des + cu transcripturi (creşte protecţia) → 200 fără re-auth", r.status_code == 200
+              and r.json()["schedule"] == "daily", r.text[:160])
+        a0 = await _last_alert_id()
+        for new, tx, label in (("off", True, "oprire"), ("weekly", True, "mai rar"),
+                               ("daily", False, "fără transcripturi")):
+            r = await c.post("/api/backup/schedule", json={"schedule": new, "include_transcripts": tx})
+            st = (await c.get("/api/backup/status")).json()
+            check(f"{label} fără re-auth → 401 auth.wrongPassword, programarea neschimbată",
+                  r.status_code == 401 and _code(r) == "auth.wrongPassword"
+                  and st["schedule"] == "daily" and st["include_transcripts"] is True,
+                  "%s %s %s" % (r.status_code, r.text[:100], st["schedule"]))
+        check("…şi nicio alertă pentru încercările refuzate", await _alert("backup_schedule_reduced", a0) is None)
+        r = await c.post("/api/backup/schedule", json={"schedule": "off", "include_transcripts": False,
+                                                       "current_password": PW})
+        check("oprire cu parola → 200", r.status_code == 200 and r.json()["schedule"] == "off", r.text[:160])
+        al = await _alert("backup_schedule_reduced", a0)
+        check("…alertă backup_schedule_reduced (daily → off)", al is not None
+              and json.loads(al["msg_params"]).get("old") == "daily"
+              and json.loads(al["msg_params"]).get("new") == "off", al and dict(al))
+        await db.set_setting("backup_schedule", "bogus")
+        r = await c.post("/api/backup/schedule", json={"schedule": "weekly"})
+        check("valoare veche necunoscută în DB → tratată ca cea mai sigură (cere re-auth)",
+              r.status_code == 401, r.status_code)
+        await db.set_setting("backup_schedule", "off")
+        check("_schedule_reduced: off→daily nu, daily→weekly da",
+              not backup_api._schedule_reduced("off", False, "daily", False)
+              and backup_api._schedule_reduced("daily", False, "weekly", False))
+
+        # ── (3) deconectarea / eliminarea destinaţiei off-host ──
+        await db.set_setting("cloud_provider", "sftp")
+        r = await c.post("/api/backup/cloud/disconnect")
+        check("disconnect fără re-auth → 401 auth.wrongPassword", r.status_code == 401
+              and _code(r) == "auth.wrongPassword", r.text[:160])
+        r = await c.post("/api/backup/cloud/disconnect", json={"current_password": "gresita"})
+        check("disconnect cu parolă greşită → 401", r.status_code == 401, r.status_code)
+        a0, t0 = await _last_alert_id(), time.time() - 1
+        r = await c.post("/api/backup/cloud/disconnect", json={"current_password": PW})
+        check("disconnect cu parola → 200", r.status_code == 200, r.text[:160])
+        check("…alertă backup_destination_removed", await _alert("backup_destination_removed", a0) is not None)
+        row = await _audit("/api/backup/cloud/disconnect", t0)
+        check("…rând de audit", row is not None and "removed" in (row["detail"] or ""), row and dict(row))
+
+        # ── (4) schimbarea destinaţiei (păstrează re-auth-ul de dinainte) → acum şi alertă ──
+        a0 = await _last_alert_id()
+        r = await c.post("/api/backup/cloud/config", json={"provider": "gdrive", "client_id": "x",
+                                                           "client_secret": "y", "keep": 3})
+        check("config destinaţie fără parolă → 401 (neschimbat)", r.status_code == 401, r.status_code)
+        r = await c.post("/api/backup/cloud/config", json={"provider": "gdrive", "client_id": "x",
+                                                           "client_secret": "y", "keep": 3, "passphrase": "parola-arhivei-1",
+                                                           "current_password": PW})
+        check("config destinaţie cu parola → 200 + alertă backup_destination_changed",
+              r.status_code == 200 and await _alert("backup_destination_changed", a0) is not None,
+              "%s %s" % (r.status_code, r.text[:120]))
+
+        # ── cont SSO: passkey / fereastra SSO account-scope, nu parola ──
+        old_oidc = config.OIDC_ENABLED
+        config.OIDC_ENABLED = True
+        await db.execute("UPDATE users SET sso_subject='sub-1' WHERE id=?", uid)
+        try:
+            p = _stored("b.wtsnap")
+            security._stepup_windows.clear()
+            r = await c.request("DELETE", "/api/backup/stored/b.wtsnap", json={"current_password": PW})
+            check("cont SSO fără fereastră SSO → 403 account.ssoReauth (UI-ul face step-up SSO)",
+                  r.status_code == 403 and _code(r) == "account.ssoReauth" and p.exists(), r.text[:160])
+            security.open_stepup_window(uid, 0)
+            r = await c.request("DELETE", "/api/backup/stored/b.wtsnap", json={})
+            check("cont SSO cu fereastra account-scope → 200", r.status_code == 200 and not p.exists(), r.text[:160])
+            await db.set_setting("backup_schedule", "daily")
+            security._stepup_windows.clear()
+            r = await c.post("/api/backup/schedule", json={"schedule": "off"})
+            check("cont SSO, oprirea programării fără fereastră → 403 account.ssoReauth",
+                  r.status_code == 403 and _code(r) == "account.ssoReauth", r.text[:160])
+            r = await c.post("/api/backup/cloud/disconnect", json={})
+            check("cont SSO, disconnect fără fereastră → 403 account.ssoReauth",
+                  r.status_code == 403 and _code(r) == "account.ssoReauth", r.text[:160])
+        finally:
+            config.OIDC_ENABLED = old_oidc
+            await db.execute("UPDATE users SET sso_subject=NULL WHERE id=?", uid)
+
+    print("\n%d/%d teste trecute" % (ok, total))
+    return ok == total
+
+
+async def run():
+    try:
+        return await main()
+    finally:
+        await db.close()
+
+
+if __name__ == "__main__":
+    res = asyncio.run(run())
+    sys.stdout.flush()
+    os._exit(0 if res else 1)

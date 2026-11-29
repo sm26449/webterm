@@ -10,7 +10,9 @@ decides when they are required:
   * `background_stepup_ok`: is long background work (a host-to-host copy) still covered;
   * `consume_factor`: the shared ladder passkey -> SSO -> TOTP -> password;
   * `verify_reauth_password`, `require_reauth_for_secret`, `reauth_for_access_change`: the
-    account password (rate-limited) before secrets or access change hands.
+    account password (rate-limited) before secrets or access change hands;
+  * `require_account_reauth`: the same password gate (SSO accounts: an account-scope passkey
+    grant or SSO window) before backups or off-host copies are removed or stopped.
 
 The routes that call it are in api.py (`[stepup]`, `[install]`...) and the `*_api.py` route modules
 (`deploy_keys_api.py`, `hosts_api.py`, `docker_api.py`...); nothing here imports api.py.
@@ -252,6 +254,23 @@ async def require_reauth_for_secret(user, password: str, what: str) -> None:
     mai mici (creare de cont, token de automatizare) — incoerenţa era chiar pe operaţiile grele."""
     if not await verify_reauth_password(user, password):
         raise ApiError(401, "auth.wrongPassword", "wrong account password — required for %s" % what)
+
+
+async def require_account_reauth(user, password: str, grant: str, what: str) -> None:
+    """Re-auth cu CONTUL pentru operaţiile care distrug sau opresc capacitatea de recuperare
+    (ştergerea unui backup, oprirea / rărirea programării, deconectarea destinaţiei off-host).
+    Conturile locale: exact poarta descărcării / restaurării (`require_reauth_for_secret`, parola,
+    plafonată). Conturile SSO (cu OIDC pornit): grant passkey account-scope sau fereastra SSO
+    account-scope, ca la DELETE /api/history şi /api/account — altfel un cont SSO-only n-ar avea
+    ce tasta. Refuzul SSO e `account.ssoReauth`, codul la care `withAccessReauth` face step-up-ul SSO."""
+    if user["sso_subject"] and config.OIDC_ENABLED:
+        ok = (bool(grant) and security.consume_stepup_grant(grant, user["id"], 0)) \
+            or security.stepup_window_is_open(user["id"], 0)
+        if not ok:
+            raise ApiError(403, "account.ssoReauth",
+                           "re-authenticate with SSO or a passkey for %s" % what)
+        return
+    await require_reauth_for_secret(user, password, what)
 
 
 async def require_fresh_factor(host_id: int, user, grant: str = "", password: str = "",

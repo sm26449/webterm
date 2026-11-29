@@ -38,6 +38,15 @@ back.
   the 2FA step-up cap whenever roles change and at least every 10 seconds, and stops like a Cancel
   (finished files stay, the partial file is removed) with the reason shown in Transfers and an
   audit entry.
+- **Deleting backups or switching them off now needs your account password**, like downloading or
+  restoring one already did. With only a session cookie and *manage backups*, someone could delete
+  the stored copies, turn the automatic backup off and remove the off-host destination, leaving
+  nothing to recover from. Deleting a stored backup, turning the schedule off or making it less
+  frequent (or dropping transcripts), and removing the off-host destination now ask for the account
+  password (SSO accounts: a passkey or a fresh SSO sign-in), send a security alert to every
+  account (also over webhook and MQTT) and are audited. Setting or changing the off-host
+  destination, which already asked for the password, now sends the same alert. Turning backups on or
+  making them more frequent needs nothing extra.
 
 ## [3.9.0] — 2026-11-29 · agent (61)
 

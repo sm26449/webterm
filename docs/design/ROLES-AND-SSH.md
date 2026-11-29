@@ -1781,8 +1781,8 @@ describe the pre-3.6 state this design started from.
 | `/api/backup/download` | POST | `backups.manage` | G | reauth |
 | `/api/backup/stored/{name}/download` | POST | `backups.manage` | G | |
 | `/api/backup/restore` | POST | `backups.manage` | G | |
-| `/api/backup/schedule` | POST | `backups.manage` | G | |
-| `/api/backup/stored/{name}` | DELETE | `backups.manage` | G | |
+| `/api/backup/schedule` | POST | `backups.manage` | G | turning it off, less often or without transcripts needs account re-auth (`stepup.require_account_reauth`: password; SSO: account-scope passkey/SSO window), alert `backup_schedule_reduced`; more protection needs none |
+| `/api/backup/stored/{name}` | DELETE | `backups.manage` | G | account re-auth in the JSON body (as download/restore), alert `backup_deleted`, audited |
 | `/api/backup/seen` | POST | `backups.manage` | G | |
 | `/api/backup/stored/{name}/verify` (3.6.8) | POST | `backups.manage` | G | | unpack + integrity check, nothing restored; records `restore_verified_at` |
 | `/api/backup/verify` (3.6.8) | POST | `backups.manage` | G | | an uploaded .wtbk, decrypted + checked in memory, nothing staged |
@@ -1791,13 +1791,13 @@ describe the pre-3.6 state this design started from.
 | `/api/health/check` (3.6.8) | POST | `settings.manage` | G | | "Re-check now", rate-limited instance-wide (30 s) |
 | `/api/health/{check_id}/mute` (3.6.8) | POST | `settings.manage` | G | | 7 d / 30 d / until it changes / off; audited |
 | `/api/backup/cloud` | GET | `backups.manage` | G | |
-| `/api/backup/cloud/config` | POST | `backups.manage` | G | |
+| `/api/backup/cloud/config` | POST | `backups.manage` | G | account password; alert `backup_destination_changed` |
 | `/api/backup/cloud/probe` | POST | `backups.manage` | G | |
-| `/api/backup/cloud/direct` | POST | `backups.manage` | G | |
+| `/api/backup/cloud/direct` | POST | `backups.manage` | G | account password; alert `backup_destination_changed`, audited |
 | `/api/backup/cloud/authorize` | GET | `backups.manage` | G | |
 | `/api/backup/cloud/callback` | GET | `backups.manage` | G | |
 | `/api/backup/cloud/upload` | POST | `backups.manage` | G | |
-| `/api/backup/cloud/disconnect` | POST | `backups.manage` | G | |
+| `/api/backup/cloud/disconnect` | POST | `backups.manage` | G | account re-auth (as delete), alert `backup_destination_removed`, audited |
 | `/api/signing/status` | GET | `signing.manage` | G | (a status bit for the UI badge could be S) |
 | `/api/signing/generate` | POST | `signing.manage` | G | |
 | `/api/signing/import` | POST | `signing.manage` | G | |

@@ -254,7 +254,7 @@ Events (the switches in the card; the default is the *On* column):
 |---|---|---|
 | `agent_relocation` — an agent's token used from another machine | security | yes |
 | `host_enrolled` | security | yes |
-| `admin_change` — instance security changes (accounts, roles, tokens, Owner grants, MQTT settings…) | security | yes |
+| `admin_change` — instance security changes (accounts, roles, tokens, Owner grants, MQTT settings, a stored backup deleted, the backup schedule reduced, the off-host backup destination set or removed…) | security | yes |
 | `ssh_key` — a deploy key installed or revoked | security | yes |
 | `host_key_changed` — an SSH host key did not match (connection refused) | security | yes |
 | `lockout` — an IP locked out after failed sign-ins | security | yes |

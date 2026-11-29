@@ -108,6 +108,38 @@ class RestoreIn(BaseModel):
 class BackupScheduleIn(BaseModel):
     schedule: str = "off"          # off | daily | weekly
     include_transcripts: bool = False
+    current_password: str = ""     # cerută doar când programarea SCADE protecţia (vezi _schedule_reduced)
+    stepup_grant: str = ""         # conturi SSO: grant passkey account-scope
+
+
+class ReauthIn(BaseModel):
+    """Corpul operaţiilor care distrug / opresc recuperarea: re-auth-ul contului."""
+    current_password: str = ""
+    stepup_grant: str = ""
+
+
+# ── [backup] Distrugerea / oprirea recuperării cere re-auth (3.9.1) ──────────────────────
+# Descărcarea şi restaurarea cereau parola contului; ştergerea backup-urilor stocate, oprirea
+# programării şi deconectarea destinaţiei off-host — nu. Un cookie furat cu `backups.manage`
+# putea deci şterge copiile locale, opri backup-ul automat şi tăia copia off-host, adică exact
+# pregătirea unui atac distructiv fără cale de revenire. Acum: aceeaşi re-auth ca la descărcare
+# (`stepup.require_account_reauth`), alertă de securitate (admin_change → email / webhook / MQTT)
+# şi rând în audit. Ce CREŞTE protecţia (pornirea programării, mai des, cu transcripturi) rămâne
+# fără re-auth.
+_SCHEDULE_RANK = {"off": 0, "weekly": 1, "daily": 2}
+
+
+def _schedule_reduced(old: str, old_tx: bool, new: str, new_tx: bool) -> bool:
+    """Programarea nouă protejează MAI PUŢIN: mai rar / oprită, sau fără transcripturi.
+    Necunoscut în DB = tratat ca cea mai sigură valoare (fail closed: orice schimbare e reducere)."""
+    return _SCHEDULE_RANK.get(new, 0) < _SCHEDULE_RANK.get(old, 2) or (old_tx and not new_tx)
+
+
+def _recovery_audit(request: Request, what: str) -> str:
+    """Rândul de audit (detaliul cererii) + IP-ul pentru alertă. Alerta însăşi se trimite la locul
+    de apel, cu `what_key` LITERAL (mqtt_events_test cere tuplul de dispatch citibil din sursă)."""
+    audit.detail(request, what)
+    return security.client_ip(request)
 
 
 def _backup_filename() -> str:
@@ -397,26 +429,49 @@ async def backup_verify_upload(request: Request, user=Depends(authz.perm('backup
 
 
 @router.post("/api/backup/schedule")
-async def backup_schedule(body: BackupScheduleIn, user=Depends(authz.perm('backups.manage'))):
+async def backup_schedule(body: BackupScheduleIn, request: Request,
+                          user=Depends(authz.perm('backups.manage'))):
     if body.schedule not in ("off", "daily", "weekly"):
         raise ApiError(400, "backup.badSchedule", "invalid schedule (off/daily/weekly)")
+    old = await db.get_setting("backup_schedule", "off")
+    old_tx = (await db.get_setting("backup_include_tx", "0")) == "1"
+    reduced = _schedule_reduced(old, old_tx, body.schedule, body.include_transcripts)
+    if reduced:
+        await stepup.require_account_reauth(user, body.current_password, body.stepup_grant,
+                                            "reducing the backup schedule")
     await db.set_setting("backup_schedule", body.schedule)
     await db.set_setting("backup_include_tx", "1" if body.include_transcripts else "0")
     # 3.9: o programare nouă = o altă identitate: rezultatul vechi devine `unknown` acum, nu la tick
     mqttevents.request_refresh("backup")
     await observe_backup_records()
+    if reduced:
+        what = "backup schedule reduced: %s%s → %s%s" % (
+            old, " + transcripts" if old_tx else "", body.schedule,
+            " + transcripts" if body.include_transcripts else "")
+        email_alerts.notify_security_change(what, _recovery_audit(request, what), user["email"],
+                                            fleet=True, user_id=user["id"],
+                                            what_key="backup_schedule_reduced",
+                                            what_params={"old": old, "new": body.schedule})
     return await backup_status(user)
 
 
 @router.delete("/api/backup/stored/{name}")
-async def backup_delete_stored(name: str, user=Depends(authz.perm('backups.manage'))):
+async def backup_delete_stored(name: str, request: Request, body: ReauthIn | None = None,
+                               user=Depends(authz.perm('backups.manage'))):
+    body = body or ReauthIn()
     if "/" in name or "\\" in name or not name.endswith((".wtsnap", backup.WTS_EXT)):
         raise ApiError(400, "generic.badName", "invalid name")
+    await stepup.require_account_reauth(user, body.current_password, body.stepup_grant,
+                                        "deleting a stored backup")
     p = config.DATA_DIR / "backups" / name
     try:
         p.unlink()
     except FileNotFoundError:
         raise ApiError(404, "backup.missing", "no such backup")
+    what = "stored backup deleted: %s" % name
+    email_alerts.notify_security_change(what, _recovery_audit(request, what), user["email"],
+                                        fleet=True, user_id=user["id"], what_key="backup_deleted",
+                                        what_params={"name": name})
     return {"ok": True}
 
 
@@ -475,7 +530,7 @@ async def cloud_status(user=Depends(authz.perm('backups.manage'))):
 
 
 @router.post("/api/backup/cloud/config")
-async def cloud_config(body: CloudConfigIn, user=Depends(authz.perm('backups.manage'))):
+async def cloud_config(body: CloudConfigIn, request: Request, user=Depends(authz.perm('backups.manage'))):
     # Aceeași poartă ca la passkey/2FA: cine are cookie-ul, dar nu parola, nu poate
     # deschide o cale prin care backup-urile (cheia seifului) pleacă spre contul lui.
     if not await stepup.verify_reauth_password(user, body.current_password):
@@ -486,6 +541,11 @@ async def cloud_config(body: CloudConfigIn, user=Depends(authz.perm('backups.man
     except cloudbackup.CloudError as e:
         raise _cloud_api_error(e)
     await _mqtt_backup_changed()
+    # o destinaţie off-host nouă / schimbată (sau `keep` mai mic) = unde pleacă cheia seifului
+    what = "off-host backup destination set: %s (keep %d)" % (body.provider, body.keep)
+    email_alerts.notify_security_change(what, _recovery_audit(request, what), user["email"],
+                                        fleet=True, user_id=user["id"], what_key="backup_destination_changed",
+                                        what_params={"provider": body.provider})
     return await cloudbackup.status()
 
 
@@ -520,6 +580,11 @@ async def cloud_config_direct(body: DirectConfigIn, request: Request,
                        "/api/backup/cloud/direct", 200,
                        "destinaţie backup %s setată: %s@%s" % (body.kind, body.user, body.host))
     await _mqtt_backup_changed()
+    what = "off-host backup destination set: %s %s@%s (keep %d)" % (
+        body.kind, body.user, body.host, body.keep)
+    email_alerts.notify_security_change(what, _recovery_audit(request, what), user["email"],
+                                        fleet=True, user_id=user["id"], what_key="backup_destination_changed",
+                                        what_params={"provider": body.kind})
     return await cloudbackup.status()
 
 
@@ -566,7 +631,16 @@ async def cloud_upload_now(user=Depends(authz.perm('backups.manage'))):
 
 
 @router.post("/api/backup/cloud/disconnect")
-async def cloud_disconnect(user=Depends(authz.perm('backups.manage'))):
+async def cloud_disconnect(request: Request, body: ReauthIn | None = None,
+                           user=Depends(authz.perm('backups.manage'))):
+    body = body or ReauthIn()
+    await stepup.require_account_reauth(user, body.current_password, body.stepup_grant,
+                                        "removing the off-host backup destination")
+    before = await cloudbackup.status()
     await cloudbackup.disconnect()
     await _mqtt_backup_changed()
+    what = "off-host backup destination removed: %s" % (before.get("provider") or "none")
+    email_alerts.notify_security_change(what, _recovery_audit(request, what), user["email"],
+                                        fleet=True, user_id=user["id"], what_key="backup_destination_removed",
+                                        what_params={"provider": before.get("provider") or ""})
     return await cloudbackup.status()
