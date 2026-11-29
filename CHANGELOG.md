@@ -15,8 +15,10 @@ This release tightens several rules; read these before upgrading.
   metadata, broadcast or unspecified addresses**, nor an IPv4 written in a non-standard form
   (`0xa9fea9fe`, `2852039166`) or hidden in IPv6 (NAT64, 6to4, Teredo, mapped). Existing hosts or
   forwards pointing there stop connecting; re-point them at a routable address. Direct SSH and
-  Telnet hosts can no longer point at the EverShell server's own loopback (`127.0.0.1`, `::1`);
-  forwards to `127.0.0.1` on an agent's host are unaffected.
+  Telnet hosts can no longer point at the EverShell server's own loopback (`127.0.0.1`, `::1`,
+  `localhost`) or its own address; saving one is refused. Forwards to `127.0.0.1` on an agent's
+  host are unaffected. `WEBTERM_ALLOW_LOOPBACK_TARGETS=1` lifts this for test and development
+  setups only; do not set it in production.
 - **Sessions with no recorded creator** (opened before 3.6, or adopted from a running agent after a
   restore) now need *manage sessions* to type into, rename, kill or publish; others can watch.
 - **A live share link ends with the sharer's browser session**: signing out, removing that device,

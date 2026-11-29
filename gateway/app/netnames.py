@@ -113,6 +113,14 @@ def parse_ip(text: str):
     return None, False
 
 
+_LOOPBACK_NAMES = frozenset({"localhost", "ip6-localhost", "ip6-loopback", "localhost.localdomain"})
+
+
+def _loopback_allowed() -> bool:
+    """Doar medii de test / dezvoltare: `WEBTERM_ALLOW_LOOPBACK_TARGETS=1`."""
+    return os.environ.get("WEBTERM_ALLOW_LOOPBACK_TARGETS", "") == "1"
+
+
 # clase refuzate pentru orice ţintă salvată / deschisă (host, forward, jump, test)
 _ALWAYS = frozenset({"metadata", "link_local", "unspecified", "multicast", "broadcast"})
 
@@ -128,6 +136,9 @@ def target_refused(host, direct: bool = False) -> str:
         return ""
     if h.strip("[]") in METADATA_NAMES:
         return "metadata"
+    # numele de loopback (RFC 6761: *.localhost) — la un dial DIRECT ajung la serviciile gateway-ului
+    if direct and (h in _LOOPBACK_NAMES or h.endswith(".localhost")) and not _loopback_allowed():
+        return "loopback"
     if "%" in h:
         return "scoped"
     ip, noncanonical = parse_ip(h)
@@ -138,7 +149,7 @@ def target_refused(host, direct: bool = False) -> str:
     cls = classify_ip(ip)
     if cls in _ALWAYS:
         return cls
-    if cls == "loopback" and direct and os.environ.get("WEBTERM_ALLOW_LOOPBACK_TARGETS", "") != "1":
+    if cls == "loopback" and direct and not _loopback_allowed():
         return cls
     return ""
 
@@ -147,7 +158,7 @@ def blocked_ip(ip, direct: bool = False) -> bool:
     cls = classify_ip(ip)
     if cls in _ALWAYS:
         return True
-    return cls == "loopback" and direct and os.environ.get("WEBTERM_ALLOW_LOOPBACK_TARGETS", "") != "1"
+    return cls == "loopback" and direct and not _loopback_allowed()
 
 
 def blocked_target(host, direct: bool = False) -> bool:

@@ -406,7 +406,7 @@ async def update_host(host_id: int, host: HostPatch, request: Request,
 
     if new_type in conntypes.NETWORK and not hostname:
         raise ApiError(400, "host.hostnameRequired", "hostname required for a direct connection")
-    if new_type in conntypes.NETWORK and netnames.blocked_target(hostname):
+    if new_type in conntypes.NETWORK and netnames.blocked_target(hostname, direct=new_type not in conntypes.JUMP):
         # audit 2026-11-29 #6: aceeaşi poartă ca testul de conexiune, şi la salvare (+ la conectare)
         raise ApiError(400, "host.blockedTarget",
                        "that address is the cloud metadata service or a link-local address")

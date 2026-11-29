@@ -88,6 +88,18 @@ async def main():
             r = await c.post("/api/hosts", json=body)
             check(f"POST /api/hosts {ctype} → {hn} → 400 host.blockedTarget",
                   r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
+        # review 3.9.1 (L-1): o ţintă DIRECTĂ pe loopback e refuzată deja la salvare (şi numele localhost)
+        for hn in ("127.0.0.1", "localhost", "db.localhost", "::1", "127.1"):
+            r = await c.post("/api/hosts", json={"name": "lo", "connection_type": "ssh", "hostname": hn,
+                                                 "ssh_username": "u", "auth_method": "password",
+                                                 "credential_policy": "ask"})
+            check(f"L-1: host ssh DIRECT → {hn} → 400 host.blockedTarget",
+                  r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
+        os.environ["WEBTERM_ALLOW_LOOPBACK_TARGETS"] = "1"
+        r = await c.post("/api/hosts", json={"name": "lo-dev", "connection_type": "ssh", "hostname": "127.0.0.1",
+                                             "ssh_username": "u", "auth_method": "password", "credential_policy": "ask"})
+        os.environ.pop("WEBTERM_ALLOW_LOOPBACK_TARGETS")
+        check("L-1: …cu WEBTERM_ALLOW_LOOPBACK_TARGETS=1 (test/dev) → 200", r.status_code == 200, r.text[:160])
         r = await c.post("/api/hosts", json={"name": "ok", "connection_type": "telnet", "hostname": "10.0.0.5",
                                              "credential_policy": "ask"})
         check("POST /api/hosts telnet → 10.0.0.5 → 200 (reţelele private rămân permise)",
@@ -95,6 +107,9 @@ async def main():
         hid = r.json().get("id")
         r = await c.patch(f"/api/hosts/{hid}", json={"hostname": "169.254.169.254"})
         check("PATCH hostname → 169.254.169.254 → 400 host.blockedTarget",
+              r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
+        r = await c.patch(f"/api/hosts/{hid}", json={"hostname": "localhost"})
+        check("L-1: PATCH host telnet direct → localhost → 400 host.blockedTarget",
               r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
         agent = (await c.post("/api/hosts", json={"name": "agent"})).json()["id"]
         r = await c.post(f"/api/hosts/{agent}/forwards", json={"label": "md", "target_host": "169.254.169.254",

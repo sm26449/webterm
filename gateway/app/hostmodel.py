@@ -377,7 +377,9 @@ async def validate_host(host: HostIn, user, grants=None) -> dict:
     check_cred_policy(host.credential_policy)
     if ctype in conntypes.NETWORK and not host.hostname.strip():
         raise ApiError(400, "host.hostnameRequired", "hostname required for a direct connection")
-    if ctype in conntypes.NETWORK and netnames.blocked_target(host.hostname.strip()):
+    # review 3.9.1 (L-1): o ţintă DIRECTĂ (nu jump) e dialată de gateway — loopback refuzat de la salvare
+    if ctype in conntypes.NETWORK and netnames.blocked_target(host.hostname.strip(),
+                                                              direct=ctype not in conntypes.JUMP):
         # audit 2026-11-29 #6: metadatele cloud (credenţialele maşinii) şi link-local nu se salvează
         # ca ţintă; numele care se REZOLVĂ acolo sunt prinse la conectare (core)
         raise ApiError(400, "host.blockedTarget",
