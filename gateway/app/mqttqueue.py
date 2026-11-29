@@ -178,6 +178,7 @@ ACCOUNT_WHAT = {
     "access_expired": ("A time-bound role ended", _W),
     "email_changed": ("The account email was changed", _W),
     "local_password_removed": ("The local password was removed", _W),
+    "login_locked": ("Sign-in was locked after repeated wrong passwords", _W),
     "passkey_added": ("A passkey was added", _W),
     "passkey_deleted": ("A passkey was deleted", _C),
     "password_changed": ("The password was changed", _W),

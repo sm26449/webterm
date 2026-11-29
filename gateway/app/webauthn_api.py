@@ -331,7 +331,11 @@ async def login_verify(body: CredentialBody, request: Request, response: Respons
         audit.detail(request, "passkey sign-in refused: the account signs in with SSO only "
                               "(WEBTERM_OIDC_SSO_ONLY)")
         raise ApiError(403, "auth.ssoOnly", "this account signs in with SSO only")
-    security.record_login_success(ip)
+    # un succes pe CONTUL ăsta: nu şterge eşecurile IP-ului pe alte conturi (review 3.9.1, ca la parolă)
+    acct = security.login_key(user["email"]) if user else None
+    security.record_login_success(ip, acct)
+    if acct:
+        security.note_account_success(acct, ip)
     new_device = False
     if user:
         new_device = await security.note_new_login(
@@ -402,7 +406,7 @@ async def stepup_verify(body: StepupVerify, request: Request,
         raise ApiError(401, "passkey.authFailed", "2FA verification failed: %s" % e)
     await db.execute("UPDATE webauthn_credentials SET sign_count=? WHERE id=?",
                      result.new_sign_count, row["id"])
-    security.record_login_success(ip)
+    security.record_login_success(ip, security.login_key(user["email"]))
     return {"grant": security.issue_stepup_grant(user["id"], body.host_id)}
 
 

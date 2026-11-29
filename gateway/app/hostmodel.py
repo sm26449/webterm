@@ -207,7 +207,8 @@ async def connect_direct(row, request, body_credential="", body_passphrase=""):
         if isinstance(e, asyncssh.PermissionDenied):
             security.record_login_failure(ip)
         raise ssh_dial_error(e, row)
-    security.record_login_success(ip)
+    # un dial reuşit spre un HOST nu e un login în WebTerm: nu şterge eşecurile de login ale IP-ului
+    security.record_login_success(ip, "hostdial")
 
 
 def ssh_dial_error(e: BaseException, row) -> ApiError:
@@ -266,7 +267,8 @@ async def connect_telnet(row, request, body_credential=""):
         await core.dial_telnet(row, creds)
     except (OSError, asyncio.TimeoutError, ConnectionRefusedError) as e:
         raise ApiError(502, "telnet.connectFailed", f"cannot connect over Telnet: {e or type(e).__name__}")
-    security.record_login_success(ip)
+    # un dial reuşit spre un HOST nu e un login în WebTerm: nu şterge eşecurile de login ale IP-ului
+    security.record_login_success(ip, "hostdial")
 
 
 def host_updates(row) -> dict | None:

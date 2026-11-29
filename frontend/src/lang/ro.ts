@@ -1758,6 +1758,7 @@ const ro: Lang = {
     'alertmsg.what.password_email_changed': "parola și emailul contului au fost schimbate ({old} → {new})",
     'alertmsg.what.account_created': "a fost creat un cont EverShell nou ({account})",
     'alertmsg.what.api_token_created': "a fost creat un token de automatizare ({name}, permisiuni: {scopes})",
+    'alertmsg.what.login_locked': "autentificarea în acest cont a fost blocată o oră după parole greșite repetate — e posibil ca cineva să o ghicească",
     'alertmsg.what.backup_deleted': "backup-ul stocat {name} a fost șters",
     'alertmsg.what.backup_schedule_reduced': "programarea backup-ului a fost redusă ({old} → {new})",
     'alertmsg.what.backup_destination_removed': "destinația off-host a backup-ului a fost eliminată ({provider})",

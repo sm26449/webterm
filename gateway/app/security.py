@@ -869,7 +869,10 @@ def _prune(now: float) -> None:
     global _global_fails
     _global_fails = [t for t in _global_fails if now - t < _FAIL_WINDOW]
     for ip, ts in list(_ip_fails.items()):
-        fresh = [t for t in ts if now - t < _FAIL_WINDOW]
+        # fiecare cheie cu fereastra EI: `login-hard:` / `reauth-hard:` numără pe o oră; tăiate la
+        # 15 minute ca restul, plafonul dur se golea de 4 ori pe oră (review 3.9.1)
+        win = _limits_for(ip)[1]
+        fresh = [t for t in ts if now - t < win]
         if fresh:
             _ip_fails[ip] = fresh
         else:
@@ -944,7 +947,8 @@ def record_login_failure(ip: str, account: Optional[str] = None) -> tuple:
         _global_fails.append(now)
     n = len(fails)
     if n >= cap:
-        _ip_locked[ip] = now + _IP_LOCKOUT
+        # plafonul dur blochează pe toată fereastra lui; altfel, după 15 minute, încă un plafon
+        _ip_locked[ip] = now + (window if ip.startswith(("reauth-hard:", "login-hard:")) else _IP_LOCKOUT)
         _ip_fails[ip] = []
         if _is_real_ip(ip):
             email_alerts.notify_lockout(ip, n)
@@ -962,6 +966,36 @@ async def apply_global_tarpit(retry: int) -> None:
     Un atacator plăteşte 2s per încercare; un om care nimereşte peste o furtună aşteaptă 2s."""
     if retry == -1:
         await asyncio.sleep(_GLOBAL_TARPIT)
+
+
+def login_key(email: str) -> str:
+    """Cheia contorului de login PE CONT (hash-ul emailului normalizat: aceeaşi şi pentru un cont
+    inexistent, deci fără oracol). Folosită de login, passkey şi re-verificări."""
+    return "login:" + sha256_hex((email or "").strip().lower())[:40]
+
+
+# IP-urile de pe care un cont s-a autentificat recent (cheie de cont → {ip: ts}). Plafonul DUR pe cont
+# nu le blochează: altfel oricine ştie emailul Ownerului îl ţinea afară o oră cu 50 de parole greşite
+# — inclusiv contul break-glass (INV-07). Ca `_recent_success` (F-02), dar pe cont.
+_acct_recent_ip: dict = {}
+_ACCT_RECENT_TTL = 30 * 86400
+
+
+def note_account_success(account: str, ip: str) -> None:
+    now = time.time()
+    d = _acct_recent_ip.setdefault(account, {})
+    d[ip] = now
+    if len(d) > 32:
+        for k in sorted(d, key=d.get)[:len(d) - 32]:
+            d.pop(k, None)
+    if len(_acct_recent_ip) > 4096:
+        for k in [k for k, v in _acct_recent_ip.items() if max(v.values(), default=0) < now - _ACCT_RECENT_TTL]:
+            _acct_recent_ip.pop(k, None)
+
+
+def account_known_ip(account: str, ip: str) -> bool:
+    t = _acct_recent_ip.get(account, {}).get(ip)
+    return t is not None and time.time() - t < _ACCT_RECENT_TTL
 
 
 def record_login_success(ip: str, account: Optional[str] = None) -> None:

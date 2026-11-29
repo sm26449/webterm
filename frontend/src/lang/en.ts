@@ -1735,6 +1735,7 @@ const en: Lang = {
     'alertmsg.what.password_email_changed': "account password and email changed ({old} → {new})",
     'alertmsg.what.account_created': "a new EverShell account was created ({account})",
     'alertmsg.what.api_token_created': "an automation token was created ({name}, scopes: {scopes})",
+    'alertmsg.what.login_locked': "sign-in to this account was locked for an hour after repeated wrong passwords — someone may be guessing it",
     'alertmsg.what.backup_deleted': "stored backup {name} was deleted",
     'alertmsg.what.backup_schedule_reduced': "the backup schedule was reduced ({old} → {new})",
     'alertmsg.what.backup_destination_removed': "the off-host backup destination was removed ({provider})",

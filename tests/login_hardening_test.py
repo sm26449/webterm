@@ -8,6 +8,7 @@ valid oarecare, atacatorul reseta plafonul după fiecare 4 parole greşite pe co
   · plafon pe cont şi pentru codul TOTP (`login-totp:<uid>`).
 """
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -109,6 +110,47 @@ async def main():
               (codes, codes2))
     finally:
         security._HARD_MAX_FAILS = old_hard
+
+    # ── review 3.9.1 (M3): fereastra plafonului dur, break-glass, alerta proprietarului ──
+    reset()
+    security._acct_recent_ip.clear()
+    async with client(ip="203.0.113.200", headers={}) as c:
+        r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
+        check("M3: Ownerul se autentifică de la IP-ul lui obişnuit → 200", r.status_code == 200, r.status_code)
+    reset()
+    old_hard = security._HARD_MAX_FAILS
+    security._HARD_MAX_FAILS = 8
+    a0 = (await db.fetchone("SELECT COALESCE(MAX(id),0) AS m FROM alerts"))["m"]
+    try:
+        for i in range(14):
+            async with client(ip="192.0.2.%d" % (100 + i), headers={}) as c:
+                await c.post("/api/login", json={"email": "a@b.co", "password": "z%d" % i})
+        hard = "login-hard:" + security.login_key("a@b.co")[6:]
+        check("M3: contul e sub plafonul DUR", not security.login_allowed(hard)[0])
+        security._prune(time.time() + security._FAIL_WINDOW + 60)
+        check("M3: _prune NU goleşte plafonul dur după 15 min (fereastra lui e de o oră)",
+              not security.login_allowed(hard)[0])
+        async with client(ip="192.0.2.250", headers={}) as c:
+            r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
+        check("M3: de pe un IP NOU, chiar cu parola corectă → 429", r.status_code == 429, r.status_code)
+        async with client(ip="203.0.113.200", headers={}) as c:
+            r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
+        check("M3 / INV-07: de pe IP-ul pe care contul s-a autentificat recent → 200 (break-glass)",
+              r.status_code == 200, r.status_code)
+        rows = await db.fetchall("SELECT msg_params FROM alerts WHERE id > ? AND kind='account_change'", a0)
+        check("M3: proprietarul contului primeşte alerta login_locked",
+              any(json.loads(x["msg_params"] or "{}").get("what_key") == "login_locked" for x in rows),
+              [x["msg_params"] for x in rows][:3])
+    finally:
+        security._HARD_MAX_FAILS = old_hard
+    # un dial reuşit spre un HOST (testul SSH) sau un passkey pe ALT cont nu şterge eşecurile IP-ului
+    reset()
+    security.record_login_failure("203.0.113.77", security.login_key("a@b.co"))
+    security.record_login_success("203.0.113.77", "hostdial")
+    check("M3: succesul unui test SSH nu şterge eşecurile de login ale IP-ului",
+          len(security._ip_fails.get("203.0.113.77", [])) == 1)
+    security.record_login_success("203.0.113.77", security.login_key("low@b.co"))
+    check("M3: un passkey pe ALT cont nu le şterge nici el", len(security._ip_fails.get("203.0.113.77", [])) == 1)
 
     # ── #2 TOTP: plafon pe cont ──
     reset()

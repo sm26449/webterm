@@ -358,14 +358,17 @@ async def login(request: Request, response: Response):
     # moale parola CORECTĂ încă trece (altfel oricine ştie emailul victimei o ţine afară cu 5
     # parole greşite); eşecurile de atunci se numără pe plafonul dur (`login-hard:`), iar abia acela
     # refuză tot. Ca la re-auth (`stepup.verify_reauth_password`).
-    acct = "login:" + security.sha256_hex(creds.email.strip().lower())[:40]
+    acct = security.login_key(creds.email)
     acct_hard = "login-hard:" + acct[6:]
     acct_ok, acct_retry = security.login_allowed(acct)
-    if not acct_ok:
-        hard_ok, hard_retry = security.login_allowed(acct_hard)
-        if not hard_ok:
-            edgeguard.note_web_refusal("login_locked", ip)
-            raise rate_limited(hard_retry)
+    # plafonul dur se verifică MEREU (nu doar în lockout-ul moale): după cele 15 minute ale celui moale,
+    # altfel, încă 5 încercări se numărau pe el şi plafonul dur nu mai era atins niciodată
+    hard_ok, hard_retry = security.login_allowed(acct_hard)
+    # INV-07: IP-ul de pe care ACEST cont s-a autentificat recent nu e blocat de plafonul dur —
+    # Ownerul (break-glass) intră de la el chiar cât un atacator îi ţine contul sub asediu
+    if not hard_ok and not security.account_known_ip(acct, ip):
+        edgeguard.note_web_refusal("login_locked", ip)
+        raise rate_limited(hard_retry)
     await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
     user = await db.fetchone("SELECT * FROM users WHERE email=?",
                              creds.email.strip().lower())
@@ -381,7 +384,14 @@ async def login(request: Request, response: Response):
         ok = False      # 3.6.2: contul n-are parolă locală (SSO-only) — nicio parolă nu-l deschide
     if not ok:
         security.record_login_failure(ip, acct)
-        security.record_login_failure(acct if acct_ok else acct_hard)
+        security.record_login_failure(acct)
+        if not acct_ok:
+            hard_locked, _n = security.record_login_failure(acct_hard)
+            if hard_locked and user is not None:
+                # proprietarul contului află că cineva îi ghiceşte parola (review 3.9.1)
+                email_alerts.notify_security_change(
+                    "sign-in locked for an hour after repeated wrong passwords", ip, user["email"],
+                    user_id=user["id"], what_key="login_locked")
         edgeguard.note_web_refusal("login_failed", ip)
         raise ApiError(401, "auth.badCredentials", "wrong email or password")
     # 3.6.11: contul dezactivat (SCIM) — spus DOAR după parola corectă (altfel ar fi un oracol
@@ -410,6 +420,7 @@ async def login(request: Request, response: Response):
     security.record_login_success(ip, acct)
     security.record_login_success(acct)
     security.record_login_success(acct_hard)
+    security.note_account_success(acct, ip)
     new_device = await security.note_new_login(user, ip, request.headers.get("user-agent", ""))
     await _issue_cookie(response, user["id"], request, new_device,
                         method="password_2fa" if user["totp_enabled"] else "password")
