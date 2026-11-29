@@ -46,7 +46,9 @@ class FakeConn:
 def unit():
     good_h = ["web01", "web01.example.com", "10.0.0.12", "::1", "fd00::5", "a_b.lan", "host."]
     bad_h = ["-oProxyCommand=touch /tmp/x", "-x", "web 01", "web\n    ProxyCommand x", "a\tb",
-             "a\x00b", "", " web", "web..x", "x" * 254, "a/b", "a;b", "$(id)", "a@b", None, 5]
+             "a\x00b", "", " web", "web..x", "x" * 254, "a/b", "a;b", "$(id)", "a@b", None, 5,
+             # review 3.9.1 (M2): zona IPv6 acceptă orice după `%`; ssh desparte la ultimul `@`
+             "::1%$(touch /tmp/x)", "fe80::1%`id`", "::1%'", "::1%a@evil.example", "fe80::1%eth0"]
     for h in good_h:
         check("valid_host(%r)" % h, netnames.valid_host(h))
     for h in bad_h:

@@ -363,6 +363,21 @@ async def main():
                          json={"target_host_id": ids["b2"], "stepup_password": PW})
         check("test connection: răspuns cu rc + dest deploy@10.0.0.12, fără să atârne",
               r.status_code == 200 and "rc" in r.json() and r.json()["dest"] == "deploy@10.0.0.12", r.text)
+        # review 3.9.1: `--` încheie opţiunile ssh ÎNAINTE de destinaţie (comanda chiar trimisă)
+        sent = []
+        real_run = deploy_keys_api.hostcmd.host_run
+
+        async def spy_run(hid, cmd, timeout=20):
+            sent.append(cmd)
+            return await real_run(hid, cmd, timeout)
+        deploy_keys_api.hostcmd.host_run = spy_run
+        try:
+            await c.post(f"/api/hosts/{ids['bsrc']}/deploy-key/test",
+                         json={"target_host_id": ids["b2"], "stepup_password": PW})
+        finally:
+            deploy_keys_api.hostcmd.host_run = real_run
+        check("test connection: comanda are `-- deploy@10.0.0.12` (opţiunile se opresc înainte de ţintă)",
+              any(" -- deploy@10.0.0.12 true" in x for x in sent), sent[:1])
 
         # ssh-config: scrie bloc marcat pe sursă, idempotent
         r = await c.post(f"/api/hosts/{ids['bsrc']}/deploy-key/ssh-config",

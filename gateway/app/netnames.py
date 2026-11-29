@@ -29,6 +29,11 @@ def valid_host(h) -> bool:
         return False
     if h.startswith("-") or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in h):
         return False
+    # `%` = zona IPv6 (`fe80::1%eth0`): `ipaddress` acceptă după el ORICE text, deci şi `$(id)` sau
+    # un backtick; `@` îl face pe ssh să despartă user@host la ULTIMUL @ (`::1%a@evil.example`
+    # ţinteşte evil.example). Niciunul nu are ce căuta într-o ţintă de cheie de deploy (review 3.9.1).
+    if "%" in h or "@" in h:
+        return False
     try:
         ipaddress.ip_address(h)
         return True
