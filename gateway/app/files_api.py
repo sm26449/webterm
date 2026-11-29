@@ -485,10 +485,12 @@ def _copy_guard(request: Request, user, src_host: int, dst_host: int) -> "fscopy
     """Garda job-ului (fscopy.CopyGuard): legată de sesiunea web care l-a pornit şi de factorul de
     step-up deja verificat mai sus pe fiecare capăt (`opened_at` al ferestrei; None = host fără 2FA).
     Chemată DUPĂ `require_host_stepup`, deci fereastra, dacă e cerută, e deschisă acum."""
+    # M3 (audit 3.9.1): doar un factor REAL se reţine — o fereastră deschisă cu parola pe un host
+    # care atunci nu cerea 2FA nu trebuie să acopere copierea după ce hostul trece pe 2FA
     return fscopy.CopyGuard(
         user["id"], request.cookies.get(security.COOKIE_NAME) or "", src_host, dst_host,
-        security.stepup_window_opened_at(user["id"], src_host),
-        security.stepup_window_opened_at(user["id"], dst_host))
+        stepup.real_factor_opened_at(user["id"], src_host),
+        stepup.real_factor_opened_at(user["id"], dst_host))
 
 
 def _copy_code_of(msg: str) -> str:

@@ -43,6 +43,7 @@ import posixpath
 import re
 import time
 import uuid
+import weakref
 import zlib
 from typing import Optional
 
@@ -202,6 +203,15 @@ class CopyJob:
 # legături, epoca externă a CLI-ului de admin), (b) înaintea fiecărui fişier şi a fiecărei citiri /
 # scrieri de bloc dacă epoca s-a schimbat sau au trecut COPY_GUARD_EVERY secunde, (c) la reluare
 # (ruta de retry re-verifică tot, ca la pornire).
+_guards: "weakref.WeakSet" = weakref.WeakSet()     # gărzile vii, pentru `policy_changed`
+
+
+def require_2fa_changed(host_id: int) -> None:
+    """Hook din `set_require_2fa`: fiecare copiere în curs care atinge hostul îşi uită autorizarea."""
+    for g in list(_guards):
+        g.policy_changed(host_id)
+
+
 class CopyGuard:
     """Aceleaşi porţi ca la pornire, pentru `job.user_id`, fără cerere HTTP: grant-urile din
     `authz.grants_for_user` (cont dezactivat/şters → fără drepturi), sesiunea web care a pornit
@@ -218,6 +228,14 @@ class CopyGuard:
             self._at[src_host] = src_stepup_at
         self.checked_epoch = None
         self.checked_at = 0.0
+        _guards.add(self)
+
+    def policy_changed(self, host_id: int) -> None:
+        """`require_2fa` s-a schimbat pe `host_id` (M3, audit 3.9.1): autorizarea reţinută la pornire
+        a fost dată sub politica veche — uitată; copierea continuă doar cu un factor real nou."""
+        if host_id in self._at:
+            self._at[host_id] = None
+            self.checked_epoch = None          # re-verificare la următorul fişier / bloc
 
     def stale(self) -> bool:
         return (self.checked_epoch != authz.epoch()
@@ -237,8 +255,11 @@ class CopyGuard:
         if not {"host.view", "files.write"} <= dst:
             return "files.write was revoked on the destination host"
         for h in {self.src_host, self.dst_host}:
-            if not await stepup.background_stepup_ok(self.user_id, h, self._at.get(h)):
+            ok, at = await stepup.background_stepup_at(self.user_id, h, self._at.get(h))
+            if not ok:
                 return "the 2FA step-up of host %d no longer covers the copy" % h
+            # o reînnoire acceptată (factor real nou) se păstrează până la plafonul ei absolut (M3)
+            self._at[h] = at
         self.checked_epoch, self.checked_at = epoch, time.monotonic()
         return ""
 

@@ -19,6 +19,7 @@ The routes that call it are in api.py (`[stepup]`, `[install]`...) and the `*_ap
 """
 import asyncio
 import time
+from typing import Optional
 
 from . import config, db, security, webauthn_api
 from .errors import ApiError, rate_limited
@@ -187,6 +188,33 @@ async def require_host_stepup(host_id: int, user, grant: str = "", password: str
     await consume_factor(host_id, user, grant, password, totp)
 
 
+def real_factor_opened_at(user_id: int, host_id: int) -> Optional[float]:
+    """`opened_at` al ferestrei de step-up deschise ACUM, doar dacă a deschis-o un factor REAL
+    (passkey / TOTP / SSO), nu parola singură — o fereastră de parolă nu autorizează nimic pe un host
+    2FA, nici o lucrare de fundal (audit 3.9.1, M3)."""
+    t = security.stepup_window_opened_at(user_id, host_id)
+    if t is None or _window_opened_by_password(user_id, host_id):
+        return None
+    return t
+
+
+async def background_stepup_at(user_id: int, host_id: int, authorized_at) -> tuple:
+    """(acoperit, autorizarea de păstrat) — ca `background_stepup_ok`, plus momentul factorului real
+    care acoperă ACUM lucrarea: apelantul îl reţine, ca o reînnoire acceptată (o fereastră nouă
+    deschisă cu un factor real) să ţină până la propriul ei plafon absolut, nu doar cât fereastra
+    rămâne activă (M3)."""
+    row = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", host_id)
+    if row is None:
+        return False, None
+    if not row["require_2fa"]:
+        return True, authorized_at
+    times = [t for t in (authorized_at, real_factor_opened_at(user_id, host_id)) if t is not None]
+    if not times:
+        return False, None
+    best = max(times)
+    return time.time() - best < security.STEPUP_WINDOW_MAX, best
+
+
 async def background_stepup_ok(user_id: int, host_id: int, authorized_at) -> bool:
     """INV-04 (docs/design/INVARIANTS.md): o lucrare de fundal pornită în fereastra de step-up (o copiere host→host) e tratată ca un terminal
     deschis în fereastră: NU se re-verifică faţă de fereastra de 5 min (o copiere lungă nu are
@@ -194,14 +222,7 @@ async def background_stepup_ok(user_id: int, host_id: int, authorized_at) -> boo
     autorizat-o, dacă omul n-a deschis între timp o fereastră nouă pe host. `authorized_at` =
     `opened_at`-ul ferestrei la pornire (None = hostul nu cerea 2FA atunci). Fail closed: host
     dispărut → False; host trecut între timp pe `require_2fa`, fără fereastră deschisă → False."""
-    row = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", host_id)
-    if row is None:
-        return False
-    if not row["require_2fa"]:
-        return True
-    times = [t for t in (authorized_at, security.stepup_window_opened_at(user_id, host_id))
-             if t is not None]
-    return bool(times) and time.time() - max(times) < security.STEPUP_WINDOW_MAX
+    return (await background_stepup_at(user_id, host_id, authorized_at))[0]
 
 
 async def verify_reauth_password(user, password: str) -> bool:

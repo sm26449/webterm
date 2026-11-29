@@ -104,6 +104,9 @@ whoever answers first receives it.
 - Background work started inside the window (a host-to-host copy) is treated like such a
   terminal: not re-checked against the 5-minute window, but stopped 60 minutes after the factor
   that authorised it unless a newer window is opened on that host (`stepup.background_stepup_ok`).
+  Only a real factor counts (a window the password alone opened never authorises it), turning
+  *Require 2FA* on or off forgets the authorisation it started with (`fscopy.require_2fa_changed`),
+  and a newer real-factor window, once accepted, carries the copy to that window's own 60 minutes.
 - The session list (`/api/sessions`, a passive read) hides a `require_2fa` host's sessions once
   that user's window has closed, **except** the sessions that user is attached to right now:
   attached, unlocked, from this sign-in, as an authenticated (non-guest) client

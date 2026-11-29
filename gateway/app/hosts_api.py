@@ -17,7 +17,7 @@ from typing import Optional
 
 
 from .errors import ApiError
-from . import (audit, authz, certmon, core,
+from . import (audit, authz, certmon, core, fscopy,
                db, email_alerts, security, conntypes, netnames, shares, ssomap, stepup)
 from . import hostmodel
 
@@ -645,6 +645,8 @@ async def set_require_2fa(host_id: int, body: Toggle2fa, user=Depends(authz.perm
             security.clear_stepup_for_host(host_id)
             # …şi terminalele deja ataşate se blochează (L-1, audit 3.9.1): flag-ul se citea doar la ataşare
             await core.lock_host_for_2fa(host_id)
+        # M3: copierile în curs uită autorizarea dată sub politica veche
+        fscopy.require_2fa_changed(host_id)
     if body.enabled:
         # Biletul de forward e valabil 12h şi nu ştie de host. Cine marchează un host „cere 2FA"
         # tocmai fiindcă e îngrijorat rămânea cu tunelurile deschise până la expirare: handshake-ul

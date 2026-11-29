@@ -17,7 +17,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fs_copy_test as T  # noqa: E402  (pune şi mediul: DB temporar, PUBLIC_URL)
-from app import api, authz, config, core, db, fscopy, security  # noqa: E402
+from app import stepup, api, authz, config, core, db, fscopy, security  # noqa: E402
 
 ok = 0
 total = 0
@@ -221,6 +221,51 @@ async def main():
         check("…dar după STEPUP_WINDOW_MAX fără fereastră nouă → oprit",
               j["state"] == "cancelled" and j["cancel_code"] == "files.copyAccessRevoked"
               and not T.tmps(cc), str(j)[:300])
+
+        # ── 8. (audit 3.9.1, M3) fereastră deschisă cu PAROLA pe un host fără 2FA, apoi 2FA pornit ──
+        security.open_stepup_window(uid, B)
+        stepup._mark_password_window(uid, B)
+        jid, job, agent = await start("p1.bin")
+        check("M3: o fereastră de parolă nu se reţine ca autorizare a copierii",
+              job.guard is not None and job.guard._at.get(B) is None, job.guard._at)
+        r = await owner.post(f"/api/hosts/{B}/require-2fa", json={"enabled": True})
+        await _settle(lambda: job.finished is not None)
+        b.write_gate.set()
+        j = fscopy.to_dict(job, True)
+        check("M3: Require 2FA pornit pe destinaţie → copierea pornită cu parola se opreşte",
+              r.status_code == 200 and j["state"] == "cancelled"
+              and j["cancel_code"] == "files.copyAccessRevoked", (r.status_code, str(j)[:200]))
+        await db.execute("UPDATE hosts SET require_2fa=0 WHERE id=?", B)
+
+        # ── 9. (M3) politica se schimbă pe un host 2FA: autorizarea reţinută e uitată ──
+        security.open_stepup_window(uid, C)
+        jid, job, agent = await start("p2.bin", dst=C)
+        check("M3: precondiţie — factorul real de la pornire e reţinut", job.guard._at.get(C) is not None)
+        # flip real: off (direct în DB, owner-ul de test n-are factor) → on prin rută
+        await db.execute("UPDATE hosts SET require_2fa=0 WHERE id=?", C)
+        r = await owner.post(f"/api/hosts/{C}/require-2fa", json={"enabled": True})
+        check("M3: Require 2FA re-pornit → 200", r.status_code == 200, r.text[:120])
+        await _settle(lambda: job.finished is not None)
+        cc.write_gate.set()
+        j = fscopy.to_dict(job, True)
+        check("M3: schimbarea politicii pe host → copierea cere un factor nou (oprită fără fereastră)",
+              j["state"] == "cancelled" and j["cancel_code"] == "files.copyAccessRevoked", str(j)[:200])
+
+        # ── 10. (M3) o reînnoire acceptată ţine până la plafonul ei, nu doar cât e activă fereastra ──
+        security.open_stepup_window(uid, C)
+        jid, job, agent = await start("p3.bin", dst=C)
+        job.guard._at[C] = time.time() - security.STEPUP_WINDOW_MAX + 0.6   # factorul vechi expiră curând
+        security._stepup_windows.pop((uid, C), None)
+        security.open_stepup_window(uid, C)                                # reînnoire cu factor real
+        renewed = security.stepup_window_opened_at(uid, C)
+        await _settle(lambda: job.guard._at.get(C) == renewed, 2000)
+        security._stepup_windows.pop((uid, C), None)                      # fereastra devine inactivă
+        await asyncio.sleep(1.0)                                           # factorul vechi a expirat
+        check("M3: reînnoirea s-a reţinut şi copierea continuă după ce fereastra s-a închis",
+              job.guard._at.get(C) == renewed and job.finished is None and not job.cancelled,
+              (job.guard._at.get(C), renewed, job.finished))
+        cc.write_gate.set()
+        await _settle(lambda: job.finished is not None)
     finally:
         fscopy.COPY_GUARD_EVERY = old_every
 
