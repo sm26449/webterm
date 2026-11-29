@@ -185,10 +185,11 @@ async def main():
         "hostname": "H" * 10000, "user": "U" * 10000,
         "metrics": {"cpu_pct": 5, "evil": "x" * 10000, "nested": {"a": 1}}})
     row = await db.fetchone("SELECT hostname, agent_user FROM hosts WHERE id=?", hid)
-    check("hostname raportat de agent e tăiat", len(row["hostname"]) <= 255,
-          str(len(row["hostname"])))
-    check("user raportat de agent e tăiat", len(row["agent_user"]) <= 255,
-          str(len(row["agent_user"])))
+    # audit 2026-11-29 #1: un nume invalid (prea lung) nu se mai scrie deloc, nici tăiat
+    check("hostname raportat de agent: niciodată peste 255 (invalid = ignorat)",
+          len(row["hostname"] or "") <= 255, str(len(row["hostname"] or "")))
+    check("user raportat de agent: niciodată peste 255 (invalid = ignorat)",
+          len(row["agent_user"] or "") <= 255, str(len(row["agent_user"] or "")))
     check("metricile păstrează doar chei cunoscute, numerice",
           conn.metrics == {"cpu_pct": 5}, str(conn.metrics))
 

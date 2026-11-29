@@ -3115,6 +3115,7 @@ const en: Lang = {
     'err.sshkey.deleteFailed': "Could not remove the key files from the host.",
     'err.sshkey.configFailed': "Could not write ~/.ssh/config on the host.",
     'err.sshkey.noHostname': "The target hasn't reported a hostname yet — open it once so its agent checks in.",
+    'err.sshkey.badTarget': "The target host reported a hostname or user that is not a valid name, so it was not used. Check the agent on that host.",
     'err.sshkey.targetOffline': "The target is offline (no agent connected) — it still has the old key; redeploy when it is back.",
     'err.sshkey.rotateSwapFailed': "The new key could not be installed on the source — the old key is still in place; targets now hold both.",
     'services.title': "Services",

@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from .errors import ApiError
-from . import audit, authz, conntypes, core, db, email_alerts, hostcmd, security, stepup
+from . import audit, authz, conntypes, core, db, email_alerts, hostcmd, netnames, security, stepup
 
 log = logging.getLogger("webterm")
 # Aceeaşi gardă ca api.router (fail-closed): o rută fără permisiune declarată → 500 authz.undeclared.
@@ -522,6 +522,12 @@ async def _dk_ssh_target(target_id: int) -> tuple[str, str]:
     tuser = (t["agent_user"] or "").strip()
     if not host:
         raise ApiError(400, "sshkey.noHostname", "the target has not reported a hostname yet")
+    # Ambele vin (şi) din raportul agentului ţintei; ajung într-o comandă `ssh` / `~/.ssh/config` pe
+    # SURSĂ. Re-verificate aici, la folosire, nu doar la ingestie: rânduri vechi, scrise înainte de
+    # validarea din reconcile, sau scrise pe altă cale. Invalid = refuz, nu „curăţare".
+    if not netnames.valid_host(host) or (tuser and not netnames.valid_user(tuser)):
+        raise ApiError(400, "sshkey.badTarget",
+                       "the target's reported hostname or user is not a valid name; it was not used")
     return tuser, host
 
 
@@ -538,7 +544,7 @@ async def deploy_key_test(host_id: int, body: DeployKeyIn, request: Request,
     tuser, thost = await _dk_ssh_target(body.target_host_id)
     dest = ("%s@%s" % (tuser, thost)) if tuser else thost
     cmd = ("command ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "
-           "-o ConnectTimeout=8 -o PasswordAuthentication=no -i %s %s true 2>&1; "
+           "-o ConnectTimeout=8 -o PasswordAuthentication=no -i %s -- %s true 2>&1; "
            "echo \"WT_SSH_RC:$?\"" % (_DK_PATH, shlex.quote(dest)))
     resp = await hostcmd.host_run(host_id, cmd, timeout=20)
     out = (resp.get("stdout") or "") + (resp.get("stderr") or "")

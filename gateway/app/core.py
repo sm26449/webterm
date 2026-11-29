@@ -30,7 +30,7 @@ from typing import Dict, Optional, Set
 import asyncssh
 import telnetlib3
 
-from . import authz, bgtasks, config, conntypes, db, email_alerts, mqttevents, osc133, push, security, signing, telnet, txhub
+from . import authz, bgtasks, config, conntypes, db, email_alerts, mqttevents, netnames, osc133, push, security, signing, telnet, txhub
 
 log = logging.getLogger("webterm")
 
@@ -3392,16 +3392,31 @@ async def reconcile(conn: AgentConnection, msg: dict) -> None:
     # umfla rândul şi fiecare răspuns cu şiruri de orice lungime. `or None`: un hostname gol nu
     # suprascrie (COALESCE păstrează) şi nu declanşează adopţia de nume de mai jos.
     hn = clip(msg.get("hostname")) or None
+    au = clip(msg.get("user")) or None
+    # Hostname-ul şi userul raportate ajung într-o comandă `ssh` şi în `~/.ssh/config` pe ALT host
+    # (chei de deploy): un agent compromis nu le poate face opţiuni (`-oProxyCommand=…`) sau
+    # directive (rând nou). Invalid = ignorat (COALESCE păstrează valoarea veche), cu urmă în log.
+    if hn is not None and not netnames.valid_host(hn):
+        log.warning("host %s: ignoring an invalid reported hostname %r", conn.host_id, hn[:64])
+        hn = None
+    if au is not None and not netnames.valid_user(au):
+        log.warning("host %s: ignoring an invalid reported user %r", conn.host_id, au[:64])
+        au = None
+    # INV-01 (docs/design/INVARIANTS.md): un secret stocat (parola de provisioning prin SSH) aparţine
+    # ţintei `hostname` pentru care a fost dat; agentul nu o poate muta raportând alt nume — un
+    # rând cu credenţial îşi păstrează hostname-ul (schimbarea trece doar prin PATCH, cu _retargets).
     await db.execute(
         "UPDATE hosts SET agent_version=?, backend=?, last_heartbeat=?,"
-        " hostname=COALESCE(?, hostname), agent_user=COALESCE(?, agent_user),"
+        " hostname=CASE WHEN credential_encrypted IS NOT NULL AND COALESCE(hostname, '') <> ''"
+        " THEN hostname ELSE COALESCE(?, hostname) END,"
+        " agent_user=COALESCE(?, agent_user),"
         # host auto-înrolat printr-un token de grup (name_auto=1): la primul hostname raportat
         # adoptăm numele ŞI stingem flagul, deci o redenumire ulterioară din UI rămâne.
         " name = CASE WHEN name_auto=1 AND ? IS NOT NULL THEN ? ELSE name END,"
         " name_auto = CASE WHEN name_auto=1 AND ? IS NOT NULL THEN 0 ELSE name_auto END"
         " WHERE id=?",
         conn.agent_version, conn.backend, time.time(),
-        hn, clip(msg.get("user")),
+        hn, au,
         hn, hn, hn, conn.host_id)
 
     reported = {s["sid"]: s for s in msg.get("sessions", [])}

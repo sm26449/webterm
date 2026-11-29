@@ -50,8 +50,9 @@ only on the same target.
 
 **Enforced in**: `hosts_api.py` `[hosts]`: `_conn_target`, `_retargets`, `_has_stored_password`,
 `update_host`; `[hosts-test]` `test_host_connection`; `api.py` `[toolbox-db]` `update_connection`;
-`cloudbackup.py` `save_config_direct`, `_wipe_direct`.
-**Tests**: `host_edit`, `host_test_connection`, `cloud_direct`, `hostkey_alarm`.
+`cloudbackup.py` `save_config_direct`, `_wipe_direct`; `core.py` `reconcile` (an agent's reported
+hostname never replaces the address of a row that holds a stored credential).
+**Tests**: `host_edit`, `host_test_connection`, `cloud_direct`, `hostkey_alarm`, `reported_names`.
 
 <a id="inv-02"></a>
 ## INV-02: connection types live in one table; no type means `agent`

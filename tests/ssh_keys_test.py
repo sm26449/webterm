@@ -375,6 +375,23 @@ async def main():
         n2 = open(cfg).read().count("IdentityFile ~/.ssh/webterm_ed25519")
         check("ssh-config idempotent: re-scriere nu dublează blocul", n1 == 1 and n2 == 1, f"{n1},{n2}")
 
+        # audit 2026-11-29 #1: un hostname / user raportat de un agent compromis nu devine opţiune
+        # `ssh` sau directivă de config pe SURSĂ — refuz la folosire, chiar dacă a ajuns în DB
+        cfg_before = open(cfg).read()
+        for hn, au, what in (("-oProxyCommand=touch /tmp/wt-pwn", "deploy", "hostname cu liniuţă"),
+                             ("10.0.0.12\n    ProxyCommand touch /tmp/wt-pwn", "deploy", "hostname cu rând nou"),
+                             ("10.0.0.12", "-oProxyCommand=x", "user cu liniuţă"),
+                             ("10.0.0.12", "deploy\n    ProxyCommand x", "user cu rând nou")):
+            await db.execute("UPDATE hosts SET hostname=?, agent_user=? WHERE id=?", hn, au, ids["b2"])
+            for path in ("test", "ssh-config"):
+                r = await c.post(f"/api/hosts/{ids['bsrc']}/deploy-key/{path}",
+                                 json={"target_host_id": ids["b2"], "stepup_password": PW})
+                check(f"deploy-key/{path} cu {what} → 400 sshkey.badTarget",
+                      r.status_code == 400 and r.json().get("code") == "sshkey.badTarget", r.text[:160])
+        check("…config-ul de pe sursă neatins", open(cfg).read() == cfg_before)
+        check("…şi nimic executat ca ProxyCommand", not os.path.exists("/tmp/wt-pwn"))
+        await db.execute("UPDATE hosts SET hostname='10.0.0.12', agent_user='deploy' WHERE id=?", ids["b2"])
+
         # rotate (doar cu ssh-keygen): cheie nouă pe sursă + redeploy pe toate ţintele + scoate vechea.
         # Ordinea contează (audit 2026-10-04 §5): redeploy ÎNTÂI, sursa trece pe cheia nouă DUPĂ;
         # o ţintă offline nu opreşte bucla şi rămâne marcată `missing`, nu `deployed`.

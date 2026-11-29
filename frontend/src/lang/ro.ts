@@ -3179,6 +3179,7 @@ const ro: Lang = {
     'err.sshkey.deleteFailed': "Nu s-au putut șterge fișierele cheii de pe host.",
     'err.sshkey.configFailed': "Nu s-a putut scrie ~/.ssh/config pe host.",
     'err.sshkey.noHostname': "Ținta încă nu a raportat un hostname — deschide-o o dată ca agentul ei să se anunțe.",
+    'err.sshkey.badTarget': "Hostul țintă a raportat un hostname sau un utilizator care nu e un nume valid, deci nu a fost folosit. Verifică agentul de pe acel host.",
     'err.sshkey.targetOffline': "Ținta e offline (niciun agent conectat) — are încă cheia veche; redeployează când revine.",
     'err.sshkey.rotateSwapFailed': "Noua cheie n-a putut fi instalată pe sursă — cea veche e încă la locul ei; țintele poartă acum ambele.",
     'services.title': "Servicii",

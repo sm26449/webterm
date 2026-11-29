@@ -10,6 +10,12 @@ back.
 ## [Unreleased]
 
 ### Security
+- **A compromised agent can no longer run commands on another host through deploy keys.** The
+  hostname and user an agent reports were stored as given and later placed in the `ssh` command
+  (*Test connection*) and the `~/.ssh/config` block written on the deploy key's source host, so a
+  value such as `-oProxyCommand=…` or one with a newline ran a command there. Reported names are
+  now validated when they arrive and again right before use (`--` also ends the options), and an
+  agent can no longer replace the address of a host that holds a stored password.
 - **Passwords, 2FA codes and step-up grants are no longer accepted in the URL.** Seven routes (the
   host's session history, port-forward list / probe / delete, database-connection list / delete,
   deploy-key delete) read the step-up factor from the query string. A script that used that put the

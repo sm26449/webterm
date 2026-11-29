@@ -1962,8 +1962,8 @@ All of these use `deploykey.manage`. Deploy, deploy-batch and rotate need the pe
 | `/api/hosts/{host_id}/deploy-key/revoke` | POST | `deploykey.manage` | H(host_id) + target | su | |
 | `/api/hosts/{host_id}/deploy-key/verify` | POST | `deploykey.manage` | H(host_id) + target | su | |
 | `/api/hosts/{host_id}/deploy-key` | DELETE | `deploykey.manage` | H(host_id) | su | |
-| `/api/hosts/{host_id}/deploy-key/test` | POST | `deploykey.manage` | H(host_id) + target | su | |
-| `/api/hosts/{host_id}/deploy-key/ssh-config` | POST | `deploykey.manage` | H(host_id) + target | su | |
+| `/api/hosts/{host_id}/deploy-key/test` | POST | `deploykey.manage` | H(host_id) + target | su | the target's reported hostname and user are validated before use (`netnames`, else 400 `sshkey.badTarget`); `--` ends the ssh options |
+| `/api/hosts/{host_id}/deploy-key/ssh-config` | POST | `deploykey.manage` | H(host_id) + target | su | same validation; a value with a newline never reaches the config block |
 | `/api/hosts/{host_id}/deploy-key/rotate` | POST | `deploykey.manage` | H(host_id) + all targets | ff | |
 
 ### A.11b SCIM provisioning (3.6.11)
