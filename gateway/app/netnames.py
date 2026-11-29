@@ -83,12 +83,19 @@ def _embedded(ip) -> list:
             out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
         if ip in _NAT64_LOCAL:
             n = int(ip)
-            # ambele aşezări posibile: sufixul /96 (folosit în practică) şi formatul RFC 6052 /48
-            # (octeţii IPv4 în biţii 48-63 şi 72-87, cu octetul `u` = 0 la 64-71)
-            out.append(ipaddress.IPv4Address(n & 0xFFFFFFFF))
-            hi = (n >> 64) & 0xFFFF
-            lo = (n >> 40) & 0xFFFF
-            out.append(ipaddress.IPv4Address((hi << 16) | lo))
+            # Două aşezări: sufixul /96 (64:ff9b:1::a.b.c.d — biţii 48-95 zero) şi formatul RFC 6052
+            # /48 (IPv4 în biţii 48-63 şi 72-87, octetul `u` = 0 la 64-71, sufixul 88-127 zero).
+            # Le alegem după structură (audit 3.9.1, L5): citit şi ca /96, un /48 obişnuit dădea un
+            # 0.0.0.0 fictiv („unspecified") şi refuza o destinaţie permisă. Ambiguu (ambele părţi
+            # nenule) = ambele interpretări, deci fail closed.
+            mid = (n >> 32) & ((1 << 48) - 1)
+            suffix48 = n & ((1 << 40) - 1)
+            if mid == 0 or suffix48 != 0:
+                out.append(ipaddress.IPv4Address(n & 0xFFFFFFFF))
+            if mid != 0:
+                hi = (n >> 64) & 0xFFFF
+                lo = (n >> 40) & 0xFFFF
+                out.append(ipaddress.IPv4Address((hi << 16) | lo))
         if int(ip) >> 32 == 0 and int(ip) > 1:           # ::a.b.c.d (IPv4-compatible, depreciat)
             out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     return out

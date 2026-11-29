@@ -8,6 +8,7 @@ spre 169.254.169.254 şi primea un flux TCP brut către credenţialele maşinii.
   · reţelele private şi loopback rămân permise.
 """
 import asyncio
+import ipaddress
 import os
 import socket
 import sys
@@ -67,6 +68,12 @@ async def main():
               # review 3.9.1 (L-3): SIIT ::ffff:0:a.b.c.d şi NAT64 local-use 64:ff9b:1::/48 (sufix /96 şi RFC 6052 /48)
               "::ffff:0:a9fe:a9fe", "64:ff9b:1::a9fe:a9fe", "64:ff9b:1:a9fe:a9:fe00::"):
         check("blocked_target(%r) — formă necanonică / ascunsă" % h, netnames.blocked_target(h))
+    # audit 3.9.1, L5: NAT64 local-use în formatul RFC 6052 /48 spre o adresă permisă rămâne permis
+    for h in ("64:ff9b:1:c000:2:2100::", "64:ff9b:1::c000:221"):        # 192.0.2.33, /48 şi /96
+        check("L5: NOT blocked_target(%r) — NAT64 local spre 192.0.2.33" % h, not netnames.blocked_target(h),
+              netnames.classify_ip(ipaddress.ip_address(h)))
+    check("L5: …ambiguu (ambele aşezări nenule, una spre metadate) → refuzat",
+          netnames.blocked_target("64:ff9b:1:c000:2:2100:a9fe:a9fe"))
     check("direct: loopback refuzat (dial al gateway-ului)", netnames.blocked_target("127.0.0.1", direct=True)
           and netnames.blocked_target("::ffff:127.0.0.1", direct=True) and netnames.blocked_target("127.1", direct=True))
     os.environ["WEBTERM_ALLOW_LOOPBACK_TARGETS"] = "1"
