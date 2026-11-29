@@ -238,7 +238,9 @@ boot() {
   docker network create "$NET" >/dev/null 2>&1 || true
   docker run -d --name "$name" --network "$NET" -p "$port:8000" \
     -e WEBTERM_KEY_IN_VOLUME=1 -e WEBTERM_SETUP_TOKEN=ci-e2e-token -e WEBTERM_PUBLIC_URL="$url" \
-    -e WEBTERM_AGENT_INSECURE=1 "$IMG" >/dev/null
+    -e WEBTERM_AGENT_INSECURE=1 -e WEBTERM_ALLOW_LOOPBACK_TARGETS=1 "$IMG" >/dev/null
+  # ALLOW_LOOPBACK_TARGETS: e2e / fwd dialează DIRECT sshd-ul din container (127.0.0.1), pe care
+  # producţia îl refuză din 3.9.1 (netnames: loopback = serviciile gateway-ului însuşi)
   local st=starting
   for _ in $(seq 1 45); do
     st=$(docker inspect -f '{{.State.Health.Status}}' "$name" 2>/dev/null)
