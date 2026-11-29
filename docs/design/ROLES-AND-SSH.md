@@ -1899,7 +1899,7 @@ describe the pre-3.6 state this design started from.
 | Route | Method | Perm | Scope | 2FA | Notes |
 |---|---|---|---|---|---|
 | `/api/hosts/{host_id}/fs` | GET | `files.read` | H(host_id) | su | |
-| `/api/hosts/{host_id}/fs/cwd` | GET | `files.read` | H(host_id) | su | (session cwd) the `sid` must be a session on this host (else 404 `session.missing`); your own session, or another user's with `session.watch` on the host; never another user's private root terminal (403 `session.privateRoot`) |
+| `/api/hosts/{host_id}/fs/cwd` | GET | `files.read` | H(host_id) | su | (session cwd) the `sid` must be a session on this host (else 404 `session.missing`); your own session, or another user's with `session.watch` on the host; never another user's private root terminal (403 `session.privateRoot`); one helper with the Git panel's `cwd` (`sessctl.require_cwd_access`) |
 | `/api/hosts/{host_id}/fs/download` | GET | `files.read` | H(host_id) | su | audited |
 | `/api/hosts/{host_id}/fs/archive` | GET | `files.read` | H(host_id) | su | |
 | `/api/hosts/{host_id}/fs/preview` | GET | `files.read` | H(host_id) | su | |
@@ -1922,7 +1922,7 @@ describe the pre-3.6 state this design started from.
 | Route | Method | Perm | Scope | 2FA | Tok | Notes |
 |---|---|---|---|---|---|---|
 | `/api/hosts/{host_id}/run` | POST | `run` | H(host_id) | su | run | the fleet console = N calls; each host is checked |
-| `/api/hosts/{host_id}/git` | POST | `run` | H(host_id) | su | | |
+| `/api/hosts/{host_id}/git` | POST | `run` | H(host_id) | su | operation `cwd`: the same rule as `fs/cwd` (`sessctl.require_cwd_access`): session on this host (else 404 `session.missing`), your own or another user's with `session.watch`, never another user's private root terminal (403 `session.privateRoot`) | |
 | `/api/hosts/{host_id}/docker` | GET | `docker.view` | H(host_id) | su | | |
 | `/api/hosts/{host_id}/docker/stats` | GET | `docker.view` | H(host_id) | su | | |
 | `/api/hosts/{host_id}/docker/action` | POST | `docker.act` | H(host_id) | su | | |

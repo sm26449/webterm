@@ -20,11 +20,12 @@ back.
   `stepup_grant` or a similar name in its query string is refused with **400**
   `auth.credentialsInUrl` before any route runs. A test now fails the build if a route ever takes
   such a parameter from the query string again.
-- **The Files panel no longer reveals the working directory of other people's sessions.** Asking
-  for a session's current directory needed only *read files* on the host, for any session id, even
-  one on another host or another user's private root terminal (certificate renewal, System health
-  fix). The session must now be on that host and be yours, or you need *watch sessions* there; a
-  private root terminal stays its owner's alone.
+- **The Files and Git panels no longer reveal the working directory of other people's sessions.**
+  Asking for a session's current directory needed only *read files* (Files) or *run commands* (Git)
+  on the host, for any session id: another user's session, or their private root terminal
+  (certificate renewal, System health fix). Files also accepted a session on another host. The
+  session must now be on that host and be yours, or you need *watch sessions* there; a private
+  root terminal stays its owner's alone.
 - **Revoking a replay link now also stops a playback already in progress** on installs without
   encrypted recordings (the default). The link was checked once when the request started and the
   whole recording or text view was then sent, so a request that began just before *Revoke* still

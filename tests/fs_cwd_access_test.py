@@ -1,4 +1,4 @@
-"""3.9.1 — GET /api/hosts/{host_id}/fs/cwd?sid= nu mai e o fereastră spre sesiunile altora.
+"""3.9.1 — GET /api/hosts/{host_id}/fs/cwd?sid= şi POST /git `cwd` nu mai sunt o fereastră spre sesiunile altora.
 
 Ruta cerea doar `files.read` pe host şi întreba agentul de cwd-ul ORICĂRUI `sid`: al altui host,
 al altui user, chiar al unui terminal root privat. Acum (fail closed):
@@ -102,7 +102,46 @@ async def main():
     check("Owner pe terminalul root privat al ALTCUIVA → 403 session.privateRoot",
           _v(r) == (403, "session.privateRoot"), r.text[:120])
 
-    for cl in (owner, ca, cb, cc):
+    # ── panoul Git (POST /git operation=cwd): aceeaşi regulă, cu `run` în loc de `files.read` ──
+    run_only = await _role("Run only", ["run"])
+    run_watch = await _role("Run + watch", ["run", "session.watch"])
+    g1 = await U.add_user("g1@x.co")
+    await _bind_role(g1, run_only, hid)
+    await _bind_role(g1, run_only, other_host)
+    g2 = await U.add_user("g2@x.co")
+    await _bind_role(g2, run_watch, hid)
+    cg1, cg2 = await U.login("g1@x.co"), await U.login("g2@x.co")
+    g_own = await U.add_session(hid, created_by=g1)
+    g_else = await U.add_session(other_host, created_by=g1)
+    g_own_root = await U.add_session(hid, created_by=g2)
+    await db.execute("UPDATE sessions SET origin='cert-renew' WHERE id=?", g_own_root)
+
+    async def git(cl, sid):
+        return await cl.post(f"/api/hosts/{hid}/git", json={"operation": "cwd", "sid": sid})
+
+    r = await git(cg1, g_own)
+    check("git cwd: propria sesiune, doar run → trece de porţi", _v(r) == PASSED, r.text[:120])
+    r = await git(cg1, foreign)
+    check("git cwd: sesiunea altuia fără session.watch → 403 authz.denied",
+          _v(r) == (403, "authz.denied"), r.text[:120])
+    r = await git(cg1, legacy)
+    check("git cwd: sesiune fără autor → 403 fără session.watch", _v(r) == (403, "authz.denied"), r.text[:120])
+    r = await git(cg2, foreign)
+    check("git cwd: sesiunea altuia CU session.watch → trece", _v(r) == PASSED, r.text[:120])
+    r = await git(cg2, root)
+    check("git cwd: terminal root privat al altuia, cu session.watch → 403 session.privateRoot",
+          _v(r) == (403, "session.privateRoot"), r.text[:120])
+    r = await git(cg2, g_own_root)
+    check("git cwd: propriul terminal root → trece", _v(r) == PASSED, r.text[:120])
+    r = await git(cg1, g_else)
+    check("git cwd: sid de pe ALT host → 404 session.missing", _v(r) == (404, "session.missing"), r.text[:120])
+    r = await git(owner, root)
+    check("git cwd: Owner pe terminalul root privat al altcuiva → 403 session.privateRoot",
+          _v(r) == (403, "session.privateRoot"), r.text[:120])
+    r = await git(ca, own)
+    check("git cwd: files.read fără run → refuzat (run obligatoriu)", r.status_code == 403, r.text[:120])
+
+    for cl in (owner, ca, cb, cc, cg1, cg2):
         await cl.aclose()
     return check.summary()
 

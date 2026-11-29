@@ -3576,7 +3576,7 @@ class GitIn(BaseModel):
 
 
 @router.post("/api/hosts/{host_id}/git")
-async def host_git(host_id: int, body: GitIn, user=Depends(authz.perm('run', host='host_id'))):
+async def host_git(host_id: int, body: GitIn, request: Request, user=Depends(authz.perm('run', host='host_id'))):
     await stepup.require_host_stepup(host_id, user, body.stepup_grant, body.stepup_password, body.stepup_totp)
     operation = body.operation
     params = {"path": body.path, "revision": body.revision, "message": body.message, "orig": body.orig}
@@ -3588,9 +3588,9 @@ async def host_git(host_id: int, body: GitIn, user=Depends(authz.perm('run', hos
         operation, params = gitpanel.legacy_operation(body.args)
     if operation == "cwd":
         # Git uses run permission, including cwd discovery; it does not require files.read.
-        row = await db.fetchone("SELECT host_id FROM sessions WHERE id=?", body.sid)
-        if row is None or row["host_id"] != host_id:
-            raise ApiError(404, "session.missing", "session not found")
+        # Aceeaşi regulă ca /fs/cwd (sessctl): sesiunea pe ACEST host, a ta sau cu session.watch,
+        # niciodată terminalul root privat al altcuiva.
+        await sessctl.require_cwd_access(request, host_id, body.sid, user)
         try:
             return {"cwd": await core.session_cwd(host_id, body.sid)}
         except core.AgentGone:

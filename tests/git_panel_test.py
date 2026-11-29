@@ -326,8 +326,19 @@ async def main():
             await db.execute("INSERT INTO role_bindings(user_id,role_id,scope_kind,scope_value,source,created) VALUES(?,?,'host',?,'manual',?)", uid, rid, str(hid), time.time())
             authz.bump_epoch()
             run_only = await U.login("run-only@example.invalid")
+            # 3.9.1: aceeaşi regulă ca /fs/cwd — sesiunea altcuiva cere session.watch
             r = await call("cwd", client=run_only, sid=sid)
-            check("run-only role can discover cwd", r.status_code == 200 and r.json().get("cwd") == str(sub), r.text[:100])
+            check("run-only role: cwd of someone else's session → 403 authz.denied",
+                  r.status_code == 403 and r.json().get("code") == "authz.denied", r.text[:100])
+            await db.execute("UPDATE sessions SET created_by_id=? WHERE id=?", uid, sid)
+            r = await call("cwd", client=run_only, sid=sid)
+            check("run-only role can discover the cwd of its OWN session",
+                  r.status_code == 200 and r.json().get("cwd") == str(sub), r.text[:100])
+            await db.execute("UPDATE sessions SET origin='cert-renew', created_by_id=NULL WHERE id=?", sid)
+            r = await call("cwd", sid=sid)
+            check("Owner: another user's private root terminal → 403 session.privateRoot",
+                  r.status_code == 403 and r.json().get("code") == "session.privateRoot", r.text[:100])
+            await db.execute("UPDATE sessions SET origin=NULL WHERE id=?", sid)
             r = await run_only.get(f"/api/hosts/{hid}/fs/cwd?sid={sid}")
             check("files.read remains required on file API", r.status_code == 403)
             other_sid = await U.add_session(other)
