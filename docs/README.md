@@ -14,7 +14,7 @@ holds the user-facing guides and the internal architecture notes.
 - [HOSTS](HOSTS.md) — connection types, tags, 2FA step-up, credential policies, install links, Wake-on-LAN, the OS-updates badge, agent client certificates (mTLS)
 - [AGENT-HANDSHAKE-LIMITS](AGENT-HANDSHAKE-LIMITS.md) — how `/agent/ws` resists floods: Traefik limits, the in-memory gate, allow/deny lists
 - [AUTOMATION-TOKENS](AUTOMATION-TOKENS.md) — API tokens for cron/CI/monitoring: scopes, curl examples, what they can never do
-- [ALERTS](ALERTS.md) — email and webhook alerts: every event, resource thresholds, muting
+- [ALERTS](ALERTS.md) — email and webhook alerts: every event, resource thresholds, muting; event publishing over MQTT (3.9)
 - [GUARDRAIL](GUARDRAIL.md) — confirm/block rules for dangerous commands, and where they apply
 - [AI-TOOLS](AI-TOOLS.md) — managing Claude Code subagents, skills and CLAUDE.md on a host
 - [SHORTCUTS](SHORTCUTS.md) — keyboard shortcuts

@@ -379,6 +379,56 @@ secret (`WEBTERM_HEARTBEAT_URL_FILE` works too) and never shown or logged. Apply
 `cd /opt/webterm && ./deploy.sh` (it renders and checks the compose plan before starting it; never
 `docker compose up` the app by hand).
 
+### Optional: event publishing over MQTT (3.9)
+
+EverShell can publish its alert state and security events to an MQTT 5 broker (Home Assistant,
+Node-RED, Klopot…): [ALERTS.md → Event publishing](ALERTS.md#event-publishing-mqtt). Two ways:
+
+**A) The bundled broker.** One flag adds a Mosquitto container (compose profile `mqtt`) with its
+own private CA, TLS on 8883 and three accounts bound to their client ids:
+
+```sh
+sudo ./install.sh … --with-mqtt [--mqtt-name mqtt.lan]     # new install
+cd /opt/webterm && sudo ./deploy.sh --with-mqtt             # existing install
+```
+
+It adds `mqtt` to `COMPOSE_PROFILES` (keeping `authentik` if present), provisions
+`secrets/mosquitto/` and `secrets/mqtt-client/` **once** (in a throwaway container of the image, with
+no network and no access to the data volume or the key), and starts the broker. It has **no
+published port and no labels**; it lives on two internal networks: `mqtt` (app ↔ broker) and
+`mqtt-clients` (broker ↔ consumers). **It never turns publishing on**: an Owner opens Settings →
+Alert delivery → Event publishing (MQTT), chooses *Bundled broker* and turns it on.
+
+**Klopot (or another consumer) on the same host** joins the clients network and connects to
+`mqtts://mosquitto:8883` with the CA and a consumer account from `secrets/mosquitto/consumers/`:
+
+```yaml
+networks:
+  evershell-mqtt:
+    external: true
+    name: webterm_mqtt-clients      # <compose project>_mqtt-clients
+```
+
+From there it reaches the broker and nothing of the app. From another host, publish 8883 on a LAN
+address with your own compose override (never 1883, never through Traefik) and add that address to
+the certificate. Certificate renewal and password rotation are manual in 3.9.0; both, and the
+re-provisioning after a restore declared a *separate copy*, are in
+[deploy/mosquitto/README.md](../deploy/mosquitto/README.md).
+
+**B) An external broker.** Leave the profile off and give Settings (or the `WEBTERM_MQTT_*`
+variables, [CONFIGURATION.md](CONFIGURATION.md#event-publishing-mqtt-39)) an `mqtts://` URL, an
+account that may publish with retain on `<prefix>/<id>/#` (MQTT 5, QoS 1, Message Expiry) and the
+CA if it is private. EverShell needs no read permission.
+
+`upgrade.sh` creates the empty `secrets/mqtt-client/` on every install (the app mounts it, even
+without the profile; empty means "no bundled broker"), never creates secrets, and refuses with the
+command to run when `mqtt` is in `COMPOSE_PROFILES` but `secrets/mosquitto/` is missing.
+
+**A restore holds publishing.** After any applied restore, a [migration to a master
+key](#encryption-at-rest) or a move to another address, publishing stays held until an Owner
+decides in Settings whether this instance *replaces the original* or is a *separate copy*
+([ALERTS.md](ALERTS.md#restores-copies-and-migrations)).
+
 ### Optional: single sign-on with Authentik
 
 WebTerm ships **standalone by default** — nothing above mentions an identity provider, and the

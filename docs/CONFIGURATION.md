@@ -93,6 +93,30 @@ configure for the history itself: last 500 alerts per account, 30 days.
 | `WEBTERM_ALERT_FROM` | sender (defaults to the SMTP user) |
 | `WEBTERM_ALERT_TO` | the address that receives the alerts |
 
+<a id="event-publishing-mqtt-39"></a>
+### Event publishing (MQTT, 3.9)
+
+Optional; everything can be set in Settings → Alert delivery → Event publishing (MQTT) instead —
+see [ALERTS.md](ALERTS.md#event-publishing-mqtt). **Settings win over the environment as a whole**:
+once the card has been saved, these variables are ignored (not merged field by field). An invalid
+value is not used, and System health shows `alerts.mqtt` critical (`mqtt_env_invalid`).
+
+| Variable | Role |
+|---|---|
+| `WEBTERM_MQTT_ENABLED` | `1` turns publishing on from the environment — honoured only while no settings row exists, never through a restore hold, and never written by `--with-mqtt` (an Owner enables publishing in Settings) |
+| `WEBTERM_MQTT_URL` | `mqtts://host[:port]` (port default 8883); no user, path, query or fragment; `mqtt://` is refused |
+| `WEBTERM_MQTT_USERNAME` | the broker account (≤ 128 characters) |
+| `WEBTERM_MQTT_PASSWORD` | its password — prefer `WEBTERM_MQTT_PASSWORD_FILE` (a value here lands in the container's `Config.Env`) |
+| `WEBTERM_MQTT_PASSWORD_FILE` | a path **inside the container** holding the password, re-read at every connection (for example a file you put in `secrets/mqtt-client/`, mounted at `/run/webterm-mqtt`) |
+| `WEBTERM_MQTT_CA_FILE` | a PEM bundle (1–16 certificates, ≤ 64 KiB) that **replaces** the system trust store, for a broker with a private CA |
+| `WEBTERM_MQTT_PREFIX` | the topic prefix, 1–3 segments of `a-z 0-9 _ -` (default `evershell`) |
+| `WEBTERM_MQTT_NAME` | the name in the `status` payload (default: the host of `WEBTERM_PUBLIC_URL`, only while host names are published) |
+
+The bundled broker (`deploy.sh --with-mqtt`) needs none of these: its client files live in
+`secrets/mqtt-client/` (mounted read-only at `/run/webterm-mqtt`) and Settings offers it as **Bundled
+broker** — see [deploy/mosquitto/README.md](../deploy/mosquitto/README.md). `COMPOSE_PROFILES` is a
+comma-separated set: `authentik,mqtt` runs both optional services.
+
 ### Port forwarding
 
 | Variable | Role |

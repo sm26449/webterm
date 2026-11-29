@@ -9,6 +9,44 @@ back.
 
 ## [Unreleased]
 
+### Added
+- **Event publishing over MQTT** (Settings → Alert delivery → *Event publishing (MQTT)*). Email,
+  webhook and the bell are made for people; Home Assistant, Node-RED, Klopot or a script need the
+  alert state as data they can rely on. EverShell now publishes it to an MQTT 5 broker: one retained
+  **snapshot** of everything that is bad right now (hosts offline, System health, backups,
+  certificates), refreshed every 60 s and expiring after 3 minutes, so a consumer can tell
+  "recovered" (gone from a fresh, complete snapshot) from "EverShell went quiet" (stale); the
+  **security and account events** one by one; and a **status** with a Last Will. TLS only, off by
+  default, and only an Owner can turn it on; every change asks for re-authentication and is
+  announced as a security change, because silencing or redirecting alerts is what an attacker
+  wants. EverShell never reads from the broker, so nothing published by others can mislead it.
+  Host names are published by default (verbatim — an email- or IP-shaped host name goes out as is),
+  emails and client IPs only if you switch them on; switches per family and per event kind apply
+  at once. Docs: [ALERTS.md](docs/ALERTS.md#event-publishing-mqtt).
+- **A bundled broker, if you have none:** `deploy.sh --with-mqtt` / `install.sh --with-mqtt` adds a
+  Mosquitto container with its own CA, TLS on 8883 and three accounts each bound to its client id
+  (EverShell may only publish, consumers may only read), on internal networks with no published
+  port and no Traefik labels. It only prepares the broker: publishing stays off until an Owner
+  enables it in Settings. Rotating its passwords takes effect without touching Settings, because
+  the app re-reads the provisioned files at every connection.
+  [deploy/mosquitto/README.md](deploy/mosquitto/README.md).
+- **A restored or moved instance never publishes as the original.** After a restore, a migration to
+  a master key or a move to another address, publishing is held (nothing connects, not even a
+  test) until an Owner decides whether this instance *replaces the original* or is a *separate
+  copy*, which gets its own identity and starts with publishing off. Two instances writing the same
+  snapshot would otherwise silently overwrite each other's truth.
+- **Moving to another broker retires the old one** with a final snapshot and status; when that is
+  impossible, Settings keeps showing the old destination with the clean-up command until you
+  dismiss it, so a consumer is never left trusting a destination nobody updates.
+- System health: `alerts.mqtt`, with every message and its action in
+  [RUNBOOK.md](docs/RUNBOOK.md#event-publishing-mqtt-alertsmqtt).
+
+### Changed
+- `COMPOSE_PROFILES` is now treated as a set by `deploy.sh` and `install.sh`: `--with-authentik`
+  used to overwrite it with `authentik`, which would have dropped any other optional service.
+- Granting Owner-level permissions to a role that accounts already hold shows, in the in-app
+  history, the role and the number of accounts in your language (it showed English text).
+
 ## [3.8.2] — 2026-11-28 · agent (61)
 
 ### Fixed

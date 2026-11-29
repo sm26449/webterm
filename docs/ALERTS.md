@@ -11,6 +11,11 @@ Every alert is **also kept in the app**, whether or not a channel is configured:
 next to the sidebar search shows the unread count and opens the history (see
 [In-app history and per-event preferences](#in-app-history-and-per-event-preferences)).
 
+A third, optional destination is a machine one: **event publishing over MQTT** (3.9) puts the
+current alert state and the security events on an MQTT broker for Home Assistant, Node-RED,
+[Klopot](design/KLOPOT-MQTT-INPUT.md) or your own scripts — see
+[Event publishing (MQTT)](#event-publishing-mqtt).
+
 Alerts are deliberately **rare**. There is no email per failed login (that would be a
 mail-bombing vector) — only the signals worth reading, each throttled so a persistent
 condition stays one message, not a stream.
@@ -216,6 +221,136 @@ account API): `GET /api/alerts?limit=&before=&unread=` (each item also carries `
 `POST /api/alerts/read` (`{"ids": [..]}` or `{"all": true}`), `DELETE /api/alerts`,
 `GET` / `POST /api/alerts/prefs` (`{"prefs": {"host_offline": {"email": false, "inapp": true}}}`).
 Clearing and preference changes are in the audit log; marking as read is not (noise).
+
+## Event publishing (MQTT)
+
+**Settings → Alert delivery → Event publishing (MQTT)** (3.9). Off by default. It publishes to an
+**MQTT 5** broker over **TLS only** (`mqtts://`, certificate verification always on), and EverShell
+**never reads anything back**: it never subscribes, so nothing a broker or another client sends can
+change what EverShell believes. Design: [design/EVENT-PUBLISHING.md](design/EVENT-PUBLISHING.md);
+the Klopot consumer: [design/KLOPOT-MQTT-INPUT.md](design/KLOPOT-MQTT-INPUT.md); the payload schema:
+[design/evershell-mqtt-v1.schema.json](design/evershell-mqtt-v1.schema.json).
+
+### What is published
+
+Three topics under `<prefix>/<id>/` (prefix default `evershell`, up to 3 segments; `<id>` is this
+deployment's id, shown in the card):
+
+| Topic | Retained | What |
+|---|---|---|
+| `…/snapshot` | yes, **expires after 180 s** | every condition that is bad right now (hosts offline, System health, backups local and off-host, TLS certificates), with per-family coverage. Republished on every change and every 60 s. |
+| `…/events/<kind>` | no, QoS 1 | one-shot security and account events (table below), each with an `eid` for de-duplication |
+| `…/status` | yes, with a Last Will | `online` / `offline` (reason `shutdown`, `retired` or `lwt`) — informational only |
+
+How a consumer should read it: a condition **absent from a fresh snapshot whose family is
+`observed` and `complete` has recovered**. An expired or missing snapshot means *stale* — never
+*recovered*. A family that is not complete (still starting, over the 1 000-condition cap, a
+producer stalled) closes nothing. Switching a family off closes nothing either: what a consumer
+shows stays open until a person closes it.
+
+Events (the switches in the card; the default is the *On* column):
+
+| Kind | Category | On by default |
+|---|---|---|
+| `agent_relocation` — an agent's token used from another machine | security | yes |
+| `host_enrolled` | security | yes |
+| `admin_change` — instance security changes (accounts, roles, tokens, Owner grants, MQTT settings…) | security | yes |
+| `ssh_key` — a deploy key installed or revoked | security | yes |
+| `host_key_changed` — an SSH host key did not match (connection refused) | security | yes |
+| `lockout` — an IP locked out after failed sign-ins | security | yes |
+| `new_login`, `session_attach` | account | yes |
+| `account_change` — password, 2FA, passkeys of an account | account | yes |
+| `replay_link` (created) | account | yes |
+| `replay_opened`, `host_unlocked` | account | no |
+| `agent_ip_change` | hosts | no |
+| `update_refused` — an agent refused an update | hosts | yes |
+| `signing_locked` — the signing key is locked, agents are not updating | gateway | yes |
+
+`events/test` (the **Test publish** button) and `events/events_lost` (how many events could not be
+delivered, by reason) are always on.
+
+**Never published:** secrets, credentials, terminal content, remote error text or raw User-Agents.
+Personal data only by choice, with three **metadata switches**:
+
+- **Host and certificate names** (on by default). While on, host names are published **exactly as
+  they are**: a host named like an email address or an IP address goes out as it is. Off: ids only,
+  titles say "host 12", links are empty.
+- **Account emails** (off by default): off means the event carries the user id only.
+- **Client IP addresses** (off by default): sign-in, lockout, enrollment source, replay.
+
+Always published, whatever the switches: the deployment id, incarnations, host / user / link ids,
+check ids, certificate-name hashes, the agent instance, SSH key and host-key fingerprints, event ids
+and versions.
+
+**What a switch change cannot take back.** A change applies to everything rendered after it:
+queued events, the next snapshot (within a second) and the next status. It cannot unsend packets
+already in flight, the retained snapshot and status until they are rewritten (a disconnected
+instance's old snapshot expires within the 180 s lease; the old status stays until the next
+connection), events consumers already received, queued or stored, or the Will of the current
+connection (it never carries a name or an address).
+
+### Setting it up
+
+1. **Choose a broker.**
+   - **The bundled broker**: `sudo ./deploy.sh --with-mqtt` (or `install.sh … --with-mqtt`)
+     prepares a Mosquitto container with its own CA and three bound accounts —
+     [deploy/mosquitto/README.md](../deploy/mosquitto/README.md). In the card, choose
+     **Bundled broker**: nothing is copied into the database, the files are re-read at every
+     connection.
+   - **Your own broker**: choose **Custom broker** and enter the `mqtts://host[:port]` URL, the
+     account and, for a private certificate, the CA bundle (it replaces the system trust store). The
+     account needs to **publish with retain** on `<prefix>/<id>/#` (MQTT 5, QoS 1, Message Expiry)
+     and nothing else; the card shows the ACL lines to paste. A Mosquitto file ACL cannot bind the
+     client id `evershell-<id>` to the account; Dynamic Security (and most commercial brokers) can.
+2. **Turn on *Publish events* and save.** Only an **Owner** can turn publishing on. Every change
+   (including turning it off and every switch) asks you to re-authenticate and is audited and
+   announced as a security change, because silencing alerts or redirecting them is an attacker's goal.
+3. **Test publish** sends one `events/test` and waits up to 5 s for the broker's acknowledgement
+   (*not authorized* means the account may not publish on that prefix and id).
+
+The card shows the connection state and the live `alerts.mqtt` result of System health, the
+snapshot (sequence, size, conditions, unknown, last PUBACK), families not yet complete, queued and
+lost events, the broker certificate's expiry, the **deployment id** and the **current
+incarnation** (copy both somewhere: a restore elsewhere asks for the incarnation).
+
+**Reconnect** appears after a *client id collision*: another EverShell connected with this
+deployment's client id. EverShell stops reconnecting (so two instances do not keep displacing each
+other) until an Owner has stopped the other one and clicks Reconnect.
+
+**Changing the destination.** Moving to another broker, prefix or id, or turning publishing off,
+first **retires** the old destination: a final `retired` snapshot and an `offline, retired` status.
+If that is not possible (old broker unreachable, credentials gone), the card lists the old
+destination as *not retired* — also when publishing is off — with the command that clears its
+retained status; dismiss it once you have cleaned up. Until the lease runs out, that broker's
+consumers see the last snapshot; then *stale*, never *recovered*. One change at a time: while a
+retirement is running, connection saves answer "still being retired" (the switches still save).
+
+### Restores, copies and migrations
+
+A restored or moved database must not publish as the original. After **any applied restore**, a
+start under **another installation id** (for example after [migrating a legacy volume to a master
+key](INSTALL.md#encryption-at-rest)) or under **another public address**, publishing is **held**:
+nothing connects, not even a test, and `alerts.mqtt` is critical on the other channels. The card
+shows the reasons and asks an Owner (re-authentication required):
+
+- **Replaces the original** — confirm that the original instance has stopped for good, and enter its
+  *current incarnation* if you have it (16 hex characters, from its card or from Klopot). Consumers
+  adopt the new incarnation after a one-lease quarantine (3 minutes); without it they show a
+  conflict until their operator adopts it. Normal after an in-place migration or a host move.
+- **Separate copy** — a new deployment id, publishing **off**, the inherited broker credentials and
+  pending retirements wiped. The original's topics are left alone. With the bundled broker, the
+  broker refuses the copy until it is re-provisioned for the new id (the card shows the command).
+
+The card suggests one (*copy* when the address changed) and never decides for you.
+
+### Health
+
+`alerts.mqtt` in System health is critical when publishing is on but held, disconnected for more
+than 5 minutes, refused by the broker, in collision, or the bundled broker's files are missing or
+moved; it warns for an old destination not retired, families incomplete for 10 minutes, event
+losses, a broker certificate expiring within 30 days. Every message and what to do:
+[RUNBOOK.md](RUNBOOK.md#event-publishing-mqtt-alertsmqtt). Environment variables:
+[CONFIGURATION.md](CONFIGURATION.md#event-publishing-mqtt-39).
 
 ## Configuration via environment
 

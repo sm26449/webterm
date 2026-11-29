@@ -398,6 +398,39 @@ To make room: delete old archives in `WEBTERM_BACKUP_DIR` (or lower `WEBTERM_BAC
 the `.keep` / old snapshot files in Settings → Backup. Disk usage per backup:
 [INSTALL.md → Backup sizes and disk space](INSTALL.md#backup-sizes-and-disk-space).
 
+<a id="event-publishing-mqtt-alertsmqtt"></a>
+## Event publishing (MQTT): `alerts.mqtt`
+
+System health's **Event publishing (MQTT)** check (`alerts.mqtt`, 3.9) is delivered on every channel
+except MQTT itself. It says nothing while publishing is off — except for an old destination that was
+not retired. Each message, and what to do (the card is Settings → Alert delivery → Event publishing
+(MQTT); background: [ALERTS.md](ALERTS.md#event-publishing-mqtt)):
+
+| Message (`health.msg.*`) | Level | What to do |
+|---|---|---|
+| `mqtt_held` — held after a restore or a move | critical | Decide in the card: *replaces the original* (the original has stopped for good; enter its incarnation if you have it) or *separate copy*. Normal after a restore, a host move or a [legacy → master key migration](INSTALL.md#encryption-at-rest) (choose *replaces* for an in-place migration). Nothing connects until then. |
+| `mqtt_receipt_unreadable` | critical | `DATA_DIR/restore-receipt.json` (inside the data volume, `/data/restore-receipt.json` in the container) cannot be read, so no decision can bind to it. Stop the app, inspect the file, remove it as the install's owner (`docker compose run --rm --no-deps --entrypoint sh app -c 'ls -l /data/restore-receipt.json; rm /data/restore-receipt.json'`), start the app and decide in the card. |
+| `mqtt_receipt_unlink` | warning | The decision is stored but the receipt could not be deleted; the next start completes it. If it persists, check the data volume's free space and permissions. |
+| `mqtt_env_invalid` — the `WEBTERM_MQTT_*` configuration is invalid (`{code}`) | critical | Fix the variable named by the code ([CONFIGURATION.md](CONFIGURATION.md#event-publishing-mqtt-39)) and redeploy, or configure publishing in the card (Settings win over env as a whole). |
+| `mqtt_managed_missing` — the bundled broker's client files are missing or invalid | critical | Check `secrets/mqtt-client/` in the install directory (`url`, `username`, `password`, `ca.pem`, `id`; dir 0700, files 0400, owner 10001). Missing: `sudo ./deploy.sh --with-mqtt`; damaged: restore them from your secrets backup ([deploy/mosquitto/README.md](../deploy/mosquitto/README.md)). |
+| `mqtt_managed_moved` — the files name another broker than the one saved | critical | Someone changed `secrets/mqtt-client/url`. If intended, an Owner saves *Bundled broker* again in the card: the old destination is then listed as not retired (clean it up by hand). If not, put the file back. |
+| `mqtt_supervisor_down` | critical | The connection supervisor stopped. Restart the app (`docker compose restart app`); if it recurs, collect `docker compose logs app \| grep mqtt` and report it. |
+| `mqtt_collision` — another EverShell publishes as this deployment | critical | Two instances share a deployment id (a copy that was never decided, or a raw copy of the volume). Stop the other one (or decide *separate copy* there), then an Owner clicks **Reconnect** in the card. |
+| `mqtt_status_refused` / `mqtt_snapshot_refused` — the broker refuses EverShell's publish | critical | The account may connect but not publish on `<prefix>/<id>/#` with retain. Fix the broker's ACL (the card prints the lines); with the bundled broker, check the prefix is `evershell` and the id matches the provisioned one. |
+| `mqtt_snapshot_limit` — the broker's maximum packet size cannot hold an empty snapshot | critical | Raise the broker's `max_packet_size` (the bundled broker uses 512 KiB). Nothing is published until then. |
+| `mqtt_lineage_failed` — this process's incarnation cannot be stored | critical | The database is not writable (disk full, read-only volume). Fix the volume and restart; EverShell never publishes without a durable incarnation. |
+| `mqtt_refused` — the broker refuses the connection (`{code}`) | critical | `tls_verify`: the certificate does not match the name or the CA (upload the right CA bundle; for the bundled broker, `mqtt-provision --renew-cert`). `connack_refused`: wrong account or password, or a client id the account may not use (Dynamic Security binds it). `credentials_missing`: the stored password cannot be decrypted, or a `_FILE` is unreadable — enter it again. `address_refused`: the broker resolves to a refused address (loopback, link-local, metadata). `broker_retain` / `broker_qos` / `broker_limit`: the broker lacks retain, QoS 1 or limits EverShell needs (MQTT 5 required). `config_invalid`: re-save the card. Retries every 5 minutes. |
+| `mqtt_disconnected` — disconnected for `{minutes}` min (`{code}`) | critical | The broker is unreachable (`timeout`, `dns`, `connect`, `connection_lost`, `connack_timeout`). Check the broker is up (`docker compose ps mosquitto` for the bundled one) and reachable from the app; consumers see stale data meanwhile, never a recovery. |
+| `mqtt_connect_stuck` | warning | A connection attempt has been stuck over a minute (usually DNS). Check the app's resolver (`WEBTERM_DNS1/2`); no new attempt starts until it returns. |
+| `mqtt_not_retired` — `{count}` old destination(s) were not retired | warning | For each one, the card shows the command that clears its retained status (`mosquitto_pub … -r -n -t <prefix>/<id>/status`; the old snapshot expires by itself within 3 minutes). Run it against that broker, then **Dismiss** in the card. Shown even with publishing off. |
+| `mqtt_handoff_blocked` — a retirement belongs to another deployment id | warning | A retirement restored with a database never runs here. An Owner discards it in the card after cleaning the old destination by hand, if it is still yours. |
+| `mqtt_incomplete` — the snapshot has been incomplete for 10 minutes (`{families}`) | warning | A producer is not reporting (agents offline at start, a stalled backup or certificate scan, over 1 000 conditions). Consumers close nothing for those families meanwhile. Check System health for the family named. |
+| `mqtt_cert_expiring` — the broker certificate expires in `{days}` day(s) | warning | Bundled broker: `mqtt-provision --renew-cert` and restart `mosquitto` ([deploy/mosquitto/README.md](../deploy/mosquitto/README.md)). External: renew it on the broker. |
+| `mqtt_unclean_stop` | warning | The previous stop was not clean (a crash or `docker kill`): events queued at that moment were lost uncounted. Nothing to fix; it clears at the next clean stop. |
+| `mqtt_kinds_unreadable` | warning | The stored event-kind switches cannot be read, so no event kind is published. Open the card and **Save what is published**. |
+| `mqtt_events_lost` — `{count}` event(s) not delivered in 24 h (`{reasons}`) | warning | `queue_full` / `rate_limited`: a burst, or the broker was down for long; `expired`: the broker was unreachable for over a day; `route_changed`: the destination moved; `held`: publishing was held or in collision; `rejected` / `too_large`: the broker refused them (ACL, packet size); `field_rejected` / `scrub_hit`: a value failed its type check and was blanked or dropped; `shutdown`: left queued at a clean stop. Consumers also receive an `events_lost` event. |
+| `mqtt_ok` | ok | Connected. |
+
 ## Disaster recovery (tested, not assumed)
 
 Full drill verified (v1.0.29): live backup → total deletion of DB + vault key
