@@ -229,6 +229,15 @@ without a sensitive action** on that host and, however active you are, **1 hour*
 factor was presented. Logging out or changing your password closes all windows. A passkey
 grant itself must be used within 120 s.
 
+**For API clients: the factor never goes in the URL** (since 3.9.1). Open the window with
+`POST /api/hosts/{id}/stepup` and the factor in the JSON body (`stepup_grant`, `stepup_totp`),
+then call the host's routes; routes that take a JSON body also accept the factor in that body.
+Read routes (`GET …/sessions`, `GET …/forwards`, `GET …/connections`) and `DELETE` routes pass
+only through an open window. Any `/api/` request that carries `password`, `current_password`,
+`new_password`, `passphrase`, `totp`, `stepup_password`, `stepup_totp` or `stepup_grant` in its
+query string is refused with **400** `auth.credentialsInUrl`, because a URL ends up in proxy
+access logs and browser history.
+
 **Terminals lock when idle.** A terminal on a 2FA host locks after
 `WEBTERM_IDLE_LOCK_SECS` seconds (default 300; `0` turns it off) without input, hides its
 scrollback, and asks for a factor again to unlock.

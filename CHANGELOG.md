@@ -9,6 +9,18 @@ back.
 
 ## [Unreleased]
 
+### Security
+- **Passwords, 2FA codes and step-up grants are no longer accepted in the URL.** Seven routes (the
+  host's session history, port-forward list / probe / delete, database-connection list / delete,
+  deploy-key delete) read the step-up factor from the query string. A script that used that put the
+  account password or a TOTP code in the URL, where proxy access logs and browser history keep it.
+  The web UI never did this: it opens the host's step-up window first. Those routes now pass only
+  through an open step-up window (`POST /api/hosts/{id}/stepup`, factor in the JSON body), and any
+  `/api/` request with `password`, `current_password`, `stepup_password`, `stepup_totp`,
+  `stepup_grant` or a similar name in its query string is refused with **400**
+  `auth.credentialsInUrl` before any route runs. A test now fails the build if a route ever takes
+  such a parameter from the query string again.
+
 ## [3.9.0] — 2026-11-29 · agent (61)
 
 ### Added

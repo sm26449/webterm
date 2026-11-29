@@ -488,13 +488,12 @@ async def deploy_key_verify(host_id: int, body: DeployKeyIn, request: Request,
 
 
 @router.delete("/api/hosts/{host_id}/deploy-key")
-async def deploy_key_delete(host_id: int, request: Request, stepup_grant: str = "",
-                            stepup_password: str = "", stepup_totp: str = "", user=Depends(authz.perm('deploykey.manage', host='host_id'))):
+async def deploy_key_delete(host_id: int, request: Request, user=Depends(authz.perm('deploykey.manage', host='host_id'))):
     """Şterge cheia de pe hostul SURSĂ (fişiere + evidenţă). Refuză cât timp există deploy-uri
     active: altfel rămân uşi deschise pe ţinte fără nicio urmă în inventar — revocă-le întâi."""
     host = await _dk_agent_host(host_id)
     key = await _dk_key_row(host_id)
-    await stepup.require_host_stepup(host_id, user, stepup_grant, stepup_password, stepup_totp)
+    await stepup.require_host_stepup(host_id, user)
     # doar deploy-urile pe ţinte care ÎNCĂ există blochează ştergerea: o ţintă scoasă din flotă
     # nu mai e revocabilă de aici oricum (rândul orfan a stat vizibil în UI drept avertisment),
     # altfel cheia devenea de neşters pentru totdeauna

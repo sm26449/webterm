@@ -3737,12 +3737,12 @@ def _validate_connection(body: ConnectionIn) -> None:
 
 
 @router.get("/api/hosts/{host_id}/connections")
-async def list_connections(host_id: int, stepup_grant: str = "", stepup_password: str = "", stepup_totp: str = "",
+async def list_connections(host_id: int,
                            user=Depends(authz.perm('toolbox.use', host='host_id'))):
     # Aceeaşi poartă ca `list_forwards`: lista arată `target_host:target_port`, user, dbname şi
     # motor pentru fiecare bază de pe host — harta internă a datelor. Create/patch/delete pe
     # aceeaşi resursă cereau step-up; citirea o dădea gratis unui cookie furat (audit 2026-10-04).
-    await stepup.require_host_stepup(host_id, user, stepup_grant, stepup_password, stepup_totp)
+    await stepup.require_host_stepup(host_id, user)
     rows = await db.fetchall("SELECT * FROM connections WHERE host_id=? ORDER BY label", host_id)
     return {"connections": [_connection_json(r) for r in rows]}
 
@@ -3799,9 +3799,8 @@ async def update_connection(host_id: int, conn_id: int, body: ConnectionIn,
 
 
 @router.delete("/api/hosts/{host_id}/connections/{conn_id}")
-async def delete_connection(host_id: int, conn_id: int, stepup_grant: str = "",
-                            stepup_password: str = "", stepup_totp: str = "", user=Depends(authz.perm('toolbox.manage', host='host_id'))):
-    await stepup.require_host_stepup(host_id, user, stepup_grant, stepup_password, stepup_totp)   # H1 (audit v53)
+async def delete_connection(host_id: int, conn_id: int, user=Depends(authz.perm('toolbox.manage', host='host_id'))):
+    await stepup.require_host_stepup(host_id, user)   # H1 (audit v53)
     await db.execute("DELETE FROM connections WHERE id=? AND host_id=?", conn_id, host_id)
     return {"ok": True}
 
@@ -4956,13 +4955,12 @@ async def list_sessions(request: Request,
 
 @router.get("/api/hosts/{host_id}/sessions")
 async def host_sessions(host_id: int, limit: int = 200, offset: int = 0,
-                        stepup_grant: str = "", stepup_password: str = "", stepup_totp: str = "",
                         user=Depends(authz.perm(('session.watch', 'recording.view'), host='host_id'))):
     """Complete session history for one host (active + closed), paginated — used
     by the host page so it isn't limited by the global recent-closed window."""
     # meta-leak: titlurile/istoricul sesiunilor de pe un host 2FA cer step-up, ca restul citirilor
     # de host (fs/services/deploy-key). Fără 2FA pe host → no-op.
-    await stepup.require_host_stepup(host_id, user, stepup_grant, stepup_password, stepup_totp)
+    await stepup.require_host_stepup(host_id, user)
     limit = max(1, min(limit, 500))
     rows = await db.fetchall(
         "SELECT * FROM sessions WHERE host_id=? ORDER BY created DESC LIMIT ? OFFSET ?",

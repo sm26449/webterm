@@ -263,7 +263,7 @@ async def proxy_forward_http(request: Request, host_id: int, thost: str,
 # Pe FORWARD-ID: folosește ținta STOCATĂ (declarată de admin), nu un host:port din
 # URL — fără suprafață SSRF de „probează orice".
 @router.get("/api/forwards/{fid}/probe")
-async def forward_probe(fid: int, stepup_grant: str = "", stepup_password: str = "", stepup_totp: str = "",
+async def forward_probe(fid: int,
                         user=Depends(authz.perm('forward.use', host='fid'))):
     # `enabled=0` era ignorat aici: butonul „Oprit" din UI e singura pârghie de „taie accesul
     # acum", iar pe calea HTTP funcţiona (404). Pe telnet şi pe probă, sesiunea se deschidea şi
@@ -274,7 +274,7 @@ async def forward_probe(fid: int, stepup_grant: str = "", stepup_password: str =
     # Proba spune dacă un port e deschis în reţeaua host-ului — un oracol de recunoaştere,
     # aceeaşi clasă cu restul acţiunilor de host. Fără gard, un cookie furat putea scana
     # ţinte pe un host cu 2FA fără să creeze nimic.
-    await stepup.require_host_stepup(row["host_id"], user, stepup_grant, stepup_password, stepup_totp)
+    await stepup.require_host_stepup(row["host_id"], user)
     conn = await _ensure_forward_source(row["host_id"])
     if conn is None:
         raise ApiError(409, "forward.hostOffline", "the host is offline (or an SSH host that needs an open session)")
@@ -515,13 +515,12 @@ def _forward_json(row) -> dict:
 
 
 @router.get("/api/hosts/{host_id}/forwards")
-async def list_forwards(host_id: int, request: Request, stepup_grant: str = "",
-                        stepup_password: str = "", stepup_totp: str = "",
+async def list_forwards(host_id: int, request: Request,
                         user=Depends(authz.perm('forward.use', host='host_id'))):
     # Lista arată `target_host:target_port` pentru fiecare tunel — exact informaţia pentru care
     # s-a pus step-up pe probă („ce port intern e deschis"). Create/patch/delete/probe/telnet îl
     # cereau toate; lista o dădea gratis, deci gardul era ocolibil prin simpla citire.
-    await stepup.require_host_stepup(host_id, user, stepup_grant, stepup_password, stepup_totp)
+    await stepup.require_host_stepup(host_id, user)
     rows = await db.fetchall(
         "SELECT * FROM port_forwards WHERE host_id=? ORDER BY created", host_id)
     out = [_forward_json(r) for r in rows]
@@ -620,14 +619,14 @@ async def update_forward(fid: int, body: ForwardPatch,
 
 
 @router.delete("/api/forwards/{fid}")
-async def delete_forward(fid: int, stepup_grant: str = "", stepup_password: str = "", stepup_totp: str = "",
+async def delete_forward(fid: int,
                          user=Depends(authz.perm('forward.manage', host='fid'))):
     row = await db.fetchone("SELECT host_id FROM port_forwards WHERE id=?", fid)
     if not row:
         return {"ok": True}                     # idempotent: deja nu există
     # ştergerea nu deschide acces, dar e o schimbare de configurare a unui host cu 2FA —
     # şi, mai practic, cine poate şterge poate re-crea imediat cu altă ţintă
-    await stepup.require_host_stepup(row["host_id"], user, stepup_grant, stepup_password, stepup_totp)
+    await stepup.require_host_stepup(row["host_id"], user)
     await db.execute("DELETE FROM port_forwards WHERE id=?", fid)
     # Biletul e semnat pe SLUG, iar `_unique_slug` recicla slug-ul unui forward şters: un bilet
     # vechi (emis pentru altă ţintă) redevenea valid pe forward-ul nou cu acelaşi nume. Verificat:

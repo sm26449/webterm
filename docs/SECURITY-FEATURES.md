@@ -24,7 +24,9 @@ account with neither a passkey nor TOTP is told to enrol one before it can open 
 [HOSTS.md](HOSTS.md#require-2fa-step-up)). Since 3.5.15 every route that accepts an inline
 step-up (`stepup_grant` / `stepup_password`) also accepts `stepup_totp`, so a TOTP-only account
 can step up inline too, and the lock overlay names the factor it will ask for (passkey,
-authenticator code, SSO) instead of always saying "passkey". The WebSocket Origin check compares scheme, host and
+authenticator code, SSO) instead of always saying "passkey". Since 3.9.1 the factor travels only in a JSON body, never in the URL: a request with a password,
+TOTP code or step-up grant in its query string is refused (400 `auth.credentialsInUrl`) before
+any route runs, so it cannot end up in a proxy's access log. The WebSocket Origin check compares scheme, host and
 port (an `http://` page on the same name is not our `https://` origin). An optional **command guardrail**
 (Settings → Security policy): regex rules that require **confirmation** or **block**
 dangerous commands at Enter (e.g. `rm -rf`, `mkfs`) — editable, and enforced on the

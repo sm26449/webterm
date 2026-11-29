@@ -398,8 +398,23 @@ _AUDIT_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 
 
 @app.middleware("http")
+async def no_credentials_in_url(request: Request, call_next):
+    # Parola / codul TOTP / grantul de step-up în query string ajung în jurnalele de acces ale
+    # proxy-urilor. O singură poartă pentru TOATE rutele /api/, nu câte un if pe rută: o rută nouă
+    # care uită regula e prinsă aici, iar `tests/no_creds_in_url_test.py` interzice semnăturile.
+    # Înregistrat ÎNAINTEA lui `audit_log` (deci în interiorul lui), ca refuzul să apară în jurnal
+    # (doar calea, fără query); `forward_router` rămâne în exterior, deci aplicaţiile de pe
+    # subdomeniile de forward (ex. Grafana, cu propriul /api/) nu trec pe aici.
+    try:
+        security.refuse_credentials_in_url(request)
+    except ApiError as e:
+        return await _api_error_handler(request, e)
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def audit_log(request: Request, call_next):
-    # Cel mai INTERIOR middleware (înregistrat primul): cererile către subdomeniile de
+    # Cel mai INTERIOR middleware după `no_credentials_in_url`: cererile către subdomeniile de
     # forward sunt scurtcircuitate mai sus de `forward_router`, deci aplicația de pe host
     # nu ne umple jurnalul cu propriile ei /api/*.
     resp = await call_next(request)

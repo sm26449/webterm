@@ -129,8 +129,15 @@ async def main():
         r = await c.post(f"/api/hosts/{gated}/stepup", json={"stepup_password": "gresita"})
         check("/stepup cu parola GREŞITĂ → acelaşi 403 (fără oracol de parolă)",
               r.status_code == 403 and _code(r) == "stepup.needsFactor", r.text[:160])
+        # 3.9.1: credenţialele în URL sunt refuzate explicit (400), înainte de orice rută —
+        # nu „tot needsFactor": parola nu ajunge nici măcar să fie verificată.
         r = await c.get(f"/api/hosts/{gated}/sessions?stepup_password={PW}")
-        check("o acţiune de host cu parola în query → tot needsFactor",
+        check("o acţiune de host cu parola în query → 400 auth.credentialsInUrl",
+              r.status_code == 400 and _code(r) == "auth.credentialsInUrl", r.text[:160])
+        check("…valoarea parolei NU apare în răspuns", PW not in r.text, r.text[:160])
+        check("…şi nicio fereastră de step-up deschisă", not security.stepup_window_is_open(uid, gated))
+        r = await c.get(f"/api/hosts/{gated}/sessions")
+        check("…fără query, fără fereastră → tot needsFactor (codul pe care UI-ul îl tratează)",
               r.status_code == 403 and _code(r) == "stepup.needsFactor", r.text[:160])
         check("stepup.require_fresh_factor pe ţintă 2FA (unlock/deploy) → needsFactor",
               await _raises_code(stepup.require_fresh_factor(gated, await me(), "", PW))
@@ -187,7 +194,8 @@ async def main():
             ("POST", f"/api/hosts/{gated}/run", {"command": "true"}),
             ("POST", f"/api/hosts/{gated}/docker/action", {"container": "web", "action": "restart"}),
             ("POST", f"/api/hosts/{gated}/sessions", {}),
-            ("GET", f"/api/hosts/{gated}/forwards", None),
+            # GET /forwards nu mai citeşte factorul din query (3.9.1): trece doar prin fereastra
+            # deschisă de POST /stepup — verificat separat mai jos.
         ]
         for method, path, body in inline:
             for with_code in (False, True):
@@ -205,6 +213,19 @@ async def main():
                 else:
                     check(f"{method} {path.split(str(gated))[1]} fără factor → 403 stepup.totp",
                           r.status_code == 403 and _code(r) == "stepup.totp", "%s %s" % (r.status_code, r.text[:160]))
+        security._stepup_windows.clear()
+        await db.execute("UPDATE users SET totp_last_counter=0 WHERE id=?", uid)
+        r = await c.get(f"/api/hosts/{gated}/forwards", params={"stepup_totp": totp_mod.generate(secret)})
+        check("GET /forwards cu stepup_totp în query → 400 auth.credentialsInUrl",
+              r.status_code == 400 and _code(r) == "auth.credentialsInUrl", "%s %s" % (r.status_code, r.text[:160]))
+        check("…codul din URL nu deschide fereastra", not security.stepup_window_is_open(uid, gated))
+        r = await c.get(f"/api/hosts/{gated}/forwards")
+        check("GET /forwards fără fereastră → 403 stepup.totp",
+              r.status_code == 403 and _code(r) == "stepup.totp", "%s %s" % (r.status_code, r.text[:160]))
+        r = await c.post(f"/api/hosts/{gated}/stepup", json={"stepup_totp": totp_mod.generate(secret)})
+        r = await c.get(f"/api/hosts/{gated}/forwards")
+        check("GET /forwards după POST /stepup (fereastra) → 200", r.status_code == 200,
+              "%s %s" % (r.status_code, r.text[:160]))
         security._stepup_windows.clear()
         await db.execute("UPDATE users SET totp_last_counter=0 WHERE id=?", uid)
         r = await c.post(f"/api/hosts/{gated}/run", json={"command": "true", "stepup_totp": "000000"})

@@ -387,6 +387,33 @@ def client_ip_ws(ws) -> str:
     return ws.client.host if ws.client else "?"
 
 
+# Numele de parametri care poartă un factor sau o parolă. În URL ajung în jurnalele de acces ale
+# proxy-urilor (Traefik, nginx, uvicorn), în istoricul browserului şi în `Referer`. Niciun client
+# al nostru nu le trimite aşa (factorul merge în corpul JSON sau prin POST /stepup), deci un URL
+# care le poartă e un client greşit sau o încercare: refuzăm explicit, ca greşeala să se vadă
+# imediat în loc să „meargă" şi să lase parola prin loguri. Comparaţia e pe nume în litere mici
+# (fail closed: `Password=` e la fel de vizibil în log ca `password=`).
+CREDENTIAL_QUERY_PARAMS = frozenset({
+    "password", "current_password", "new_password", "passphrase",
+    "stepup_password", "stepup_totp", "stepup_grant", "totp",
+})
+
+
+def refuse_credentials_in_url(request: Request) -> None:
+    """400 `auth.credentialsInUrl` dacă o cerere /api/ poartă o credenţială în query string.
+    Mesajul numeşte doar parametrul, NICIODATĂ valoarea (nu o logăm, nu o întoarcem)."""
+    if not request.url.path.startswith("/api/"):
+        return
+    names = sorted({k.lower() for k in request.query_params.keys()} & CREDENTIAL_QUERY_PARAMS)
+    if names:
+        log.warning("refused credentials in the URL: %s %s param=%s",
+                    request.method, request.url.path, ",".join(names))
+        raise ApiError(400, "auth.credentialsInUrl",
+                       "credentials must not be sent in the URL; send them in the JSON body "
+                       "or open the step-up window with POST /api/hosts/{id}/stepup",
+                       vars={"param": names[0]})
+
+
 def _sso_max_age() -> float:
     """3.6.5: vârsta absolută maximă (secunde) a sesiunii unui cont legat de SSO; 0 = fără."""
     return float(config.OIDC_SESSION_MAX_HOURS or 0) * 3600
