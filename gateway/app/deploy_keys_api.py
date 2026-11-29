@@ -671,13 +671,20 @@ async def deploy_key_rotate(host_id: int, body: DeployKeyIn, request: Request,
         if not entry["ok"]:
             continue
         try:
-            await hostcmd.host_run(entry["target_host_id"], _dk_revoke_recipe(old_blob), timeout=20)
-            entry["old_removed"] = True
+            rr = await hostcmd.host_run(entry["target_host_id"], _dk_revoke_recipe(old_blob), timeout=20)
         except HTTPException as e:
             entry["old_removed"] = False
             entry["error"] = "old key still authorized: " + str(e.detail)
+            continue
+        # audit 2026-11-29 (Low): un `exit_code` ≠ 0 însemna „scos" în raport, deşi linia veche
+        # rămânea autorizată pe ţintă — exact ce o rotire trebuie să garanteze că nu se întâmplă
+        if rr.get("exit_code") == 0:
+            entry["old_removed"] = True
+        else:
+            entry["old_removed"] = False
+            entry["error"] = ("old key still authorized: " + (rr.get("stderr") or "the removal failed"))[:300]
     left_old = [{"target_host_id": e["target_host_id"], "target_name": e["target_name"]}
-                for e in results if not e["ok"]]
+                for e in results if not e["ok"] or not e.get("old_removed", False)]
     audit.detail(request, "deploy-key rotated on %s (%s → %s; %d/%d targets)"
                  % (host["name"], old_fp, newfp, len(landed), len(results)))
     return {"fingerprint": newfp, "public_key": newpub, "results": results,

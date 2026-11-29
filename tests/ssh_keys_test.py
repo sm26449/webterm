@@ -28,7 +28,7 @@ os.environ["WEBTERM_PUBLIC_URL"] = "http://localhost:8000"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gateway"))
 
 import httpx  # noqa: E402
-from app import api, config, core, db, security  # noqa: E402
+from app import api, config, core, db, deploy_keys_api, security  # noqa: E402
 from app import totp as totp_mod  # noqa: E402
 
 _ORIGIN = {"origin": os.environ["WEBTERM_PUBLIC_URL"]}
@@ -443,6 +443,23 @@ async def main():
                                    "stepup_password": PW})
             check("rotate/retry: redeploy pe ţinta revenită → ok + noua cheie pe ea",
                   r.json()["results"][0]["ok"] and newpub in ak_lines(homes["third"]), r.text)
+            # audit 2026-11-29 (Low): scoaterea cheii VECHI eşuează (exit ≠ 0) → raportul nu minte
+            real_recipe = deploy_keys_api._dk_revoke_recipe
+            deploy_keys_api._dk_revoke_recipe = lambda blob: "echo nu-pot >&2; exit 3"
+            try:
+                security.clear_stepup_for(uid)
+                r = await c.post(f"/api/hosts/{ids['bsrc']}/deploy-key/rotate", json={"stepup_password": PW})
+            finally:
+                deploy_keys_api._dk_revoke_recipe = real_recipe
+            body2 = r.json()
+            res2 = body2.get("results", [])
+            check("rotate: scoaterea cheii vechi eşuată → old_removed False (nu True), cu eroarea",
+                  r.status_code == 200 and res2 and all(x.get("ok") and x.get("old_removed") is False
+                                                          and "still authorized" in x.get("error", "") for x in res2),
+                  r.text[:300])
+            check("rotate: …şi ţintele apar în left_with_old_key",
+                  {x["target_host_id"] for x in body2.get("left_with_old_key", [])} == {x["target_host_id"] for x in res2},
+                  r.text[:300])
             # curăţenie: third nu mai e ţintă (politica de mai jos nu trebuie să vadă muchia)
             await c.post(f"/api/hosts/{ids['third']}/deploy-key/revoke",
                          json={"key_host_id": ids["bsrc"], "stepup_password": PW})

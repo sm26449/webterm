@@ -10,6 +10,9 @@ back.
 ## [Unreleased]
 
 ### Security
+- **Deploy-key rotation now reports a target where the old key could not be removed.** The
+  removal's exit code was not read, so a failed removal was shown as done while the old key
+  stayed authorized there; such targets are now listed under *still holding the old key*.
 - **API and sign-in responses are no longer kept in the browser cache** (`Cache-Control: no-store`
   instead of `no-cache`), so host lists, session data and transcripts do not stay on disk after
   signing out, and the Content-Security-Policy now limits form submissions to EverShell itself
