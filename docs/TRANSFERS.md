@@ -298,7 +298,10 @@ started it ends (sign-out, expiry), or, on a host with **Require 2FA**, one hour
 the step-up that authorised it without a newer step-up on that host. The row then shows
 *The copy was stopped: you no longer have access…* (`files.copyAccessRevoked`, `cancel_code` in
 `GET /api/fs/copy/{job_id}`), the audit log gets a `system:copy-guard` entry, and **Retry** checks
-every right again, so it is refused until access is back.
+every right again, so it is refused until access is back. If the check itself cannot run (for
+example the database is briefly locked), it is retried once; a second failure still stops the copy,
+but with its own message (`files.copyGuardError`: *the server could not re-check your access*), so
+it is not mistaken for a removed right.
 
 **Folders** (WebTerm 3.6, agent 58). The gateway walks the source tree with the agent's existing
 `fs_list`, before copying anything, so the total is known up front. It then creates the folders on

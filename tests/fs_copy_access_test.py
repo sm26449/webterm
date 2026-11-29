@@ -224,6 +224,39 @@ async def main():
     finally:
         fscopy.COPY_GUARD_EVERY = old_every
 
+    # ── 9. o eroare trecătoare a verificării (DB blocat) → reîncercată, copierea continuă ──
+    jid, job, agent = await start("e1.bin")
+    real_lost = job.guard.lost
+    fails = {"n": 1}
+
+    async def flaky():
+        if fails["n"] > 0:
+            fails["n"] -= 1
+            raise RuntimeError("database is locked")
+        return await real_lost()
+    job.guard.lost = flaky
+    authz.bump_epoch()
+    await asyncio.sleep(0.6)
+    b.write_gate.set()
+    await _settle(lambda: job.finished is not None)
+    j = fscopy.to_dict(job, True)
+    check("o singură eroare a verificării → reîncercată, job done",
+          j["state"] == "done" and fails["n"] == 0, str(j)[:200])
+
+    # ── 10. eroarea persistă → oprit (fail closed) cu cod DISTINCT files.copyGuardError ──
+    jid, job, agent = await start("e2.bin")
+
+    async def broken():
+        raise RuntimeError("database is locked")
+    job.guard.lost = broken
+    authz.bump_epoch()
+    await _settle(lambda: job.finished is not None)
+    b.write_gate.set()
+    j = fscopy.to_dict(job, True)
+    check("verificarea eşuează de două ori → cancelled cu files.copyGuardError (nu AccessRevoked)",
+          j["state"] == "cancelled" and j["cancel_code"] == "files.copyGuardError"
+          and not T.tmps(b), str(j)[:200])
+
     # ── 8. anularea omului rămâne fără motiv de gardă ──
     jid, job, agent = await start("c1.bin")
     r = await u.delete("/api/fs/copy/%s" % jid)

@@ -38,6 +38,7 @@ job-urile în curs: fişierele deja comise rămân, temp-ul celui în zbor e cur
 """
 import asyncio
 import base64
+import logging
 import posixpath
 import re
 import time
@@ -62,6 +63,9 @@ COPY_CANCEL_WAIT = 20.0              # cât aşteaptă DELETE curăţenia temp-u
 CONFLICT_MODES = ("skip", "overwrite", "rename")
 COPY_GUARD_EVERY = 10.0              # drepturile unui job în zbor se re-verifică cel puţin la atât (s)
 ACCESS_REVOKED = "files.copyAccessRevoked"   # motivul unui job oprit de gardă (≠ anularea omului)
+GUARD_ERROR = "files.copyGuardError"         # garda n-a putut verifica (ex. DB blocat): tot oprire
+COPY_GUARD_RETRY = 0.25                      # o a doua încercare a verificării, după atâtea secunde
+log = logging.getLogger("webterm")
 
 # extensii compuse: „backup.tar.gz" → „backup (1).tar.gz", nu „backup.tar (1).gz"
 _COMPOUND_EXT = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst")
@@ -239,7 +243,27 @@ class CopyGuard:
         return ""
 
 
-async def _revoke(job: CopyJob, detail: str) -> None:
+async def _check(job: CopyJob, g: "CopyGuard") -> tuple:
+    """(cod, motiv) — ("", "") = drepturile ţin. O excepţie a verificării (un DB blocat o clipă)
+    NU e o revocare: o reîncercăm o dată; a doua oară oprim tot (fail closed), dar cu un cod
+    distinct, ca omul să nu creadă că i s-a retras dreptul. Tipul excepţiei ajunge în log."""
+    for attempt in (0, 1):
+        try:
+            why = await g.lost()
+            return (ACCESS_REVOKED, why) if why else ("", "")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:                 # noqa: BLE001 — nu putem verifica
+            log.warning("fs copy %s: access check failed (%s), attempt %d", job.id, type(e).__name__,
+                        attempt + 1)
+            if attempt == 0:
+                await asyncio.sleep(COPY_GUARD_RETRY)
+                continue
+            return GUARD_ERROR, "the access check failed (%s)" % type(e).__name__
+    return GUARD_ERROR, "the access check failed"
+
+
+async def _revoke(job: CopyJob, detail: str, code: str = ACCESS_REVOKED) -> None:
     """Oprirea de către gardă = EXACT anularea omului (`cancel`): fişierele în zbor se opresc,
     temp-urile de pe destinaţie se şterg în `finally`-ul lor, ce e deja comis rămâne. Plus motivul
     şi un rând de audit. Idempotent."""
@@ -248,7 +272,7 @@ async def _revoke(job: CopyJob, detail: str) -> None:
     # întâi steagul (orice citire/scriere următoare îl vede în `_guard` şi se opreşte), apoi
     # auditul, abia apoi anularea task-ului: anularea opreşte şi gardianul, deci şi auditul lui
     job.cancelled = True
-    job.cancel_code, job.cancel_detail = ACCESS_REVOKED, detail
+    job.cancel_code, job.cancel_detail = code, detail
     try:
         await audit.record(time.time(), "system:copy-guard", "-", "COPY", "/api/fs/copy/%s" % job.id, 403,
                            "copy stopped: %s (%s → %s:%s)" % (detail, job.src_host_name,
@@ -269,14 +293,9 @@ async def _guard(job: CopyJob, force: bool = False) -> None:
         raise asyncio.CancelledError()
     if g is None or not (force or g.stale()):
         return
-    try:
-        why = await g.lost()
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:                     # noqa: BLE001 — nu putem verifica = nu continuăm
-        why = "the access check failed (%s)" % type(e).__name__
-    if why:
-        await _revoke(job, why)
+    code, why = await _check(job, g)
+    if code:
+        await _revoke(job, why, code)
         raise asyncio.CancelledError()
 
 
@@ -295,12 +314,9 @@ async def _watch(job: CopyJob) -> None:
         g = job.guard
         if g is None or job.finished is not None or job.cancelled:
             return
-        try:
-            why = await g.lost()
-        except Exception as e:                 # noqa: BLE001 — fail closed
-            why = "the access check failed (%s)" % type(e).__name__
-        if why:
-            await _revoke(job, why)
+        code, why = await _check(job, g)
+        if code:
+            await _revoke(job, why, code)
             return
 
 
