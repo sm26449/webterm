@@ -371,9 +371,11 @@ async def decide(decision: str, hold_rev: str, original_inc: str = "", on_decide
         return {"mqtt_id": mqtt_id, "decision": decision, "unlink_failed": unlink_failed}
 
 
-async def ensure_identity() -> str:
+async def ensure_identity(prefer: str = "") -> str:
     """The deployment id, created (with its binding, through the writer) the first time publishing
-    is enabled (§3.2). Refuses while held: a held instance never gets an identity of its own."""
+    is enabled (§3.2), or taken from the managed credential files (`prefer`) when the bundled broker
+    was provisioned first; an existing id always wins (a different managed id = a copy, §11.1).
+    Refuses while held: a held instance never gets an identity of its own."""
     async with WRITER.lock:
         cur = await db.get_setting(K_ID) or ""
         if cur:
@@ -381,7 +383,7 @@ async def ensure_identity() -> str:
         st = await derive()
         if st["held"]:
             raise HoldError(409, "settings.mqttHeld", "publishing is held after a restore or a move")
-        mqtt_id = new_mqtt_id()
+        mqtt_id = prefer if valid_mqtt_id(prefer) else new_mqtt_id()
         await WRITER.commit([set_setting_sql(K_ID, mqtt_id),
                              set_setting_sql(K_BINDING, _canon(current_binding(mqtt_id))),
                              set_setting_sql(K_LINEAGE, "[]")])

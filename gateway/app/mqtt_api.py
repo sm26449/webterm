@@ -10,6 +10,7 @@ decision also need **Owner level** at scope all (`authz.owner_level`). Audited (
 broker host, the result — never a credential) and announced with `notify_security_change`.
 Own router, mounted in main.py; nothing here imports api.py.
 """
+import json
 import logging
 import secrets
 import time
@@ -17,7 +18,7 @@ import time
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
-from . import audit, authz, db, email_alerts, mqtthold, mqttlink, mqttqueue, security, stepup
+from . import audit, authz, db, email_alerts, mqttevents, mqtthold, mqttlink, mqttqueue, security, stepup
 from .errors import ApiError
 
 log = logging.getLogger("webterm")
@@ -41,6 +42,7 @@ _LOWER_CODES = dict((
     ("hold", "settings.mqttHoldInvalid"),
     ("rate", "settings.mqttTestRate"),
     ("busy", "settings.mqttBusy"),
+    ("managed", "settings.mqttManagedMissing"),
 ))
 _KNOWN = frozenset(_LOWER_CODES.values())
 
@@ -60,6 +62,10 @@ class _Reauth(BaseModel):
 
 class MqttIn(_Reauth):
     rev: int = 0                   # garda: revizia rutei pe care a citit-o formularul
+    switches_only: bool = False    # doar comutatoarele (se salvează şi cu o retragere în aşteptare)
+    kinds: dict | None = None      # {familie / tip de eveniment: bool}; None = neschimbat
+    meta: dict | None = None       # {names, emails, ips}; None = neschimbat
+    source: str = "stored"         # stored | managed (brokerul inclus, fişierele din /run/webterm-mqtt)
     enabled: bool = False
     url: str = ""
     username: str = ""
@@ -95,7 +101,16 @@ def _owner_level(request) -> bool:
 async def _route_json() -> dict:
     row = await db.fetchone("SELECT * FROM mqtt_broker WHERE id=1")
     env = mqttlink.ENV
-    if row is not None:
+    if row is not None and row["source"] == "managed":
+        # §11.1: valorile vin din fişiere (doar citite, niciodată parola); `managed_error` = de ce nu
+        r = await mqttlink.load_route()
+        m = mqttlink.managed_public()
+        cfg = {"source": "managed", "enabled": bool(row["enabled"]), "url": r.url, "username": r.username,
+               "has_password": bool(m.get("has_password")), "ca_pem": r.ca_pem, "prefix": row["prefix"],
+               "name": row["name"], "rev": int(row["rev"]),
+               "collision": row["collision_rev"] is not None and row["collision_rev"] == row["rev"],
+               "from_env": False, "managed_error": r.managed_error, "managed_dest": row["managed_dest"] or ""}
+    elif row is not None:
         cfg = {"source": row["source"], "enabled": bool(row["enabled"]), "url": row["url"],
                "username": row["username"] or "", "has_password": bool(row["password_encrypted"]),
                "ca_pem": row["ca_pem"] or "", "prefix": row["prefix"], "name": row["name"], "rev": int(row["rev"]),
@@ -110,6 +125,9 @@ async def _route_json() -> dict:
     else:
         cfg = {"source": "stored", "enabled": False, "url": "", "username": "", "has_password": False,
                "ca_pem": "", "prefix": "evershell", "name": "", "rev": 0, "collision": False, "from_env": False}
+    cfg.setdefault("managed_error", "")
+    cfg["managed"] = mqttlink.managed_public()
+    cfg["switches"] = await _switches_json()
     cfg["env_error"] = env["error"]
     cfg["mqtt_id"] = await db.get_setting(mqtthold.K_ID) or ""
     cfg["status"] = mqttlink.LINK.status()
@@ -135,14 +153,11 @@ async def _handoffs_json() -> list:
     return out
 
 
-_ROUTE_FIELDS = frozenset({"enabled", "url", "username", "ca_pem", "prefix", "password"})
-
-
-async def _env_old_credentials(r) -> tuple:
-    """The env route's credential, frozen into a handoff (§11.3): encrypted at once, never kept."""
-    pw = mqttlink._password_of(r)
-    return (security.encrypt_secret(r.username) if r.username else None,
-            security.encrypt_secret(pw) if pw else None)
+_ROUTE_FIELDS = frozenset({"enabled", "source", "url", "username", "ca_pem", "prefix", "password"})
+# §6: familiile snapshot-ului sunt pornite implicit; tipurile de eveniment după coloana „Default" din §6.2
+_SWITCH_DEFAULTS = dict([(f, True) for f in mqttevents.FAMILIES]
+                        + [(k, bool(spec.default)) for k, spec in mqttqueue.EVENTS.items() if spec.default is not None])
+_META_DEFAULTS = {"names": True, "emails": False, "ips": False}
 
 
 @router.get("/api/settings/mqtt")
@@ -151,41 +166,194 @@ async def get_mqtt(user=Depends(authz.perm('settings.manage'))):
     return await _route_json()
 
 
+def _norm_switches(raw_kinds, raw_meta) -> tuple:
+    """The stored switches, normalized: (kinds deviations from the §6 defaults or None when the stored
+    value is unreadable, meta {names, emails, ips} or None when unreadable)."""
+    kinds = None
+    try:
+        doc = json.loads(raw_kinds) if raw_kinds else {}
+        if isinstance(doc, dict):
+            kinds = {k: v for k, v in doc.items() if k in _SWITCH_DEFAULTS and isinstance(v, bool)
+                     and v != _SWITCH_DEFAULTS[k]}
+    except (ValueError, TypeError):
+        kinds = None
+    meta = None
+    try:
+        doc = json.loads(raw_meta) if raw_meta else {}
+        if isinstance(doc, dict):
+            meta = {k: (doc[k] is True) if k in doc else d for k, d in _META_DEFAULTS.items()}
+    except (ValueError, TypeError):
+        meta = None
+    return kinds, meta
+
+
+def _switch_catalog() -> dict:
+    """Every switch with its §6 default: the snapshot families (on) and the event kinds (§6.2)."""
+    return {"families": [{"kind": f, "default": True} for f in mqttevents.FAMILIES],
+            "events": [{"kind": k, "category": spec.group, "default": bool(spec.default)}
+                       for k, spec in mqttqueue.EVENTS.items() if spec.default is not None]}
+
+
+async def _switches_json() -> dict:
+    kinds, meta = _norm_switches(await db.get_setting(mqttevents.K_KINDS), await db.get_setting(mqttevents.K_META))
+    eff = {k: (kinds or {}).get(k, d) for k, d in _SWITCH_DEFAULTS.items()}
+    if kinds is None:
+        # review L6 (faza 3): ilizibil → niciun tip de eveniment pleacă (fail closed); UI-ul o arată
+        eff.update({k: False for k in _SWITCH_DEFAULTS if k not in mqttevents.FAMILIES})
+    return {"kinds": eff, "kinds_unreadable": kinds is None,
+            "meta": meta if meta is not None else {"names": False, "emails": False, "ips": False},
+            "meta_unreadable": meta is None, "catalog": _switch_catalog()}
+
+
+def _validate_switches(body) -> tuple:
+    """The switches of a save: (kinds map or None, meta map or None); 400 on an unknown key."""
+    kinds = meta = None
+    if body.kinds is not None:
+        if not isinstance(body.kinds, dict) or any(k not in _SWITCH_DEFAULTS or not isinstance(v, bool)
+                                                   for k, v in body.kinds.items()):
+            raise ApiError(400, "settings.mqttSwitchInvalid", "unknown event-publishing switch")
+        kinds = dict(body.kinds)
+    if body.meta is not None:
+        if not isinstance(body.meta, dict) or any(k not in _META_DEFAULTS or not isinstance(v, bool)
+                                                  for k, v in body.meta.items()):
+            raise ApiError(400, "settings.mqttSwitchInvalid", "unknown event-publishing switch")
+        meta = dict(body.meta)
+    return kinds, meta
+
+
+def _old_dest(old_route) -> tuple:
+    """The destination (host, port) an enabled old route published to. A managed source whose files
+    are gone or moved published to the saved `managed_dest`."""
+    if old_route.managed and old_route.managed_error:
+        h, _, p = (old_route.managed_dest or "").rpartition(":")
+        return (h, int(p)) if h and p.isdigit() else ("", 0)
+    return old_route.host, old_route.port
+
+
+def _handoff_stmt(old_route, mqtt_id, cur_rev, now) -> tuple:
+    """§11.3: the handoff row freezing everything the retirement needs. A managed old source is
+    copied from the files NOW (the retirement never re-reads them); when they are gone or name
+    another broker, the old credential is lost: `failed`, `no_credentials`, with the manual clean-up."""
+    host, port = _old_dest(old_route)
+    state, code, finished = "pending", "", None
+    old_url, old_ca = old_route.url, old_route.ca_pem or None
+    u_enc = p_enc = None
+    if old_route.env:
+        pw = mqttlink._password_of(old_route)
+        u_enc = security.encrypt_secret(old_route.username) if old_route.username else None
+        p_enc = security.encrypt_secret(pw) if pw else None
+    elif old_route.managed:
+        pw = None if old_route.managed_error else mqttlink._password_of(old_route)
+        if pw is None:
+            state, code, finished = "failed", "no_credentials", now
+            old_url, old_ca = "mqtts://%s:%d" % (host, port), None
+        else:
+            u_enc = security.encrypt_secret(old_route.username) if old_route.username else None
+            p_enc = security.encrypt_secret(pw) if pw else None
+        del pw
+    else:
+        u_enc = security.encrypt_secret(old_route.username) if old_route.username else None
+        p_enc = old_route.password_encrypted
+    return ("INSERT INTO mqtt_handoff(op_id, mqtt_id, from_rev, to_rev, old_url, old_prefix, "
+            "old_username_encrypted, old_password_encrypted, old_ca_pem, state, code, created_at, finished_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (secrets.token_hex(16), mqtt_id, cur_rev, cur_rev + 1, old_url, old_route.prefix,
+             u_enc, p_enc, old_ca, state, code, now, finished)), state
+
+
 @router.post("/api/settings/mqtt")
 async def save_mqtt(body: MqttIn, request: Request, user=Depends(authz.perm('settings.manage'))):
+    """Save the route and/or the switches (§11.4). `switches_only` saves just the per-kind and
+    metadata switches (they also save while a retirement is pending, §11.3) and applies them at
+    once (`mqttevents.load_switches`): queued events, the next snapshot and status render under them."""
     if mqtthold.STATE["held"]:
         raise ApiError(409, "settings.mqttHeld", "publishing is held after a restore or a move: decide first")
-    try:
-        host, port = mqttlink.parse_url(body.url) if (body.url.strip() or body.enabled) else ("", 0)
-        username = mqttlink.validate_username(body.username.strip())
-        prefix = mqttlink.validate_prefix(body.prefix)
-        ca = mqttlink.validate_ca(body.ca_pem)
-    except mqttlink.LinkError as e:
-        raise _lower(e) from None
-    name = mqttlink.clean_name(body.name)
+    if body.source not in ("stored", "managed"):
+        raise ApiError(400, "settings.mqttSourceInvalid", "source must be stored or managed")
+    kinds_in, meta_in = _validate_switches(body)
     row = await db.fetchone("SELECT * FROM mqtt_broker WHERE id=1")
     cur_rev = int(row["rev"]) if row else 0
     if body.rev != cur_rev:
         raise ApiError(409, "settings.mqttStale", "the settings changed since the page was loaded; reload")
-    was_enabled = bool(row["enabled"]) if row else False
-    url = body.url.strip()
-    new = {"enabled": bool(body.enabled), "url": url, "username": username, "ca_pem": ca, "prefix": prefix,
-           "name": name}
-    old = {"enabled": was_enabled, "url": row["url"] if row else "", "username": (row["username"] or "") if row else "",
-           "ca_pem": (row["ca_pem"] or "") if row else "", "prefix": row["prefix"] if row else "evershell",
-           "name": row["name"] if row else ""}
-    changed = [k for k in new if new[k] != old[k]]
-    if body.password or (body.clear_password and row and row["password_encrypted"]):
-        changed.append("password")
-    if row is None and not changed:
-        changed.append("created")
-    if not changed:
+    # ── comutatoarele: abaterile de la valorile implicite din §6, stocate în app_settings ──
+    cur_kinds, cur_meta = _norm_switches(await db.get_setting(mqttevents.K_KINDS),
+                                         await db.get_setting(mqttevents.K_META))
+    sw_stmts, sw_changed = [], []
+    if kinds_in is not None:
+        eff = {k: (cur_kinds or {}).get(k, d) for k, d in _SWITCH_DEFAULTS.items()}
+        eff.update(kinds_in)
+        dev = {k: v for k, v in sorted(eff.items()) if v != _SWITCH_DEFAULTS[k]}
+        if cur_kinds is None or dev != cur_kinds:
+            sw_changed.append("kinds")
+            sw_stmts.append(mqtthold.set_setting_sql(mqttevents.K_KINDS, json.dumps(dev, sort_keys=True)))
+    if meta_in is not None:
+        m = dict(cur_meta or _META_DEFAULTS)
+        m.update(meta_in)
+        if cur_meta is None or m != cur_meta:
+            sw_changed.append("meta")
+            sw_stmts.append(mqtthold.set_setting_sql(mqttevents.K_META, json.dumps(m, sort_keys=True)))
+    if body.switches_only:
+        if not sw_changed:
+            return await _route_json()
+        await stepup.reauth_for_access_change(user, request, body, "change event publishing (MQTT)")
+        async with mqtthold.WRITER.lock:
+            try:
+                await mqtthold.WRITER.commit(sw_stmts)
+            except Exception as e:                # noqa: BLE001
+                log.error("mqtt: the switches could not be committed (%s)", type(e).__name__)
+                raise ApiError(500, "settings.mqttFailed", "the MQTT settings could not be stored") from None
+        await _after_switches(request, user, sw_changed, "")
         return await _route_json()
-    if set(changed) & _ROUTE_FIELDS and await mqttlink.pending_handoff() is not None:
+    # ── ruta ──
+    managed = None
+    try:
+        if body.source == "managed":
+            managed = mqttlink.read_managed()
+            host, port = managed["host"], managed["port"]
+            url, username, ca = managed["url"], managed["username"], managed["ca_pem"]
+        else:
+            host, port = mqttlink.parse_url(body.url) if (body.url.strip() or body.enabled) else ("", 0)
+            url = body.url.strip()
+            username = mqttlink.validate_username(body.username.strip())
+            ca = mqttlink.validate_ca(body.ca_pem)
+        prefix = mqttlink.validate_prefix(body.prefix)
+    except mqttlink.LinkError as e:
+        raise _lower(e) from None
+    name = mqttlink.clean_name(body.name)
+    old_route = await mqttlink.load_route() if row is not None else None
+    was_enabled = bool(row["enabled"]) if row else False
+    old_source = row["source"] if row else "stored"
+    new = {"enabled": bool(body.enabled), "source": body.source, "dest": (host, port), "username": username,
+           "ca_pem": ca, "prefix": prefix, "name": name}
+    if row is not None and old_route is not None and old_source == "managed":
+        old = {"enabled": was_enabled, "source": "managed", "dest": _old_dest(old_route),
+               "username": old_route.username, "ca_pem": old_route.ca_pem, "prefix": old_route.prefix,
+               "name": old_route.name}
+    else:
+        try:
+            odest = mqttlink.parse_url(row["url"]) if row and row["url"] else ("", 0)
+        except mqttlink.LinkError:
+            odest = ("", 0)
+        old = {"enabled": was_enabled, "source": old_source, "dest": odest,
+               "username": (row["username"] or "") if row else "", "ca_pem": (row["ca_pem"] or "") if row else "",
+               "prefix": row["prefix"] if row else "evershell", "name": row["name"] if row else ""}
+    changed = [("url" if k == "dest" else k) for k in new if new[k] != old[k]]
+    if body.source == "stored" and (body.password or (body.clear_password and row and row["password_encrypted"])):
+        changed.append("password")
+    if row is None and not changed and not sw_changed:
+        changed.append("created")
+    if not changed and not sw_changed:
+        return await _route_json()
+    route_change = bool(set(changed) & _ROUTE_FIELDS)
+    if route_change and await mqttlink.pending_handoff() is not None:
         # §11.3: o operaţie o dată — A→B→A se serializează, fiecare mutare retrage exact ce a părăsit
         raise ApiError(409, "settings.mqttBusy", "the previous destination is still being retired; try again")
     if new["enabled"] and not was_enabled and not _owner_level(request):
         raise ApiError(403, "settings.mqttOwnerOnly", "only an Owner can turn event publishing on")
+    if route_change and old_route is not None and old_route.managed_error == "managed_moved" \
+            and not _owner_level(request):
+        # §11.3: o destinaţie gestionată mutată se reia doar când un Owner resalvează sursa
+        raise ApiError(403, "settings.mqttOwnerOnly", "only an Owner can save the moved bundled broker again")
     await stepup.reauth_for_access_change(user, request, body, "change event publishing (MQTT)")
     if host:
         try:
@@ -194,48 +362,48 @@ async def save_mqtt(body: MqttIn, request: Request, user=Depends(authz.perm('set
             raise _lower(e) from None
     if new["enabled"]:
         try:
-            await mqtthold.ensure_identity()
+            await mqtthold.ensure_identity(prefer=managed["id"] if managed else "")
         except mqtthold.HoldError as e:
             raise _lower(e) from None
-    pw_enc = row["password_encrypted"] if row else None
-    if body.clear_password:
-        pw_enc = None
-    if body.password:
-        pw_enc = security.encrypt_secret(body.password)
-    route_change = bool(set(changed) & _ROUTE_FIELDS)
     now = time.time()
+    if managed is not None:
+        # §11.1: sursa gestionată NU păstrează nicio copie a valorilor, doar destinaţia ei (`managed_dest`)
+        row_vals = (int(new["enabled"]), "managed", "", None, None, None, prefix, name,
+                    mqttlink.managed_dest_of(host, port))
+    else:
+        pw_enc = row["password_encrypted"] if row and old_source == "stored" else None
+        if body.clear_password:
+            pw_enc = None
+        if body.password:
+            pw_enc = security.encrypt_secret(body.password)
+        row_vals = (int(new["enabled"]), "stored", url, username or None, pw_enc, ca or None, prefix, name, None)
     if row is None:
         stmt = ("INSERT INTO mqtt_broker(id, enabled, source, url, username, password_encrypted, ca_pem, prefix, "
-                "name, rev, updated_at) VALUES(1,?,?,?,?,?,?,?,?,1,?) ON CONFLICT(id) DO NOTHING",
-                (int(new["enabled"]), "stored", url, username or None, pw_enc, ca or None, prefix, name, now))
+                "name, managed_dest, rev, updated_at) VALUES(1,?,?,?,?,?,?,?,?,?,1,?) ON CONFLICT(id) DO NOTHING",
+                row_vals + (now,))
     else:
-        stmt = ("UPDATE mqtt_broker SET enabled=?, source='stored', url=?, username=?, password_encrypted=?, "
-                "ca_pem=?, prefix=?, name=?, rev=rev+?, updated_at=? WHERE id=1 AND rev=?",
-                (int(new["enabled"]), url, username or None, pw_enc, ca or None, prefix, name,
-                 1 if route_change else 0, now, cur_rev))
-    stmts = [stmt]
+        stmt = ("UPDATE mqtt_broker SET enabled=?, source=?, url=?, username=?, password_encrypted=?, "
+                "ca_pem=?, prefix=?, name=?, managed_dest=?, rev=rev+?, updated_at=? WHERE id=1 AND rev=?",
+                row_vals + (1 if route_change else 0, now, cur_rev))
+    stmts = [stmt] + sw_stmts
     moved = ""
     # §11.3: o MUTARE (altă destinaţie = host:port, prefix, id) sau o DEZACTIVARE a unei rute pornite
     # = o predare persistată: rândul îngheaţă destinaţia veche şi credenţialele ei (*_encrypted) şi se
     # comite FULL în aceeaşi tranzacţie cu ruta nouă. O schimbare de credenţiale pe aceeaşi destinaţie
     # nu retrage nimic (doar reconectare, coada rămâne).
-    old_route = await mqttlink.load_route()
+    if old_route is None and row is None:
+        old_route = await mqttlink.load_route()           # ruta din env, dacă există (fără rând)
     mqtt_id = await db.get_setting(mqtthold.K_ID) or ""
     if route_change and old_route is not None and old_route.enabled and mqtthold.valid_mqtt_id(mqtt_id) \
-            and old_route.host:
-        same_dest = (host, port, prefix) == (old_route.host, old_route.port, old_route.prefix)
-        if not new["enabled"] or not same_dest:
+            and _old_dest(old_route)[0]:
+        same_dest = (host, port, prefix) == _old_dest(old_route) + (old_route.prefix,)
+        if not new["enabled"] or not same_dest or old_route.managed_error == "managed_moved":
             moved = "disable" if not new["enabled"] else "move"
-            if old_route.env:
-                u_enc, p_enc = await _env_old_credentials(old_route)
-            else:
-                u_enc = security.encrypt_secret(old_route.username) if old_route.username else None
-                p_enc = old_route.password_encrypted
-            stmts.append(("INSERT INTO mqtt_handoff(op_id, mqtt_id, from_rev, to_rev, old_url, old_prefix, "
-                          "old_username_encrypted, old_password_encrypted, old_ca_pem, state, code, created_at) "
-                          "VALUES(?,?,?,?,?,?,?,?,?,'pending','',?)",
-                          (secrets.token_hex(16), mqtt_id, cur_rev, cur_rev + 1, old_route.url, old_route.prefix,
-                           u_enc, p_enc, old_route.ca_pem or None, now)))
+            hstmt, hstate = _handoff_stmt(old_route, mqtt_id, cur_rev, now)
+            stmts.append(hstmt)
+            if hstate == "failed":
+                stmts.append(mqtthold.PRUNE_HANDOFFS_SQL)
+                moved += ", not retired: the old credential is gone"
     # L7: gardat de `rev` (o salvare concurentă pierdută → 409, fără audit şi fără anunţ), prin scriitorul
     # FULL, sub lacătul lui: verificarea „nicio predare în aşteptare” şi scrierea sunt atomice
     async with mqtthold.WRITER.lock:
@@ -248,15 +416,35 @@ async def save_mqtt(body: MqttIn, request: Request, user=Depends(authz.perm('set
         except Exception as e:                    # noqa: BLE001 — scriitorul FULL a eşuat: nimic schimbat
             log.error("mqtt: the settings could not be committed (%s)", type(e).__name__)
             raise ApiError(500, "settings.mqttFailed", "the MQTT settings could not be stored") from None
+    if moved.startswith("move") and old_route is not None and old_route.managed_error == "managed_moved":
+        # §11.3: resalvarea sursei mutate aruncă coada legată de destinaţia veche
+        mqttqueue.Q.drop_all("route_changed")
     detail = "mqtt: broker %s; changed %s; enabled %s → %s%s" % (
-        host or "-", ", ".join(sorted(changed)), "on" if was_enabled else "off", "on" if new["enabled"] else "off",
-        "; the old destination is retired (%s)" % moved if moved else "")
-    audit.detail(request, detail)
-    email_alerts.notify_security_change("the event publishing (MQTT) settings were changed",
-                                        security.client_ip(request), user["email"], fleet=True, user_id=user["id"],
-                                        what_key="mqtt_changed")
+        host or "-", ", ".join(sorted(changed + sw_changed)), "on" if was_enabled else "off",
+        "on" if new["enabled"] else "off", "; the old destination is retired (%s)" % moved if moved else "")
+    if sw_changed:
+        await _after_switches(request, user, sw_changed, detail)
+    else:
+        audit.detail(request, detail)
+        email_alerts.notify_security_change("the event publishing (MQTT) settings were changed",
+                                            security.client_ip(request), user["email"], fleet=True,
+                                            user_id=user["id"], what_key="mqtt_changed")
     mqttlink.LINK.kick()
     return await _route_json()
+
+
+async def _after_switches(request, user, changed, detail) -> None:
+    """Phase-3 carried item: the new switches apply AT ONCE (queued events render at send time, the
+    next snapshot ≤ 1 s, the next status), not at the next connect or the 10-minute refresh."""
+    try:
+        await mqttevents.load_switches()
+    except Exception as e:                        # noqa: BLE001 — refresh_all repetă; până atunci fail closed
+        log.warning("mqtt: the new switches could not be applied (%s)", type(e).__name__)
+    audit.detail(request, detail or "mqtt: changed %s" % ", ".join(sorted(changed)))
+    email_alerts.notify_security_change("the event publishing (MQTT) settings were changed",
+                                        security.client_ip(request), user["email"], fleet=True,
+                                        user_id=user["id"], what_key="mqtt_changed")
+    mqttlink.LINK.kick()
 
 
 @router.post("/api/settings/mqtt/test")

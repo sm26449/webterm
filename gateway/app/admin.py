@@ -21,6 +21,9 @@ proces se spune explicit, în loc să se pretindă făcut.
     docker exec -it webterm-app-1 python3 -m app.admin sso-only someone@example.com [--force]
     docker exec -it webterm-app-1 python3 -m app.admin enable someone@example.com
     docker exec webterm-app-1 python3 -m app.admin health [--json] [--all] [--wait S --newer-than T]
+    # mqtt-provision (3.9): fişierele brokerului inclus, într-un container de unică folosinţă
+    docker run --rm --network none --user 0:0 --entrypoint python3 -v "$PWD/secrets:/out" <image> \
+        -m app.admin mqtt-provision --out /out     # vezi app/mqttprovision.py, deploy/mosquitto/README.md
     # vacuum (3.8): singura care cere gateway-ul oprit — vezi NEEDS_LOCK mai jos
     docker compose -f docker-compose.prod.yml stop app
     docker compose -f docker-compose.prod.yml run --rm --no-deps app python3 -m app.admin vacuum
@@ -44,7 +47,7 @@ import os
 import sys
 import time
 
-from . import config, db, keys, owners, security, txstore
+from . import config, db, keys, mqttprovision, owners, security, txstore
 
 
 async def _find(email: str):
@@ -532,10 +535,16 @@ async def main() -> None:
     p.add_argument("--newer-than", type=float, default=0, dest="newer_than",
                    help="wait (up to --wait) for a run after this epoch time")
     sub.add_parser("vacuum", help="compact the database (locks it for the duration)")
+    p = sub.add_parser("mqtt-provision", help="prepare the bundled Mosquitto broker's files (3.9; touches no "
+                                              "data directory, database or key)")
+    mqttprovision.add_arguments(p)
     args = ap.parse_args()
 
     if args.cmd == "health":
         raise SystemExit(cmd_health(args))
+    if args.cmd == "mqtt-provision":
+        # 3.9: offline, înaintea oricărui lacăt / DB — nu atinge nici datele, nici cheia (INV-14)
+        raise SystemExit(mqttprovision.run(args))
     lock = _writer_lock(args.cmd)
     maint = None
     try:

@@ -45,6 +45,7 @@ import random
 import re
 import socket
 import ssl
+import stat
 import threading
 import time
 import unicodedata
@@ -84,7 +85,7 @@ RETIRE_WAIT = 5.0                    # §11.3: ≤ 5 s pentru PUBACK-urile snaps
 EVENT_EXPIRY = 86400
 # CONNACK care nu se repară singur (§8.1): direct la 5 min + alerts.mqtt critical
 PERMANENT_CONNACK = frozenset({0x85, 0x86, 0x87, 0x8C})
-PERMANENT_ERRORS = frozenset({"connack_refused", "tls_verify", "address_refused", "broker_retain", "broker_qos",
+PERMANENT_ERRORS = frozenset({"managed_missing", "managed_moved", "connack_refused", "tls_verify", "address_refused", "broker_retain", "broker_qos",
                               "broker_limit", "config_invalid", "credentials_missing", "lineage_failed"})
 
 _PREFIX_RE = re.compile(r"^[a-z0-9_-]{1,32}(/[a-z0-9_-]{1,32}){0,2}$")
@@ -268,6 +269,9 @@ class Route:
     env: bool = False
     password_file: str = ""
     env_password: bool = False
+    managed: bool = False
+    managed_error: str = ""               # "" | managed_missing | managed_moved: nicio conexiune
+    managed_dest: str = ""
 
     def latched(self) -> bool:
         return self.collision_rev is not None and self.collision_rev == self.rev
@@ -323,9 +327,105 @@ def env_digest(r: Route) -> str:
 K_CLEAN_STOP = "mqtt_clean_stop"
 
 
+# ── the managed source (§11.1, §14.3) ────────────────────────────────────────
+# Fişierele scrise de `app.admin mqtt-provision` (install.sh / deploy.sh --with-mqtt) în
+# secrets/mqtt-client/, montate read-only aici. Salvarea „use the bundled broker" NU copiază
+# valorile: fiecare conectare le recitește, deci o rotație (--rotate) schimbă credențialul folosit
+# și după ce un Owner a pornit publicarea. Un director gol / lipsă = nicio sursă gestionată.
+MANAGED_DIR = "/run/webterm-mqtt"
+MANAGED_FILES = ("url", "username", "password", "ca.pem", "id")
+_MANAGED_CAP = {"url": URL_MAX + 2, "username": USERNAME_MAX + 2, "password": 4097, "ca.pem": CA_MAX, "id": 64}
+
+
+def _read_managed(name: str) -> str:
+    """One managed file: O_NOFOLLOW, a regular file, bounded. Raises OSError/ValueError."""
+    fd = os.open(os.path.join(MANAGED_DIR, name), os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a regular file")
+        cap = _MANAGED_CAP[name]
+        chunks, n = [], 0
+        while n <= cap:
+            b = os.read(fd, cap + 1 - n)
+            if not b:
+                break
+            chunks.append(b)
+            n += len(b)
+        if n > cap:
+            raise ValueError("too large")
+        return b"".join(chunks).decode("utf-8").strip()
+    finally:
+        os.close(fd)
+
+
+def managed_present() -> bool:
+    """Settings offers "use the bundled broker" only when the provisioned files are there."""
+    try:
+        return os.path.isfile(os.path.join(MANAGED_DIR, "url"))
+    except OSError:
+        return False
+
+
+def managed_dest_of(host: str, port: int) -> str:
+    return "%s:%d" % (host, port)
+
+
+def read_managed(with_password: bool = False) -> dict:
+    """The managed values, validated like a save. Raises LinkError `settings.mqttManagedMissing`
+    for a missing, unreadable or invalid file (fail closed: no connection, alerts.mqtt critical).
+    The password is read only when asked for (the connect that uses it, or a handoff freezing it)."""
+    try:
+        url = _read_managed("url")
+        host, port = parse_url(url)
+        username = validate_username(_read_managed("username"))
+        ca = validate_ca(_read_managed("ca.pem"))
+        mqtt_id = _read_managed("id").lower()
+        if not mqtthold.valid_mqtt_id(mqtt_id):
+            raise ValueError("id")
+        out = {"url": url, "host": host, "port": port, "username": username, "ca_pem": ca, "id": mqtt_id,
+               "dest": managed_dest_of(host, port)}
+        if with_password:
+            out["password"] = _read_managed("password")
+        return out
+    except (OSError, ValueError, UnicodeDecodeError, LinkError):
+        raise LinkError(409, "settings.mqttManagedMissing",
+                        "the bundled broker's client files are missing or invalid") from None
+
+
+def managed_public() -> dict:
+    """What Settings shows of the managed source: never the password, only that it is set."""
+    if not managed_present():
+        return {"present": False}
+    try:
+        m = read_managed()
+    except LinkError:
+        return {"present": True, "valid": False}
+    try:
+        has_pw = bool(_read_managed("password"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        has_pw = False
+    return {"present": True, "valid": True, "url": m["url"], "username": m["username"], "has_password": has_pw,
+            "has_ca": bool(m["ca_pem"]), "id": m["id"]}
+
+
 async def load_route() -> Route | None:
     """Settings win over env as a whole (§11.1): with a row, only the row; without one, env."""
     row = await db.fetchone("SELECT * FROM mqtt_broker WHERE id=1")
+    if row is not None and row["source"] == "managed":
+        # §11.1: sursa gestionată se recitește la fiecare decizie; o destinație din fișiere diferită
+        # de cea salvată (`managed_dest`) e o MUTARE, nu o schimbare de credențiale: nicio conexiune
+        # până când un Owner resalvează sursa (§11.3, `managed_moved`)
+        base = dict(rev=int(row["rev"]), enabled=bool(row["enabled"]), source="managed",
+                    password_encrypted=None, prefix=row["prefix"] or "evershell", name=row["name"] or "",
+                    collision_rev=row["collision_rev"], managed=True, managed_dest=row["managed_dest"] or "",
+                    password_file=os.path.join(MANAGED_DIR, "password"))
+        try:
+            m = read_managed()
+        except LinkError:
+            return Route(url="", host="", port=0, username="", ca_pem="", managed_error="managed_missing", **base)
+        err = "" if m["dest"] == base["managed_dest"] else "managed_moved"
+        return Route(url=m["url"], host=m["host"], port=m["port"], username=m["username"], ca_pem=m["ca_pem"],
+                     managed_error=err, **base)
     if row is not None:
         try:
             host, port = parse_url(row["url"])
@@ -344,6 +444,12 @@ async def load_route() -> Route | None:
 
 def _password_of(route: Route) -> str | None:
     """The credential, decrypted only for the connect that uses it. None = configured but missing."""
+    if route.managed:
+        # recitit la FIECARE conectare (§11.1): rotația schimbă credențialul folosit
+        try:
+            return _read_managed("password")
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None
     if route.env:
         if route.env_password:
             return _env("WEBTERM_MQTT_PASSWORD")
@@ -821,6 +927,11 @@ class Link:
         if not ok:
             self.state = "held"
             return None
+        if route.managed_error:
+            # §11.1 / §11.3: fișierele gestionate lipsesc sau numesc altă destinație → nicio conexiune
+            self.state = "managed_error"
+            self._error(route.managed_error)
+            return BACKOFF_CAP if route.managed_error == "managed_moved" else 30.0
         if route.latched() or (self._latch_unsaved is not None and self._latch_unsaved == new_rev):
             # zăvorul persistat, sau (L5) unul care nu s-a putut scrie: tot coliziune (fail closed)
             self.state = "collision"
@@ -870,6 +981,15 @@ class Link:
             return
         if route.latched() or (self._latch_unsaved is not None and self._latch_unsaved == new_rev):
             q.bind(None, "collision")
+            return
+        if route.managed_error == "managed_moved":
+            # §11.3: o destinație gestionată mutată = o mutare: coada legată de cea veche se aruncă
+            if q.q:
+                q.drop_all("route_changed")
+            q.bind(None, "held")
+            return
+        if route.managed_error:
+            q.bind(None, "held")
             return
         mqtt_id = await db.get_setting(mqtthold.K_ID) or ""
         q.bind((route.host, route.port, route.prefix, mqtt_id), "open")
@@ -1585,7 +1705,7 @@ class Link:
         is legitimate idling; anything else must step at least every backoff cap + deadline."""
         if self._task is None or self._task.done():
             return False
-        if self.state in ("disabled", "held", "collision", "idle") or (self._conn is not None and self._conn.ready):
+        if self.state in ("disabled", "held", "collision", "idle", "managed_error") or (self._conn is not None and self._conn.ready):
             return True
         return time.monotonic() - self.progress_at <= BACKOFF_CAP + CONNECT_DEADLINE + 30
 

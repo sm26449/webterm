@@ -186,6 +186,8 @@ MESSAGES = {
     "mqtt_incomplete": "The MQTT snapshot has been incomplete for over 10 minutes: {families}",
     "mqtt_kinds_unreadable": "The MQTT event-kind switches cannot be read: no event kind is published until they are saved again",
     "mqtt_events_lost": "{count} MQTT event(s) could not be delivered in the last 24 hours ({reasons})",
+    "mqtt_managed_missing": "Event publishing (MQTT) uses the bundled broker, but its client files are missing or invalid",
+    "mqtt_managed_moved": "The bundled broker's client files name another broker than the one saved: publishing stopped until an Owner saves the source again",
     "no_channel": "No external alert channel (email or webhook) is configured",
     "channel_ok": "An external alert channel is configured",
     "agents_outdated": "{count} agent(s) have been behind v{version} for more than {days} days",
@@ -347,6 +349,7 @@ RECS = {
     "mqtt_decide": "Open Settings → Alert delivery → Event publishing (MQTT) and decide whether this instance replaces the original or is a separate copy.",
     "mqtt_repair_receipt": "Inspect DATA_DIR/restore-receipt.json on the gateway host and remove it by hand as the install's owner (docs/RUNBOOK.md); publishing stays held until then.",
     "mqtt_reconnect": "Stop the other EverShell that uses this deployment id, then an Owner clicks Reconnect in Settings.",
+    "fix_mqtt_managed": "Check secrets/mqtt-client/ in the install directory (re-run the provisioning if it is missing), then an Owner saves the bundled-broker source again in Settings → Alert delivery → Event publishing (MQTT).",
     "add_channel": "Add an SMTP server or a webhook in Settings → Alert delivery.",
     "force_update": "Update the agent now from its host card (sessions survive the restart).",
     "enable_autostart": "Turn on “starts at boot” for these hosts.",
@@ -651,6 +654,11 @@ async def c_mqtt() -> Optional[Result]:
             return Result("critical", "mqtt_receipt_unreadable", rec="mqtt_repair_receipt",
                           action="settings:notifications")
         return Result("critical", "mqtt_held", rec="mqtt_decide", action="settings:notifications")
+    if route.managed_error:
+        # §11.1 / §11.3: fișierele brokerului inclus lipsesc / sunt invalide, sau numesc altă destinație
+        if route.managed_error == "managed_moved":
+            return Result("critical", "mqtt_managed_moved", rec="fix_mqtt_managed", action="settings:notifications")
+        return Result("critical", "mqtt_managed_missing", rec="fix_mqtt_managed", action="settings:notifications")
     if not st["supervisor_ok"]:
         # M2: publicarea e pornită, dar supervizorul nu mai rulează / nu mai avansează — fără asta
         # verificarea ar tăcea exact când nimic nu se mai publică

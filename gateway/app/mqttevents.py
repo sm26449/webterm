@@ -46,6 +46,8 @@ from . import alert_history, config, db, mqtthold
 log = logging.getLogger("webterm")
 
 FAMILIES = ("backup", "cert", "health", "host_offline")
+K_KINDS = "mqtt_kinds"                # {familie / tip de eveniment: bool} = abaterile de la §6
+K_META = "mqtt_meta"                  # {names, emails, ips}
 LEASE_S = 180
 HEARTBEAT_S = 60.0
 COALESCE_S = 1.0
@@ -278,7 +280,7 @@ async def load_switches() -> None:
     An unreadable metadata value fails closed (every name off)."""
     fam, ev, unreadable = {}, {}, False
     try:
-        raw = await db.get_setting("mqtt_kinds")
+        raw = await db.get_setting(K_KINDS)
         doc = json.loads(raw) if raw else {}
         if not isinstance(doc, dict):
             raise ValueError("mqtt_kinds")
@@ -292,7 +294,7 @@ async def load_switches() -> None:
         fam, ev, unreadable = {}, {}, True
     meta = {"names": True, "emails": False, "ips": False}
     try:
-        raw = await db.get_setting("mqtt_meta")
+        raw = await db.get_setting(K_META)
         doc = json.loads(raw) if raw else {}
         if not isinstance(doc, dict):
             raise ValueError("mqtt_meta")
