@@ -1147,6 +1147,17 @@ def owner_level(b: Binding) -> bool:
     return b.role_key == "owner" or bool(b.perms & OWNER_ONLY_PERMS)
 
 
+def role_owner_level(role) -> bool:
+    """A role definition (RoleInfo) at Owner level: the Owner role, or one carrying an Owner-only
+    permission. 3.9: acordarea unui asemenea rol e `owner_granted`, critic (alerte şi evenimente)."""
+    return getattr(role, "key", "") == "owner" or perms_owner_level(getattr(role, "perms", ()))
+
+
+def perms_owner_level(perms) -> bool:
+    """A permission set that carries an Owner-only permission."""
+    return bool(frozenset(perms or ()) & OWNER_ONLY_PERMS)
+
+
 async def owner_level_given_in_webterm(user_id: int) -> bool:
     """The account holds an Owner-level binding that did NOT come from an SSO group (manual,
     migration, CLI…): the identity provider (SCIM) must not adopt, disable, delete or re-enable

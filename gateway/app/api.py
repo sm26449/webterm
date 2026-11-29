@@ -892,9 +892,18 @@ async def create_user(body: UserIn, request: Request, user=Depends(authz.perm('u
     audit.detail(request, "account %s created, role %s%s" % (email, rdesc, _crown_note(crown)))
     # un cont nou: cel mai valoros eveniment de securitate. Ajunge pe email ŞI webhook (via
     # _fire) şi în istoricul celor cu security.view, ca oricare schimbare de credenţiale.
-    email_alerts.notify_security_change("a new WebTerm account was created (%s)" % email,
-                                        security.client_ip(request), user["email"], fleet=True, user_id=user["id"],
-                                        what_key="account_created", what_params={"account": email})
+    if role is not None and authz.role_owner_level(role):
+        # 3.9: un cont nou care se naşte deja cu un rol de nivel Owner = o acordare de Owner (critic)
+        email_alerts.notify_security_change(
+            "a new WebTerm account was created (%s) holding %s" % (email, rdesc),
+            security.client_ip(request), user["email"], fleet=True, user_id=user["id"], severity="critical",
+            what_key="owner_granted", what_params={"account": email, "role": _role_label(role),
+                                                   "scope": authz.scope_label(kind, value)})
+    else:
+        email_alerts.notify_security_change("a new WebTerm account was created (%s)" % email,
+                                            security.client_ip(request), user["email"], fleet=True,
+                                            user_id=user["id"], what_key="account_created",
+                                            what_params={"account": email})
     return await _users_json(user, grants)
 
 
@@ -1050,7 +1059,7 @@ async def add_binding(uid: int, body: BindingIn, request: Request,
                 raise ApiError(409, "authz.bindingExists", "that account already has this role here")
         await _after_access_change(uid)
     # 3.9: un rol de nivel Owner acordat e semnalul cel mai puternic al grupului (critic, cheie proprie)
-    owner_grant = role.key == "owner" or bool(role.perms & authz.OWNER_ONLY_PERMS)
+    owner_grant = authz.role_owner_level(role)
     role = _role_label(role)
     what = "%s granted %s @ %s%s" % (target["email"], role, authz.scope_label(kind, value),
                                      _expiry_label(expires))
@@ -1455,10 +1464,20 @@ async def edit_role(rid: int, body: RoleIn, request: Request,
                               "'%s' (%s) — update .env before the next restart"
                      % (what, len(uids), role.name, ", ".join(cfg_maps)))
     ip = security.client_ip(request)
-    email_alerts.notify_security_change(what, ip, user["email"], fleet=True, user_id=user["id"], what_key="role_changed",
-                                        what_params={"role": name, "added": ", ".join(added) or "—",
-                                                     "removed": ", ".join(removed) or "—",
-                                                     "n": len(uids)})
+    # 3.9: permisiunile adăugate fac rolul de nivel Owner, iar rolul are deţinători = o acordare de
+    # Owner pentru fiecare dintre ei; o singură alertă critică numind rolul şi numărul lor
+    became_owner = bool(uids) and authz.perms_owner_level(perms) and not authz.role_owner_level(role)
+    if became_owner:
+        email_alerts.notify_security_change(
+            what + " — it is now Owner-level for %d account(s)" % len(uids), ip, user["email"], fleet=True,
+            user_id=user["id"], severity="critical", what_key="owner_granted",
+            what_params={"account": "%d account(s)" % len(uids), "role": name, "scope": "—"})
+    else:
+        email_alerts.notify_security_change(what, ip, user["email"], fleet=True, user_id=user["id"],
+                                            what_key="role_changed",
+                                            what_params={"role": name, "added": ", ".join(added) or "—",
+                                                         "removed": ", ".join(removed) or "—",
+                                                         "n": len(uids)})
     if added or removed:
         for uid in uids[:50]:          # plafon: un rol legat de sute de conturi nu inundă alertele
             row = await db.fetchone("SELECT email FROM users WHERE id=?", uid)
