@@ -31,6 +31,13 @@ back.
   delivered everything. The link is now re-checked right before the response starts and before
   every 64 KiB chunk, and the raw recording is read from disk chunk by chunk, as encrypted
   recordings already did: a revoked or expired link stops at the next chunk.
+- **A host-to-host copy stops when you lose access to either host.** Rights were checked only when
+  the copy started or was retried, so a long copy kept reading and writing after a role was
+  removed, the account was disabled or the user signed out. A running copy now re-checks *read
+  files* on the source, *write files* on the destination, the browser session that started it and
+  the 2FA step-up cap whenever roles change and at least every 10 seconds, and stops like a Cancel
+  (finished files stay, the partial file is removed) with the reason shown in Transfers and an
+  audit entry.
 
 ## [3.9.0] — 2026-11-29 · agent (61)
 

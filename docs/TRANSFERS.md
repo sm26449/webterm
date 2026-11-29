@@ -289,6 +289,17 @@ user (16 on the gateway) run at once.
 already copied **stay**. A source read error, a refused file or a CRC mismatch fails **that file**
 only; the job continues and ends as *failed* with the per-file errors.
 
+**Losing access stops a copy in flight** (since 3.9.1). The rights a copy started with are
+re-checked while it runs, not only at start: whenever roles or bindings change, before every file,
+and before every block read or written once the last check is 10 seconds old. The copy stops, the
+same way **Cancel** does (temporary file deleted, finished files stay), if you lose *read files* on
+the source or *write files* on the destination, your account is disabled, the browser session that
+started it ends (sign-out, expiry), or, on a host with **Require 2FA**, one hour has passed since
+the step-up that authorised it without a newer step-up on that host. The row then shows
+*The copy was stopped: you no longer have access…* (`files.copyAccessRevoked`, `cancel_code` in
+`GET /api/fs/copy/{job_id}`), the audit log gets a `system:copy-guard` entry, and **Retry** checks
+every right again, so it is refused until access is back.
+
 **Folders** (WebTerm 3.6, agent 58). The gateway walks the source tree with the agent's existing
 `fs_list`, before copying anything, so the total is known up front. It then creates the folders on
 the destination (`fs_mkdir`, parents before children), copies the files through the same machinery

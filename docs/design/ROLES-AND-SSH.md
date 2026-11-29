@@ -1912,10 +1912,10 @@ describe the pre-3.6 state this design started from.
 | `/api/hosts/{host_id}/fs/mkdir` | POST | `files.write` | H(host_id) | su | |
 | `/api/hosts/{host_id}/fs/rename` | POST | `files.write` | H(host_id) | su | (rename over an existing file = delete → also `files.delete` when `overwrite`) |
 | `/api/hosts/{host_id}/fs/delete` | POST | `files.delete` | H(host_id) | su | |
-| `/api/fs/copy` | POST | `files.read` (src) + `files.write` (dst) | H(body: src, dst) | su (both) | job stores `user_id` |
+| `/api/fs/copy` | POST | `files.read` (src) + `files.write` (dst) | H(body: src, dst) | su (both) | job stores `user_id`; the running job re-checks both perms, the starting web session and the step-up cap (`fscopy.CopyGuard`: on every authz epoch bump, before each file and each block at least every 10 s) and stops with `files.copyAccessRevoked` when one is lost |
 | `/api/fs/copy/{job_id}` | GET | — (job owner / Owner) | S | | ⚠ today any account sees any job |
 | `/api/fs/copy/{job_id}` | DELETE | — (job owner / Owner) | S | | |
-| `/api/fs/copy/{job_id}/retry` | POST | — (job owner; re-checks `files.read` + `files.write`) | S + H(job) | su | |
+| `/api/fs/copy/{job_id}/retry` | POST | — (job owner; re-checks `files.read` + `files.write`) | S + H(job) | su | the new job gets the same in-flight guard as `POST /api/fs/copy` |
 
 ### A.9 Run, Docker, services, Toolbox, serial
 

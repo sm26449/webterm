@@ -54,6 +54,13 @@ describe('copyPatch: starea serverului → rândul din Transferuri', () => {
     expect(p.state).toBe('cancelled')
     expect(p.bytesPerSec).toBe(0)
   })
+  it('cancelled de gardă (drept pierdut) → err cu motivul, nu „anulat"', () => {
+    const p = copyPatch(st({ state: 'cancelled', cancel_code: 'files.copyAccessRevoked' }), t)
+    expect(p.state).toBe('err')
+    expect(p.error).toBe('err.files.copyAccessRevoked')
+    expect(p.errorCode).toBe('files.copyAccessRevoked')
+    expect(copyPatch(st({ state: 'cancelled', cancel_code: '' }), t).state).toBe('cancelled')
+  })
   it('foldere (3.6): „folders d/t" în detaliu, fişierul în lucru în faţă cât rulează', () => {
     const p = copyPatch(st({ folders_total: 3, folders_done: 1, current: ['proj/run.sh'] }), t)
     expect(p.detail).toContain('transfers.copyFolders{"done":1,"total":3}')

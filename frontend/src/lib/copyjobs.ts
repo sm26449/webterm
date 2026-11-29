@@ -45,6 +45,8 @@ export interface CopyStatus {
   notes?: CopyNote[]
   current?: string[]
   noted?: CopyFileRow[]; noted_total?: number
+  // 3.9.1: de ce s-a oprit un job `cancelled` — "" = de om, `files.copyAccessRevoked` = de gardă
+  cancel_code?: string
 }
 
 export interface StartCopyOpts {
@@ -113,6 +115,12 @@ export function copyPatch(s: CopyStatus, t: T): Partial<UploadJob> {
     size: s.total_bytes, pos: s.done_bytes, pct, detail: parts.join(' · '), dest: s.dst_dir,
   }
   if (s.state === 'running') return { ...base, state: 'running' }
+  // oprită de server fiindcă omul a pierdut dreptul (rol retras, cont dezactivat, logout, step-up
+  // expirat): o arătăm ca eroare cu motivul, nu ca „anulat" — n-a anulat-o el
+  if (s.state === 'cancelled' && s.cancel_code) {
+    return { ...base, state: 'err', bytesPerSec: 0, etaSec: null, error: t('err.' + s.cancel_code),
+      errorCode: s.cancel_code }
+  }
   if (s.state === 'cancelled') return { ...base, state: 'cancelled', bytesPerSec: 0, etaSec: null }
   if (s.state === 'failed') {
     const e = s.errors[0]

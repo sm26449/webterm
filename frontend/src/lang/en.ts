@@ -2146,6 +2146,7 @@ const en: Lang = {
     'err.copy.nothingToRetry': "Nothing failed in that copy.",
     'err.copy.running': "That copy is still running.",
     'err.files.notRegular': "Not a regular file (device, socket or FIFO) — refused.",
+    'err.files.copyAccessRevoked': "The copy was stopped: you no longer have access to one of the hosts (role changed, account disabled, signed out, or the 2FA step-up expired). Files already copied stay.",
     'hostOffline.title': "{host} is offline",
     'hostOffline.viaTitle': "Jump host {host} is offline",
     'hostOffline.connLostTitle': "Connection to {host} lost",

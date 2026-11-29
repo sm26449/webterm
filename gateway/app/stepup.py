@@ -7,6 +7,7 @@ decides when they are required:
   * `require_host_stepup`: any sensitive action on a `require_2fa` host (INV-04);
   * `require_session_host_stepup`: the same, keyed by a session id (transcripts, search);
   * `require_fresh_factor`: durable access grants (deploy keys, gateway root terminal), any host;
+  * `background_stepup_ok`: is long background work (a host-to-host copy) still covered;
   * `consume_factor`: the shared ladder passkey -> SSO -> TOTP -> password;
   * `verify_reauth_password`, `require_reauth_for_secret`, `reauth_for_access_change`: the
     account password (rate-limited) before secrets or access change hands.
@@ -14,6 +15,8 @@ decides when they are required:
 The routes that call it are in api.py (`[stepup]`, `[install]`...) and the `*_api.py` route modules
 (`deploy_keys_api.py`, `hosts_api.py`, `docker_api.py`...); nothing here imports api.py.
 """
+import time
+
 from . import config, db, security, webauthn_api
 from .errors import ApiError, rate_limited
 
@@ -161,6 +164,23 @@ async def require_host_stepup(host_id: int, user, grant: str = "", password: str
     # userului: cine marca un host „cere 2FA" fără passkey rămânea blocat afară definitiv — orice
     # acţiune dădea 403, parola era refuzată, iar DEZACTIVAREA trece prin acelaşi gard.
     await consume_factor(host_id, user, grant, password, totp)
+
+
+async def background_stepup_ok(user_id: int, host_id: int, authorized_at) -> bool:
+    """INV-04 (docs/design/INVARIANTS.md): o lucrare de fundal pornită în fereastra de step-up (o copiere host→host) e tratată ca un terminal
+    deschis în fereastră: NU se re-verifică faţă de fereastra de 5 min (o copiere lungă nu are
+    „acţiuni" care s-o gliseze), dar se opreşte la STEPUP_WINDOW_MAX de la factorul care a
+    autorizat-o, dacă omul n-a deschis între timp o fereastră nouă pe host. `authorized_at` =
+    `opened_at`-ul ferestrei la pornire (None = hostul nu cerea 2FA atunci). Fail closed: host
+    dispărut → False; host trecut între timp pe `require_2fa`, fără fereastră deschisă → False."""
+    row = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", host_id)
+    if row is None:
+        return False
+    if not row["require_2fa"]:
+        return True
+    times = [t for t in (authorized_at, security.stepup_window_opened_at(user_id, host_id))
+             if t is not None]
+    return bool(times) and time.time() - max(times) < security.STEPUP_WINDOW_MAX
 
 
 async def verify_reauth_password(user, password: str) -> bool:

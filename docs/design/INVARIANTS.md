@@ -99,6 +99,9 @@ whoever answers first receives it.
   60 minutes** (`STEPUP_WINDOW_MAX`). At 60 minutes, open terminals lock (`core.sweep_stepup_caps`).
 - A terminal opened inside the window is **not** re-checked against the 5-minute idle window.
   This is by design (documented in HOSTS.md and THREAT-MODEL.md), not a bug.
+- Background work started inside the window (a host-to-host copy) is treated like such a
+  terminal: not re-checked against the 5-minute window, but stopped 60 minutes after the factor
+  that authorised it unless a newer window is opened on that host (`stepup.background_stepup_ok`).
 - The session list (`/api/sessions`, a passive read) hides a `require_2fa` host's sessions once
   that user's window has closed, **except** the sessions that user is attached to right now:
   attached, unlocked, from this sign-in, as an authenticated (non-guest) client
@@ -120,8 +123,8 @@ whoever answers first receives it.
 - "A password re-entry counts as step-up." It was refused in 3.5.13.
 
 **Enforced in**: `security.py` (grant and window mechanics); `stepup.py` `require_host_stepup`,
-`require_fresh_factor`, `consume_factor`; `core.py` `sweep_stepup_caps`, `attached_unlocked_sids`; `api.py` `list_sessions`; `oidc.py` `_check_stepup_auth_time`.
-**Tests**: `stepup`, `sec_stepup_factor`, `sec_stepup_hardening`, `forward_stepup`.
+`require_fresh_factor`, `consume_factor`, `background_stepup_ok`; `core.py` `sweep_stepup_caps`, `attached_unlocked_sids`; `api.py` `list_sessions`; `oidc.py` `_check_stepup_auth_time`.
+**Tests**: `stepup`, `sec_stepup_factor`, `sec_stepup_hardening`, `forward_stepup`, `fs_copy_access`.
 
 <a id="inv-05"></a>
 ## INV-05: shared access never outlives or exceeds the person who shared

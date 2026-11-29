@@ -45,7 +45,7 @@ import uuid
 import zlib
 from typing import Optional
 
-from . import core, rootmove
+from . import audit, authz, core, rootmove, security, stepup
 
 COPY_MAX_FILES = 1000                # fişiere per job (inclusiv cele din foldere)
 COPY_MAX_DIRS = 1000                 # directoare per job (foldere copiate, v58)
@@ -60,6 +60,8 @@ COPY_RUNNING_MAX = 16                # job-uri vii pe tot gateway-ul
 COPY_RENAME_MAX = 999                # „nume (n).ext": până la n = 999
 COPY_CANCEL_WAIT = 20.0              # cât aşteaptă DELETE curăţenia temp-urilor de pe destinaţie
 CONFLICT_MODES = ("skip", "overwrite", "rename")
+COPY_GUARD_EVERY = 10.0              # drepturile unui job în zbor se re-verifică cel puţin la atât (s)
+ACCESS_REVOKED = "files.copyAccessRevoked"   # motivul unui job oprit de gardă (≠ anularea omului)
 
 # extensii compuse: „backup.tar.gz" → „backup (1).tar.gz", nu „backup.tar (1).gz"
 _COMPOUND_EXT = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst")
@@ -173,6 +175,9 @@ class CopyJob:
         self.modes: Optional[bool] = None   # True = destinaţia aplică modul (agent ≥ 58); None = încă nu ştim
         self.notes: list = []          # note la nivel de job (ex. copy.noModes)
         self._parent_modes: dict = {}  # director-părinte pe sursă → {nume: mod} (agent sursă < 58)
+        self.guard: Optional["CopyGuard"] = None   # re-verificarea drepturilor în zbor (files_api)
+        self.cancel_code = ""          # de ce s-a oprit: "" = anulat de om, ACCESS_REVOKED = de gardă
+        self.cancel_detail = ""
 
     def _hold(self, n: int) -> None:
         self.buffered += n
@@ -182,6 +187,121 @@ class CopyJob:
     def totals(self):
         live = [f for f in self.files if f.state != "skipped"]
         return sum(f.size for f in live), sum(f.done for f in live)
+
+
+# ── garda de acces a unui job în zbor ─────────────────────────────────────────────────────────
+# Drepturile se verificau DOAR la pornire / reluare: o copiere lungă continua să citească de pe
+# sursă şi să scrie pe destinaţie după ce omului i se retrăgea `files.read` / `files.write`, după
+# dezactivarea contului sau logout, ori după ce plafonul de step-up al hostului 2FA trecuse.
+# Politica (security first, fail closed): job-ul se opreşte ca la o anulare a omului, cu motiv
+# distinct. Re-verificarea are loc (a) când se schimbă drepturile (authz.subscribe — roluri,
+# legături, epoca externă a CLI-ului de admin), (b) înaintea fiecărui fişier şi a fiecărei citiri /
+# scrieri de bloc dacă epoca s-a schimbat sau au trecut COPY_GUARD_EVERY secunde, (c) la reluare
+# (ruta de retry re-verifică tot, ca la pornire).
+class CopyGuard:
+    """Aceleaşi porţi ca la pornire, pentru `job.user_id`, fără cerere HTTP: grant-urile din
+    `authz.grants_for_user` (cont dezactivat/şters → fără drepturi), sesiunea web care a pornit
+    copierea încă validă (`security.session_valid`: logout, expirare, idle), step-up-ul
+    fiecărui capăt încă acoperit (`stepup.background_stepup_ok`, INV-04)."""
+
+    def __init__(self, user_id: int, web_token: str, src_host: int, dst_host: int,
+                 src_stepup_at=None, dst_stepup_at=None):
+        self.user_id = user_id
+        self._token = web_token
+        self.src_host, self.dst_host = src_host, dst_host
+        self._at = {src_host: src_stepup_at, dst_host: dst_stepup_at}
+        if src_host == dst_host:
+            self._at[src_host] = src_stepup_at
+        self.checked_epoch = None
+        self.checked_at = 0.0
+
+    def stale(self) -> bool:
+        return (self.checked_epoch != authz.epoch()
+                or time.monotonic() - self.checked_at >= COPY_GUARD_EVERY)
+
+    async def lost(self) -> str:
+        """"" = drepturile ţin; altfel motivul (pentru jurnal, niciodată un secret)."""
+        epoch = authz.epoch()                  # citită ÎNAINTE de decizie: o schimbare în timpul ei re-verifică
+        if not await security.session_valid(self._token):
+            return "the web session that started the copy ended (logout, expiry or disabled account)"
+        g = await authz.grants_for_user(self.user_id)
+        # aceeaşi regulă ca `authz.check_host`: fără `host.view` hostul nici nu există pentru tine
+        src = await authz.perms_on(g, self.src_host)
+        if not {"host.view", "files.read"} <= src:
+            return "files.read was revoked on the source host"
+        dst = await authz.perms_on(g, self.dst_host)
+        if not {"host.view", "files.write"} <= dst:
+            return "files.write was revoked on the destination host"
+        for h in {self.src_host, self.dst_host}:
+            if not await stepup.background_stepup_ok(self.user_id, h, self._at.get(h)):
+                return "the 2FA step-up of host %d no longer covers the copy" % h
+        self.checked_epoch, self.checked_at = epoch, time.monotonic()
+        return ""
+
+
+async def _revoke(job: CopyJob, detail: str) -> None:
+    """Oprirea de către gardă = EXACT anularea omului (`cancel`): fişierele în zbor se opresc,
+    temp-urile de pe destinaţie se şterg în `finally`-ul lor, ce e deja comis rămâne. Plus motivul
+    şi un rând de audit. Idempotent."""
+    if job.cancelled or job.finished is not None:
+        return
+    # întâi steagul (orice citire/scriere următoare îl vede în `_guard` şi se opreşte), apoi
+    # auditul, abia apoi anularea task-ului: anularea opreşte şi gardianul, deci şi auditul lui
+    job.cancelled = True
+    job.cancel_code, job.cancel_detail = ACCESS_REVOKED, detail
+    try:
+        await audit.record(time.time(), "system:copy-guard", "-", "COPY", "/api/fs/copy/%s" % job.id, 403,
+                           "copy stopped: %s (%s → %s:%s)" % (detail, job.src_host_name,
+                                                              job.dst_host_name, job.dst_dir),
+                           actor_id=job.user_id, host_id=job.src_host, via="copy-guard")
+    except Exception:                          # noqa: BLE001 — auditul nu ţine copierea pornită
+        pass
+    if job.task is not None and job.task is not asyncio.current_task():
+        job.task.cancel()
+
+
+async def _guard(job: CopyJob, force: bool = False) -> None:
+    """Înaintea unui fişier / unei citiri / unei scrieri de bloc. Drepturi pierdute → job oprit şi
+    CancelledError aici, ca nimic să nu se mai citească sau scrie după decizie. Fără gardă (teste
+    vechi, apeluri directe) = neschimbat."""
+    g = job.guard
+    if job.cancelled:
+        raise asyncio.CancelledError()
+    if g is None or not (force or g.stale()):
+        return
+    try:
+        why = await g.lost()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                     # noqa: BLE001 — nu putem verifica = nu continuăm
+        why = "the access check failed (%s)" % type(e).__name__
+    if why:
+        await _revoke(job, why)
+        raise asyncio.CancelledError()
+
+
+async def _watch(job: CopyJob) -> None:
+    """Treaz la orice schimbare de drepturi (şi cel puţin la COPY_GUARD_EVERY s): o copiere
+    blocată într-un apel lung către agent tot se opreşte, nu abia la blocul următor."""
+    while job.finished is None and not job.cancelled:
+        ev = authz.subscribe()
+        try:
+            try:
+                await asyncio.wait_for(ev.wait(), timeout=COPY_GUARD_EVERY)
+            except asyncio.TimeoutError:
+                pass
+        finally:
+            authz.unsubscribe(ev)
+        g = job.guard
+        if g is None or job.finished is not None or job.cancelled:
+            return
+        try:
+            why = await g.lost()
+        except Exception as e:                 # noqa: BLE001 — fail closed
+            why = "the access check failed (%s)" % type(e).__name__
+        if why:
+            await _revoke(job, why)
+            return
 
 
 def _abs_src(job: CopyJob, p: str) -> str:
@@ -524,6 +644,7 @@ async def _copy_file(job: CopyJob, f: CopyFile) -> None:
         try:
             offset = 0
             while True:
+                await _guard(job)              # nimic citit de pe sursă după pierderea dreptului
                 resp = await src_conn.request("fs_read", path=f.src, offset=offset, timeout=60)
                 if not resp.get("ok"):
                     raise core.FileError(resp.get("msg", "eroare"))
@@ -567,6 +688,7 @@ async def _copy_file(job: CopyJob, f: CopyFile) -> None:
                 block = bytes(buf[:core.FS_CHUNK])
                 del buf[:core.FS_CHUNK]
                 try:                           # blocul în zbor spre agent e tot în memorie până la ack
+                    await _guard(job)          # nimic scris pe destinaţie după pierderea dreptului
                     await core.fs_upload_chunk(job.dst_host, f.dst, uid, off, one(block))
                 finally:
                     job._hold(-len(block))
@@ -577,6 +699,7 @@ async def _copy_file(job: CopyJob, f: CopyFile) -> None:
             block = bytes(buf)
             buf.clear()
             try:
+                await _guard(job)
                 await core.fs_upload_chunk(job.dst_host, f.dst, uid, off, one(block))
             finally:
                 job._hold(-len(block))
@@ -597,6 +720,7 @@ async def _copy_file(job: CopyJob, f: CopyFile) -> None:
         # până la `_chmod` de mai jos, care pune modul SURSEI pe agent ≥ 58).
         if not f.overwrite and (await _stat(job.dst_host, f.dst)).get("exists"):
             raise core.FileError("the destination appeared during the copy: %s" % f.dst)
+        await _guard(job)                      # commit-ul face fişierul vizibil: tot o scriere
         await core.fs_upload_commit(job.dst_host, f.dst, uid, crc32=crc)
         committed = True
         await _chmod(job, f)
@@ -635,6 +759,7 @@ def _fail(f: CopyFile, e: BaseException) -> None:
 
 async def _run(job: CopyJob) -> None:
     tasks: list = []
+    watcher = asyncio.ensure_future(_watch(job)) if job.guard is not None else None
     try:
         # destinaţia aplică modul sursei? (`fs_chmod`, agent ≥ 58) — altfel copiem şi SPUNEM
         ver = getattr(core.sources.get(job.dst_host), "agent_version", 0) or 0
@@ -645,6 +770,7 @@ async def _run(job: CopyJob) -> None:
         for f in [f for f in job.files if f.root is None]:   # faza 1: tip + mărime (+ arbore)
             if job.cancelled:
                 break
+            await _guard(job)                  # parcurgerea citeşte de pe sursă
             try:
                 await _prepare(job, f)
             except asyncio.CancelledError:
@@ -655,6 +781,7 @@ async def _run(job: CopyJob) -> None:
         for root in [f for f in job.files if f.root is None and f.kind == "dir" and f.state == "queued"]:
             if job.cancelled:
                 break
+            await _guard(job)                  # mkdir pe destinaţie = scriere
             try:
                 await _mkdirs(job, root)
             except asyncio.CancelledError:
@@ -670,6 +797,7 @@ async def _run(job: CopyJob) -> None:
             async with sem:
                 if job.cancelled:
                     return
+                await _guard(job, force=True)  # înaintea fiecărui fişier: verificare completă
                 try:
                     await _copy_file(job, f)
                 except asyncio.CancelledError:
@@ -704,6 +832,8 @@ async def _run(job: CopyJob) -> None:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
     finally:
+        if watcher is not None and not watcher.done():
+            watcher.cancel()
         for f in job.files:
             if f.state in ("queued", "running"):
                 f.state = "cancelled"
@@ -735,7 +865,7 @@ def running(user_id=None) -> int:
 
 
 def start(user_id, src_host, src_host_name, dst_host, dst_host_name, dst_dir, paths, on_conflict,
-          src_home=None, files=None) -> CopyJob:
+          src_home=None, files=None, guard: Optional[CopyGuard] = None) -> CopyJob:
     purge()
     if running(user_id) >= COPY_RUNNING_PER_USER or running() >= COPY_RUNNING_MAX:
         raise CopyRefused("copy.busy", "too many copy jobs running; wait for one to finish",
@@ -745,12 +875,13 @@ def start(user_id, src_host, src_host_name, dst_host, dst_host_name, dst_dir, pa
                           {"max": COPY_RUNNING_PER_USER})
     job = CopyJob(user_id, src_host, src_host_name, dst_host, dst_host_name, dst_dir, paths,
                   on_conflict, src_home=src_home, files=files)
+    job.guard = guard
     _jobs[job.id] = job
     job.task = asyncio.ensure_future(_run(job))
     return job
 
 
-def retry(old: CopyJob) -> CopyJob:
+def retry(old: CopyJob, guard: Optional[CopyGuard] = None) -> CopyJob:
     """Un job NOU cu ce n-a reuşit în `old` (eşuat / anulat), cu aceleaşi opţiuni. Retry-ul unui
     folder NU poate fi „re-trimite căile eşuate" (un fişier din `a/b/` ar ateriza în dst_dir, iar
     la rename folderul are alt nume pe destinaţie): re-parcurgem folderul şi îl ÎMBINĂM în EXACT
@@ -774,7 +905,7 @@ def retry(old: CopyJob) -> CopyJob:
     if not files:
         raise CopyRefused("copy.nothingToRetry", "nothing failed in that copy")
     return start(old.user_id, old.src_host, old.src_host_name, old.dst_host, old.dst_host_name,
-                 old.dst_dir, [], old.on_conflict, src_home=old.src_home, files=files)
+                 old.dst_dir, [], old.on_conflict, src_home=old.src_home, files=files, guard=guard)
 
 
 def get(job_id: str, user_id) -> Optional[CopyJob]:
@@ -826,6 +957,8 @@ def to_dict(job: CopyJob, files: bool, code_of=None) -> dict:
     noted = [f for f in job.files if f.note]
     out = {
         "job_id": job.id, "state": job.state,
+        # de ce s-a oprit un job `cancelled`: "" = de om, `files.copyAccessRevoked` = drepturi pierdute
+        "cancel_code": job.cancel_code,
         "src_host": job.src_host, "src_host_name": job.src_host_name,
         "dst_host": job.dst_host, "dst_host_name": job.dst_host_name,
         "dst_dir": job.dst_dir, "on_conflict": job.on_conflict,

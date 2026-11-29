@@ -2192,6 +2192,7 @@ const ro: Lang = {
     'err.copy.nothingToRetry': "Nimic n-a eșuat în copierea asta.",
     'err.copy.running': "Copierea încă rulează.",
     'err.files.notRegular': "Nu e un fișier obișnuit (dispozitiv, socket sau FIFO) — refuzat.",
+    'err.files.copyAccessRevoked': "Copierea a fost oprită: nu mai ai acces la unul dintre hosturi (rol schimbat, cont dezactivat, deconectare sau step-up 2FA expirat). Fișierele deja copiate rămân.",
     'hostOffline.title': "{host} e offline",
     'hostOffline.viaTitle': "Hostul de salt {host} e offline",
     'hostOffline.connLostTitle': "Conexiunea cu {host} s-a pierdut",

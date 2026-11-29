@@ -503,6 +503,16 @@ async def _copy_host(host_id: int, what: str):
     return row
 
 
+def _copy_guard(request: Request, user, src_host: int, dst_host: int) -> "fscopy.CopyGuard":
+    """Garda job-ului (fscopy.CopyGuard): legată de sesiunea web care l-a pornit şi de factorul de
+    step-up deja verificat mai sus pe fiecare capăt (`opened_at` al ferestrei; None = host fără 2FA).
+    Chemată DUPĂ `require_host_stepup`, deci fereastra, dacă e cerută, e deschisă acum."""
+    return fscopy.CopyGuard(
+        user["id"], request.cookies.get(security.COOKIE_NAME) or "", src_host, dst_host,
+        security.stepup_window_opened_at(user["id"], src_host),
+        security.stepup_window_opened_at(user["id"], dst_host))
+
+
 def _copy_code_of(msg: str) -> str:
     code = fserrors.file_api_error(core.FileError(msg)).code
     # copy rows carry a code but no vars: for texts that need {reason}, the raw message is better
@@ -541,6 +551,7 @@ async def fs_copy_start(body: FsCopyIn, request: Request, user=Depends(authz.per
     await stepup.require_host_stepup(body.src_host, user)
     if body.dst_host != body.src_host:
         await stepup.require_host_stepup(body.dst_host, user)
+    guard = _copy_guard(request, user, body.src_host, body.dst_host)
     try:
         core.agent_or_raise(body.src_host)
         core.agent_or_raise(body.dst_host)
@@ -562,7 +573,7 @@ async def fs_copy_start(body: FsCopyIn, request: Request, user=Depends(authz.per
         fscopy.audit_what(nf, nd, nu), src["name"], first, dst["name"], dst_dir))
     try:
         job = fscopy.start(user["id"], body.src_host, src["name"], body.dst_host, dst["name"],
-                           dst_dir, paths, body.on_conflict, src_home=src_home)
+                           dst_dir, paths, body.on_conflict, src_home=src_home, guard=guard)
     except fscopy.CopyRefused as e:
         raise _copy_refused(e)
     log.info("fs copy %s started: %s host=%s → host=%s:%s", job.id, fscopy.audit_what(nf, nd, nu),
@@ -616,7 +627,7 @@ async def fs_copy_retry(job_id: str, request: Request, user=Depends(security.req
     except core.AgentGone:
         raise ApiError(409, "host.offline", "the host is offline")
     try:
-        job = fscopy.retry(old)
+        job = fscopy.retry(old, guard=_copy_guard(request, user, old.src_host, old.dst_host))
     except fscopy.CopyRefused as e:
         raise _copy_refused(e)
     old_dirs = {f.src for f in old.files if f.root is None and f.kind == "dir"}
