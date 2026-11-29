@@ -22,7 +22,8 @@ proces se spune explicit, în loc să se pretindă făcut.
     docker exec -it webterm-app-1 python3 -m app.admin enable someone@example.com
     docker exec webterm-app-1 python3 -m app.admin health [--json] [--all] [--wait S --newer-than T]
     # mqtt-provision (3.9): fişierele brokerului inclus, într-un container de unică folosinţă
-    docker run --rm --network none --user 0:0 --entrypoint python3 -v "$PWD/secrets:/out" <image> \
+    docker run --rm --network none --user 0:0 --entrypoint python3 \
+        -v "$PWD/secrets/mosquitto:/out/mosquitto" -v "$PWD/secrets/mqtt-client:/out/mqtt-client" <image> \
         -m app.admin mqtt-provision --out /out     # vezi app/mqttprovision.py, deploy/mosquitto/README.md
     # vacuum (3.8): singura care cere gateway-ul oprit — vezi NEEDS_LOCK mai jos
     docker compose -f docker-compose.prod.yml stop app

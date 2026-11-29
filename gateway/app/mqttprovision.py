@@ -6,8 +6,9 @@
     python -m app.admin mqtt-provision --out … --mqtt-reprovision --mqtt-id <new> --mqtt-revoke-id <old>
 
 `install.sh` / `deploy.sh --with-mqtt` run it once per install in a throwaway container of the
-WebTerm image (`--network none`); it touches no data directory, no database and no key, so the
-admin-command rule of INV-14 is unaffected. It writes, under `--out`:
+WebTerm image (`--network none`), with ONLY `secrets/mosquitto` and `secrets/mqtt-client` mounted
+under `--out` (review L8: never the rest of `secrets/`); it touches no data directory, no database
+and no key, so the admin-command rule of INV-14 is unaffected. It writes, under `--out`:
 
     mosquitto/ca/            0700 root   ca.key (0400), ca.crt — OUTSIDE both mounts
     mosquitto/broker/        0500 1883   server.crt, server.key (0400), dynamic-security.json (0400)

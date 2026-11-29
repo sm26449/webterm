@@ -230,6 +230,9 @@ def deploy_checks():
     for f in ("deploy.sh", "install.sh", "upgrade.sh", "gateway/app/mqttprovision.py"):
         check("%s never writes WEBTERM_MQTT_ENABLED" % f, not re.search(r"WEBTERM_MQTT_ENABLED\s*[=\"]|set_env\s+WEBTERM_MQTT_ENABLED",
                                                                        read(f)))
+    check("review L8: deploy.sh mounts only secrets/mosquitto and secrets/mqtt-client for provisioning",
+          '-v "$SECRETS_DIR:/out"' not in dep and '-v "$SECRETS_DIR/mosquitto:/out/mosquitto" '
+          '-v "$SECRETS_DIR/mqtt-client:/out/mqtt-client"' in dep)
     m = re.search(r"^profile_has\(\) \{.*?^\}\nprofile_add\(\) \{.*?^\}\n", dep, re.S | re.M)
     check("deploy.sh defines profile_has / profile_add", bool(m))
     if not m or not shutil.which("bash"):

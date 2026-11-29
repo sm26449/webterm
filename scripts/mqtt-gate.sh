@@ -41,7 +41,10 @@ trap cleanup EXIT
 docker image inspect "$IMG" >/dev/null 2>&1 || { echo "image $IMG missing: run the build step first" >&2; exit 2; }
 
 prov() {  # app.admin mqtt-provision într-un container de unică folosinţă, fără reţea (ca install.sh)
-  docker run --rm --network none --user 0:0 --entrypoint python3 -v "$WORK/secrets:/out" "$IMG" \
+  mkdir -p "$WORK/secrets/mosquitto" "$WORK/secrets/mqtt-client"
+  # ca deploy.sh (review L8): doar cele două directoare scrise, nu tot secrets/
+  docker run --rm --network none --user 0:0 --entrypoint python3 \
+    -v "$WORK/secrets/mosquitto:/out/mosquitto" -v "$WORK/secrets/mqtt-client:/out/mqtt-client" "$IMG" \
     -m app.admin mqtt-provision --out /out "$@"
 }
 drive() {  # $1 = reţeaua, restul = pasul driver-ului (scripts/mqtt-gate.py) în imaginea WebTerm

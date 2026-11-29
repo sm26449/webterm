@@ -68,9 +68,11 @@ Automated renewal and rotation come later. Until then:
 
 ```sh
 cd /opt/webterm
-IMG=$(docker compose -f docker-compose.prod.yml config --images | grep -m1 /webterm)
+IMG=$(sudo docker compose -f docker-compose.prod.yml config --images | grep -m1 /webterm)
+# only the two directories it writes are mounted, never the rest of secrets/
 prov() { sudo docker run --rm --network none --user 0:0 --entrypoint python3 \
-           -v "$PWD/secrets:/out" "$IMG" -m app.admin mqtt-provision --out /out "$@"; }
+           -v "$PWD/secrets/mosquitto:/out/mosquitto" -v "$PWD/secrets/mqtt-client:/out/mqtt-client" \
+           "$IMG" -m app.admin mqtt-provision --out /out "$@"; }
 
 # the broker certificate (2 years; System health warns 30 days before): same CA, new key
 prov --renew-cert [--mqtt-name another.name]

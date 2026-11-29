@@ -396,7 +396,11 @@ if profile_has mqtt && [ ! -f "$SECRETS_DIR/mosquitto/provision.json" ]; then
   MQ_IMG=${WEBTERM_IMAGE:-$($COMPOSE -f "$FILE" config --images 2>/dev/null | grep -m1 '/webterm[:@]' || true)}
   [ -n "$MQ_IMG" ] || { echo "✗ cannot tell which WebTerm image to provision the MQTT broker with" >&2; exit 1; }
   echo "→ Provisioning the bundled MQTT broker (secrets/mosquitto/, secrets/mqtt-client/)…"
-  if ! docker run --rm --network none --user 0:0 --entrypoint python3 -v "$SECRETS_DIR:/out" "$MQ_IMG" \
+  # review L8: containerul vede DOAR cele două directoare pe care le scrie, nu tot secrets/ (token de setup,
+  # secretul OIDC, parola SMTP, cheile Authentik, cheia principală)
+  mkdir -p "$SECRETS_DIR/mosquitto" && chmod 0700 "$SECRETS_DIR/mosquitto"
+  if ! docker run --rm --network none --user 0:0 --entrypoint python3 \
+       -v "$SECRETS_DIR/mosquitto:/out/mosquitto" -v "$SECRETS_DIR/mqtt-client:/out/mqtt-client" "$MQ_IMG" \
        -m app.admin mqtt-provision --out /out ${MQTT_NAMES[@]+"${MQTT_NAMES[@]}"}; then
     echo "✗ the bundled MQTT broker could not be provisioned (an image older than 3.9?); nothing was started" >&2
     exit 1
