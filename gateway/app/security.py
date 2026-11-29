@@ -898,13 +898,65 @@ def _limits_for(key: str) -> tuple:
     return _IP_MAX_FAILS, _FAIL_WINDOW
 
 
+# Încercări ÎN CURS pe cheie (audit 3.9.1, M-1). Plafoanele se verificau înainte de `await`-ul
+# argon2, iar eşecul se număra abia după el: N cereri trimise deodată treceau TOATE de poartă (40
+# parole greşite simultane de la un IP cu plafon 5 → 40 × 401). Acum fiecare încercare îşi rezervă
+# locul SINCRON, la poartă, înainte de primul `await`; rezervarea contează ca un eşec deja făcut
+# (`eşecuri + în curs >= plafon` → refuz) şi se eliberează la ieşire — după ce eşecul real a fost
+# înregistrat (deci „convertită") sau după un succes (deci „eliberată").
+_in_flight: dict = {}       # cheie -> câte verificări sunt în curs acum
+_INFLIGHT_RETRY = 5         # secunde: verificările în curs se termină repede, apoi lockout-ul real
+
+
+class AttemptHold:
+    """Rezervările unei cereri. `add(key)` e sincron; `with` garantează eliberarea (şi la excepţie
+    sau anulare), altfel o cerere căzută ar ţine cheia blocată pe vecie."""
+
+    def __init__(self, *keys: str):
+        self._keys: list = []
+        for k in keys:
+            self.add(k)
+
+    def add(self, key: str) -> None:
+        _in_flight[key] = _in_flight.get(key, 0) + 1
+        self._keys.append(key)
+
+    def release(self) -> None:
+        for k in self._keys:
+            n = _in_flight.get(k, 0) - 1
+            if n > 0:
+                _in_flight[k] = n
+            else:
+                _in_flight.pop(k, None)
+        self._keys = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+        return False
+
+
+def hold_attempt(*keys: str) -> AttemptHold:
+    """`with security.hold_attempt(key): await verify…; record_login_failure(key)` — imediat după
+    `login_allowed(key)`, fără niciun `await` între ele."""
+    return AttemptHold(*keys)
+
+
 def login_allowed(ip: str) -> tuple:
-    """Returns (allowed, retry_after_seconds)."""
+    """Returns (allowed, retry_after_seconds). Numără şi verificările în curs pe cheie (M-1)."""
     now = time.time()
     unlock = _ip_locked.get(ip)
     if unlock and unlock > now:
         return False, int(unlock - now)
     _prune(now)
+    pending = _in_flight.get(ip, 0)
+    if pending:
+        cap, window = _limits_for(ip)
+        done = sum(1 for t in _ip_fails.get(ip, []) if now - t < window)
+        if done + pending >= cap:
+            return False, _INFLIGHT_RETRY
     if _GLOBAL_MAX_FAILS and len(_global_fails) >= _GLOBAL_MAX_FAILS:
         # F-02: înainte, asta REFUZA pe toată lumea — inclusiv passkey-urile, inclusiv
         # proprietarul, fără resetare din UI. 100 de parole greşite de la câteva IP-uri,

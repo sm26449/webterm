@@ -219,7 +219,10 @@ async def setup(creds: Credentials, request: Request, response: Response):
     allowed, retry = security.login_allowed(ip)
     if not allowed:
         raise rate_limited(retry)
-    await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
+    # M-1 (audit 3.9.1): rezervat pe durata singurului `await` dinainte de verificare; comparaţia şi
+    # înregistrarea eşecului de mai jos sunt sincrone, deci nicio altă cerere nu se strecoară între ele
+    with security.hold_attempt(ip):
+        await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
     if not _setup_token or not security.tokens_equal(creds.setup_token, _setup_token):
         locked, fails = security.record_login_failure(ip)
         edgeguard.note_web_refusal("login_locked" if locked else "login_failed", ip)
@@ -350,6 +353,16 @@ async def login(request: Request, response: Response):
         # invariantul pe care auditul trebuie să-l apere. Emailul încercat se marchează DOAR după
         # ce trecem de lockout, deci doar pentru un număr mărginit de încercări reale per IP.
         raise rate_limited(retry)
+    # M-1 (audit 3.9.1): locul se rezervă SINCRON, imediat după poartă şi înainte de primul
+    # `await`; altfel N cereri simultane treceau toate de plafon înainte să se numere vreun eşec
+    with security.hold_attempt(ip) as hold:
+        return await _login_attempt(request, response, creds, ip, retry, hold)
+
+
+async def _login_attempt(request: Request, response: Response, creds, ip: str, retry: int,
+                         hold) -> dict:
+    """Restul login-ului, cu locul IP-ului deja rezervat (`hold`). Cheile pe cont se rezervă tot
+    aici, sincron, înainte de primul `await` — şi pentru un cont inexistent, pe acelaşi drum."""
     # auditul se scrie din middleware, DUPĂ răspuns — un login eșuat n-are cookie, deci
     # marcăm aici emailul încercat (altfel jurnalul ar arăta doar „cineva, de la IP-ul X")
     audit.actor(request, creds.email.strip().lower())
@@ -364,6 +377,12 @@ async def login(request: Request, response: Response):
     # plafonul dur se verifică MEREU (nu doar în lockout-ul moale): după cele 15 minute ale celui moale,
     # altfel, încă 5 încercări se numărau pe el şi plafonul dur nu mai era atins niciodată
     hard_ok, hard_retry = security.login_allowed(acct_hard)
+    # M-1: rezervarea merge pe cheia pe care s-ar număra eşecul — cea moale cât contul nu e în
+    # lockout, cea dură în lockout-ul moale (aceeaşi regulă ca `record_login_failure` mai jos)
+    if acct_ok:
+        hold.add(acct)
+    elif hard_ok:
+        hold.add(acct_hard)
     # INV-07: IP-ul de pe care ACEST cont s-a autentificat recent nu e blocat de plafonul dur —
     # Ownerul (break-glass) intră de la el chiar cât un atacator îi ţine contul sub asediu
     if not hard_ok:
@@ -413,6 +432,7 @@ async def login(request: Request, response: Response):
         t_ok, t_retry = security.login_allowed(tkey)
         if not t_ok:
             raise rate_limited(t_retry)
+        hold.add(tkey)          # M-1: rezervat înainte de `await`, ca parola
         if not await security.verify_second_factor(user, creds.totp_code):
             security.record_login_failure(ip, acct)
             security.record_login_failure(tkey)
@@ -5931,8 +5951,11 @@ async def install_script(enroll_token: str, request: Request):
         if not allowed:
             raise ApiError(429, "enroll.tooMany", "too many wrong enroll passwords; retry in %ds" % retry)
         supplied = request.headers.get("x-enroll-pass", "")
-        if not supplied or not await security.verify_password_async(supplied, probe["enroll_pass_hash"]):
-            security.record_login_failure(key)
+        with security.hold_attempt(key):    # M-1 (audit 3.9.1): rezervat înainte de `await`
+            good = bool(supplied) and await security.verify_password_async(supplied, probe["enroll_pass_hash"])
+            if not good:
+                security.record_login_failure(key)
+        if not good:
             raise ApiError(403, "enroll.badPass",
                            "this enrollment link needs its password (X-Enroll-Pass header)")
         security.record_login_success(key)
@@ -5986,8 +6009,11 @@ async def group_install_script(group_token: str, request: Request):
         if not allowed:
             raise ApiError(429, "enroll.tooMany", "too many wrong enroll passwords; retry in %ds" % retry)
         supplied = request.headers.get("x-enroll-pass", "")
-        if not supplied or not await security.verify_password_async(supplied, probe["pass_hash"]):
-            security.record_login_failure(key)
+        with security.hold_attempt(key):    # M-1 (audit 3.9.1): rezervat înainte de `await`
+            good = bool(supplied) and await security.verify_password_async(supplied, probe["pass_hash"])
+            if not good:
+                security.record_login_failure(key)
+        if not good:
             raise ApiError(403, "enroll.badPass",
                            "this enrollment link needs its password (X-Enroll-Pass header)")
         security.record_login_success(key)

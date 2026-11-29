@@ -91,11 +91,12 @@ async def consume_factor(host_id: int, user, grant: str, password: str,
         if not allowed:
             raise ApiError(429, "auth.rateLimited", "too many 2FA attempts; retry in %ds" % retry,
                            headers={"Retry-After": str(retry)}, vars={"retry": int(retry)})
-        await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
-        if not await security.verify_second_factor(user, totp):
-            security.record_login_failure(key)
-            raise ApiError(403, "stepup.totp", "wrong or already-used 2FA code")
-        security.record_login_success(key)
+        with security.hold_attempt(key):    # M-1 (audit 3.9.1): rezervat înainte de `await`
+            await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
+            if not await security.verify_second_factor(user, totp):
+                security.record_login_failure(key)
+                raise ApiError(403, "stepup.totp", "wrong or already-used 2FA code")
+            security.record_login_success(key)
         security.open_stepup_window(user["id"], host_id)
         return
     if host_2fa:
@@ -215,19 +216,23 @@ async def verify_reauth_password(user, password: str) -> bool:
     # de a invalida sesiunea atacatorului, el repeta la fiecare 15 minute şi ţinea uşa închisă la
     # nesfârşit. Costul: un `verify_password` (argon2) per cerere şi în lockout, deci păstrăm un
     # plafon separat, mult mai larg, ca gard anti-CPU.
+    hard = "reauth-hard:%d" % user["id"]
     allowed, retry = security.login_allowed(key)
-    if not allowed and not security.login_allowed("reauth-hard:%d" % user["id"])[0]:
+    if not allowed and not security.login_allowed(hard)[0]:
         raise rate_limited(retry)
-    await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
-    if await security.verify_password_async(password, user["password_hash"]):
-        security.record_login_success(key)
-        security.record_login_success("reauth-hard:%d" % user["id"])
-        return True
-    security.record_login_failure(key)
-    if not allowed:
-        # eşec ÎN lockout: numărăm pe plafonul dur, ca ghicirea să nu devină gratuită
-        security.record_login_failure("reauth-hard:%d" % user["id"])
-    return False
+    # M-1 (audit 3.9.1): locul se rezervă sincron, pe cheia pe care s-ar număra eşecul, înainte de
+    # `await` — altfel N verificări simultane treceau toate de plafon
+    with security.hold_attempt(key if allowed else hard):
+        await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
+        if await security.verify_password_async(password, user["password_hash"]):
+            security.record_login_success(key)
+            security.record_login_success(hard)
+            return True
+        security.record_login_failure(key)
+        if not allowed:
+            # eşec ÎN lockout: numărăm pe plafonul dur, ca ghicirea să nu devină gratuită
+            security.record_login_failure(hard)
+        return False
 
 
 async def reauth_for_access_change(user, request, body, what: str) -> None:

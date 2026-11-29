@@ -179,12 +179,13 @@ async def _verify_reauth(user, password: str) -> bool:
     if not allowed:
         raise ApiError(429, "auth.rateLimited", f"too many attempts; retry in {retry}s",
                        headers={"Retry-After": str(retry)}, vars={"retry": int(retry)})
-    await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
-    if await security.verify_password_async(password, user["password_hash"]):
-        security.record_login_success(key)
-        return True
-    security.record_login_failure(key)
-    return False
+    with security.hold_attempt(key):    # M-1 (audit 3.9.1): rezervat înainte de `await`
+        await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
+        if await security.verify_password_async(password, user["password_hash"]):
+            security.record_login_success(key)
+            return True
+        security.record_login_failure(key)
+        return False
 
 
 async def second_gate(user, request: Request, body, what: str) -> None:
@@ -217,14 +218,18 @@ async def second_gate(user, request: Request, body, what: str) -> None:
         if not allowed:
             raise ApiError(429, "passkey.tooManyTotp",
                            "too many wrong 2FA codes; retry in %ds" % retry)
-        await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
-        if not await security.verify_second_factor(user, body.totp_code):
+        with security.hold_attempt(key):    # M-1 (audit 3.9.1): rezervat înainte de `await`
+            await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
+            totp_ok = await security.verify_second_factor(user, body.totp_code)
+            if not totp_ok:
+                security.record_login_failure(key)
+        if not totp_ok:
             # FĂRĂ portiţă „codul corect trece oricum în lockout", spre deosebire de calea cu
             # parola: acolo portiţa există ca atacatorul să nu poată închide contul proprietarului
             # cu parole greşite. Aici ar anula exact apărarea — ghicitorul are nevoie de o
             # singură nimereală, iar dacă aceea trece, plafonul n-a existat. Costul asumat: cine
             # îţi ştie deja parola îţi poate bloca 15 minute administrarea passkey-urilor.
-            security.record_login_failure(key)
+            # (eşecul e deja numărat mai sus, înainte de eliberarea rezervării)
             raise ApiError(401, "passkey.badTotp", "wrong or already-used 2FA code")
         security.record_login_success(key)
         return
@@ -292,27 +297,29 @@ async def login_verify(body: CredentialBody, request: Request, response: Respons
     if not allowed:
         raise ApiError(429, "auth.rateLimited", f"too many attempts; retry in {retry}s",
                        headers={"Retry-After": str(retry)}, vars={"retry": int(retry)})
-    await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
-    expected = _consume_anon(body.credential)
-    cred_id = base64url_to_bytes(body.credential.get("rawId", ""))
-    row = await db.fetchone(
-        "SELECT * FROM webauthn_credentials WHERE credential_id=?", cred_id)
-    if not row:
-        security.record_login_failure(ip)
-        raise ApiError(401, "passkey.unknown", "unknown passkey")
-    try:
-        result = verify_authentication_response(
-            credential=body.credential,
-            expected_challenge=expected,
-            expected_rp_id=_rp_id(),
-            expected_origin=config.PUBLIC_URL,
-            credential_public_key=row["public_key"],
-            credential_current_sign_count=row["sign_count"],
-            require_user_verification=True,
-        )
-    except Exception as e:
-        security.record_login_failure(ip)
-        raise ApiError(401, "passkey.authFailed", "authentication failed: %s" % e)
+    # M-1 (audit 3.9.1): locul IP-ului se rezervă sincron, înainte de primul `await`
+    with security.hold_attempt(ip):
+        await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
+        expected = _consume_anon(body.credential)
+        cred_id = base64url_to_bytes(body.credential.get("rawId", ""))
+        row = await db.fetchone(
+            "SELECT * FROM webauthn_credentials WHERE credential_id=?", cred_id)
+        if not row:
+            security.record_login_failure(ip)
+            raise ApiError(401, "passkey.unknown", "unknown passkey")
+        try:
+            result = verify_authentication_response(
+                credential=body.credential,
+                expected_challenge=expected,
+                expected_rp_id=_rp_id(),
+                expected_origin=config.PUBLIC_URL,
+                credential_public_key=row["public_key"],
+                credential_current_sign_count=row["sign_count"],
+                require_user_verification=True,
+            )
+        except Exception as e:
+            security.record_login_failure(ip)
+            raise ApiError(401, "passkey.authFailed", "authentication failed: %s" % e)
     await db.execute("UPDATE webauthn_credentials SET sign_count=? WHERE id=?",
                      result.new_sign_count, row["id"])
     user = await db.fetchone("SELECT * FROM users WHERE id=?", row["user_id"])
@@ -381,29 +388,31 @@ async def stepup_verify(body: StepupVerify, request: Request,
     if not allowed:
         raise ApiError(429, "auth.rateLimited", f"too many attempts; retry in {retry}s",
                        headers={"Retry-After": str(retry)}, vars={"retry": int(retry)})
-    await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
-    expected = _consume(body.credential, user["id"])
-    cred_id = base64url_to_bytes(body.credential.get("rawId", ""))
-    # legat de utilizatorul curent: un passkey al altcuiva nu deblochează nimic
-    row = await db.fetchone(
-        "SELECT * FROM webauthn_credentials WHERE credential_id=? AND user_id=?",
-        cred_id, user["id"])
-    if not row:
-        security.record_login_failure(ip)
-        raise ApiError(401, "passkey.unknown", "unknown passkey")
-    try:
-        result = verify_authentication_response(
-            credential=body.credential,
-            expected_challenge=expected,
-            expected_rp_id=_rp_id(),
-            expected_origin=config.PUBLIC_URL,
-            credential_public_key=row["public_key"],
-            credential_current_sign_count=row["sign_count"],
-            require_user_verification=True,
-        )
-    except Exception as e:
-        security.record_login_failure(ip)
-        raise ApiError(401, "passkey.authFailed", "2FA verification failed: %s" % e)
+    # M-1 (audit 3.9.1): locul IP-ului se rezervă sincron, înainte de primul `await`
+    with security.hold_attempt(ip):
+        await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
+        expected = _consume(body.credential, user["id"])
+        cred_id = base64url_to_bytes(body.credential.get("rawId", ""))
+        # legat de utilizatorul curent: un passkey al altcuiva nu deblochează nimic
+        row = await db.fetchone(
+            "SELECT * FROM webauthn_credentials WHERE credential_id=? AND user_id=?",
+            cred_id, user["id"])
+        if not row:
+            security.record_login_failure(ip)
+            raise ApiError(401, "passkey.unknown", "unknown passkey")
+        try:
+            result = verify_authentication_response(
+                credential=body.credential,
+                expected_challenge=expected,
+                expected_rp_id=_rp_id(),
+                expected_origin=config.PUBLIC_URL,
+                credential_public_key=row["public_key"],
+                credential_current_sign_count=row["sign_count"],
+                require_user_verification=True,
+            )
+        except Exception as e:
+            security.record_login_failure(ip)
+            raise ApiError(401, "passkey.authFailed", "2FA verification failed: %s" % e)
     await db.execute("UPDATE webauthn_credentials SET sign_count=? WHERE id=?",
                      result.new_sign_count, row["id"])
     security.record_login_success(ip, security.login_key(user["email"]))
