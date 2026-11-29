@@ -117,6 +117,24 @@ async def main():
         r = await c.patch(f"/api/hosts/{hid}", json={"hostname": "localhost"})
         check("L-1: PATCH host telnet direct → localhost → 400 host.blockedTarget",
               r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
+        # audit 3.9.1, L4: un host vechi la o adresă refuzată acum se poate redenumi / eticheta
+        await db.execute("UPDATE hosts SET hostname='169.254.169.254' WHERE id=?", hid)
+        r = await c.patch(f"/api/hosts/{hid}", json={"name": "legacy-renamed", "tags": "old"})
+        check("L4: PATCH doar nume / etichete pe un host la o adresă refuzată acum → 200",
+              r.status_code == 200, r.text[:160])
+        r = await c.patch(f"/api/hosts/{hid}", json={"name": "legacy-2", "hostname": "169.254.169.254",
+                                                      "connection_type": "telnet"})
+        check("L4: …şi cu formularul întreg (aceeaşi destinaţie, neschimbată) → 200", r.status_code == 200,
+              r.text[:160])
+        r = await c.patch(f"/api/hosts/{hid}", json={"hostname": "169.254.169.253"})
+        check("L4: …dar o destinaţie NOUĂ refuzată → 400 host.blockedTarget",
+              r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
+        r = await c.patch(f"/api/hosts/{hid}", json={"connection_type": "ssh", "ssh_username": "u"})
+        check("L4: …şi o schimbare de tip pe ea → 400 host.blockedTarget",
+              r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
+        check("L4: …iar dial-ul spre ea rămâne refuzat",
+              await _raises(core.check_dial_target("169.254.169.254", 23), OSError))
+        await db.execute("UPDATE hosts SET hostname='10.0.0.5' WHERE id=?", hid)
         agent = (await c.post("/api/hosts", json={"name": "agent"})).json()["id"]
         r = await c.post(f"/api/hosts/{agent}/forwards", json={"label": "md", "target_host": "169.254.169.254",
                                                                 "target_port": 80, "scheme": "http"})

@@ -406,7 +406,14 @@ async def update_host(host_id: int, host: HostPatch, request: Request,
 
     if new_type in conntypes.NETWORK and not hostname:
         raise ApiError(400, "host.hostnameRequired", "hostname required for a direct connection")
-    if new_type in conntypes.NETWORK and netnames.blocked_target(hostname, direct=new_type not in conntypes.JUMP):
+    # L4 (audit 3.9.1): verificată doar când PATCH-ul atinge destinaţia (nume sau tip). Un host salvat
+    # înainte de 3.9.1 la o adresă refuzată acum trebuie să se poată redenumi / muta / eticheta; dial-ul
+    # o refuză oricum (`core.check_dial_target`), deci nimic nu se conectează acolo.
+    # Comparat după VALOARE: formularul trimite toate câmpurile la fiecare salvare.
+    touches_target = (hostname != (row["hostname"] or "").strip() or new_type != old_type
+                      or ("via_host_id" in given and given["via_host_id"] != row["via_host_id"]))
+    if new_type in conntypes.NETWORK and touches_target \
+            and netnames.blocked_target(hostname, direct=new_type not in conntypes.JUMP):
         # audit 2026-11-29 #6: aceeaşi poartă ca testul de conexiune, şi la salvare (+ la conectare)
         raise ApiError(400, "host.blockedTarget",
                        "that address is the cloud metadata service or a link-local address")
