@@ -152,6 +152,28 @@ async def main():
         r = await c.post(f"/api/hosts/{plain}/stepup", json={"stepup_password": PW})
         check("/stepup pe host FĂRĂ 2FA cu parola → 200 (neschimbat)", r.status_code == 200, r.text[:160])
 
+        # ── audit 2026-11-29 #3 (cazul A din tools/repro.py): fereastra deschisă cu parola pe un host
+        # fără 2FA nu supravieţuieşte activării require_2fa ──
+        p2 = (await c.post("/api/hosts", json={"name": "devine-2fa-dupa-parola"})).json()["id"]
+        r = await c.post(f"/api/hosts/{p2}/stepup", json={"stepup_password": PW})
+        check("#3: step-up cu parola pe host FĂRĂ 2FA → 200 (fereastra se deschide)", r.status_code == 200, r.text[:120])
+        r = await c.post(f"/api/hosts/{p2}/require-2fa", json={"enabled": True})
+        check("#3: activarea require_2fa → 200", r.status_code == 200, r.text[:120])
+        check("#3: …fereastra (deschisă cu parola) e închisă", not security.stepup_window_is_open(uid, p2))
+        for path, body in ((f"/api/hosts/{p2}/run", {"command": "id"}), (f"/api/hosts/{p2}/sessions", {})):
+            r = await c.post(path, json=body)
+            check(f"#3: {path.split(str(p2))[1]} după activare → 403 (nu 409 host.offline)",
+                  r.status_code == 403 and (_code(r) or "").startswith("stepup."), "%s %s" % (r.status_code, r.text[:120]))
+        # apărare în adâncime: chiar dacă fereastra ar rămâne deschisă (require_2fa setat pe altă cale)
+        p3 = (await c.post("/api/hosts", json={"name": "2fa-pe-alta-cale"})).json()["id"]
+        await c.post(f"/api/hosts/{p3}/stepup", json={"stepup_password": PW})
+        await db.execute("UPDATE hosts SET require_2fa=1 WHERE id=?", p3)
+        check("#3: fereastra de parolă încă deschisă (setare directă în DB)", security.stepup_window_is_open(uid, p3))
+        r = await c.post(f"/api/hosts/{p3}/run", json={"command": "id"})
+        check("#3: require_host_stepup refuză fereastra deschisă DOAR cu parola pe un host 2FA",
+              r.status_code == 403 and (_code(r) or "").startswith("stepup."), "%s %s" % (r.status_code, r.text[:120]))
+        security._stepup_windows.clear()
+
         # ── fix 2: avertisment la activarea require_2fa fără factor ──────────
         other = (await c.post("/api/hosts", json={"name": "devine-critic"})).json()["id"]
         r = await c.post(f"/api/hosts/{other}/require-2fa", json={"enabled": True})

@@ -159,7 +159,11 @@ async def require_host_stepup(host_id: int, user, grant: str = "", password: str
     # un gate de „factor proaspăt" (deploy de cheie) rămânea în deadlock — /stepup returna pe
     # fereastra deschisă fără s-o reînnoiască. Parola NU sare peste passkey: ordinea de mai jos
     # (passkey → sso → parolă) rămâne, deci un user cu passkey tot passkey trebuie să dea. (audit v54)
-    if not (grant or password or totp) and security.stepup_window_ok(user["id"], host_id):
+    # INV-04 (docs/design/INVARIANTS.md): o fereastră deschisă cu parola singură (pe un host care atunci nu cerea 2FA) nu e un factor:
+    # pe un host `require_2fa` nu trece, chiar dacă încă e deschisă (apărare în adâncime pe lângă
+    # închiderea ferestrelor la activare, `security.clear_stepup_for_host`).
+    if not (grant or password or totp) and not _window_opened_by_password(user["id"], host_id) \
+            and security.stepup_window_ok(user["id"], host_id):
         return
     # Cerem passkey doar dacă omul CHIAR are unul. Ramura se alegea după URL-ul public
     # (`_webauthn_available` verifică doar că rp_id e un domeniu, nu un IP), nu după credenţialele

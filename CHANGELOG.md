@@ -10,6 +10,11 @@ back.
 ## [Unreleased]
 
 ### Security
+- **Turning on *Require 2FA* now takes effect at once.** A step-up window opened with the account
+  password while the host did not need 2FA stayed valid for up to an hour after the host was
+  marked, so a stolen cookie and password kept access exactly when the admin hardened the host.
+  Enabling the setting now closes every open window on that host, and a window opened with the
+  password alone is never accepted on a 2FA host.
 - **Password guessing is now limited per account, not only per IP.** Any successful sign-in from an
   IP cleared that IP's failed attempts, so someone with any account (even one without a role) could
   sign in to it after every few wrong passwords for another account and keep guessing. Failed

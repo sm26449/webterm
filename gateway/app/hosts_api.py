@@ -630,6 +630,9 @@ async def set_require_2fa(host_id: int, body: Toggle2fa, user=Depends(authz.perm
     await stepup.require_host_stepup(host_id, user, body.stepup_grant, body.stepup_password, body.stepup_totp)
     await db.execute("UPDATE hosts SET require_2fa=? WHERE id=?", int(body.enabled), host_id)
     if body.enabled:
+        # INV-04 (docs/design/INVARIANTS.md): ferestrele deschise cât hostul nu cerea 2FA (poate cu parola singură) se închid acum,
+        # pentru toţi; următoarea acţiune cere un factor real (audit 2026-11-29 #3)
+        security.clear_stepup_for_host(host_id)
         # Biletul de forward e valabil 12h şi nu ştie de host. Cine marchează un host „cere 2FA"
         # tocmai fiindcă e îngrijorat rămânea cu tunelurile deschise până la expirare: handshake-ul
         # NOU cerea step-up, cel vechi mergea în continuare. `logout` bumpează deja epoch-ul.

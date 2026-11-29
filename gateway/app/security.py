@@ -1050,6 +1050,16 @@ def stepup_window_record(user_id: int, host_id: int) -> Optional[tuple]:
     return _stepup_windows.get((user_id, host_id))
 
 
+def clear_stepup_for_host(host_id: int) -> None:
+    """Închide ferestrele de step-up ale TUTUROR pe un host (la activarea `require_2fa`): o fereastră
+    deschisă înainte, când hostul nu cerea 2FA, putea fi deschisă cu parola singură — nu e un al
+    doilea factor (INV-04) şi nu trebuie să treacă de noua cerinţă."""
+    for k in [k for k in _stepup_windows if k[1] == host_id]:
+        _stepup_windows.pop(k, None)
+    for t in [t for t, v in _stepup_grants.items() if len(v) > 1 and v[1] == host_id]:
+        _stepup_grants.pop(t, None)
+
+
 def clear_stepup_for(user_id: int) -> None:
     """Închide ferestrele de step-up + grant-urile în așteptare ale userului. Chemat la
     logout / schimbare de parolă / schimbare de passkey — un cookie furat nu mai păstrează

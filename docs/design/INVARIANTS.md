@@ -113,7 +113,9 @@ whoever answers first receives it.
   same sign-in and does see them, until the hub idle-locks or reaches the 60-minute cap — bounded,
   metadata only, and less than the unlocked attach such a cookie already gets inside the 5-minute
   window. The host's other sessions stay hidden; automation tokens see none.
-- A password alone is never a second factor.
+- A password alone is never a second factor. Turning **Require 2FA** on closes every open step-up
+  window on that host (one may have been opened with the password while the host did not need
+  2FA), and a window opened with the password alone never passes on a `require_2fa` host.
 - An SSO step-up needs a fresh `auth_time` from the identity provider.
 - Granting durable access (deploy keys and similar) needs a fresh factor even on hosts without
   `require_2fa` (`stepup.require_fresh_factor`).
@@ -123,7 +125,8 @@ whoever answers first receives it.
   60 minutes on purpose.
 - "A password re-entry counts as step-up." It was refused in 3.5.13.
 
-**Enforced in**: `security.py` (grant and window mechanics); `stepup.py` `require_host_stepup`,
+**Enforced in**: `security.py` (grant and window mechanics, `clear_stepup_for_host`); `hosts_api.py`
+`set_require_2fa`; `stepup.py` `require_host_stepup`,
 `require_fresh_factor`, `consume_factor`, `background_stepup_ok`; `core.py` `sweep_stepup_caps`, `attached_unlocked_sids`; `api.py` `list_sessions`; `oidc.py` `_check_stepup_auth_time`.
 **Tests**: `stepup`, `sec_stepup_factor`, `sec_stepup_hardening`, `forward_stepup`, `fs_copy_access`.
 
