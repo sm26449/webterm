@@ -38,8 +38,9 @@ This release tightens several rules; read these before upgrading.
 - **Deploy-key targets with an IPv6 zone (`%…`) or an `@` are refused**, closing a way to inject a
   command or redirect the connection through the reported hostname.
 - **The per-account sign-in limit now holds for its full hour**, the account owner is alerted when
-  it trips, and the IP the owner normally signs in from is exempt, so an attacker cannot lock the
-  owner (or the break-glass account) out. A passkey sign-in or a host test no longer clears another
+  it trips, and addresses the account regularly signs in from stay exempt (an established address
+  from the sign-in history, which survives restarts and upgrades; IPv6 counted by its /64 network),
+  so an attacker cannot lock the owner (or the break-glass account) out. A passkey sign-in or a host test no longer clears another
   account's failed attempts.
 - **Share links and step-up windows close two small races**: a guest joining while the link is
   revoked is kept out, and a password step-up that coincides with turning on *Require 2FA* no

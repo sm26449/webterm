@@ -143,6 +143,50 @@ async def main():
               [x["msg_params"] for x in rows][:3])
     finally:
         security._HARD_MAX_FAILS = old_hard
+    # ── review 3.9.1 (M-1): scutirea break-glass supravieţuieşte repornirii, IPv6 pe /64 ──
+    uid_a = (await db.fetchone("SELECT id FROM users WHERE email='a@b.co'"))["id"]
+    old_hard = security._HARD_MAX_FAILS
+    security._HARD_MAX_FAILS = 8
+    try:
+        async def hard_lock():
+            reset()
+            for i in range(14):
+                async with client(ip="192.0.2.%d" % (100 + i), headers={}) as c:
+                    await c.post("/api/login", json={"email": "a@b.co", "password": "q%d" % i})
+
+        async def try_from(ip):
+            async with client(ip=ip, headers={}) as c:
+                return (await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})).status_code
+
+        await db.execute("DELETE FROM seen_logins WHERE user_id=?", uid_a)
+        old = time.time() - 3 * 86400
+        await db.execute("INSERT INTO seen_logins(user_id, ip_hash, created, logins) VALUES(?,?,?,5)",
+                         uid_a, security.sha256_hex("198.51.100.42"), old)
+        await db.execute("INSERT INTO seen_logins(user_id, ip_hash, created, logins) VALUES(?,?,?,5)",
+                         uid_a, security.sha256_hex(security.ip_key("2001:db8:7:9::1")), old)
+        await hard_lock()
+        security._acct_recent_ip.clear()          # = o repornire a gateway-ului
+        check("M-1: după repornire, un loc STABILIT din seen_logins → tot scutit (200)",
+              await try_from("198.51.100.42") == 200)
+        await hard_lock()
+        security._acct_recent_ip.clear()
+        check("M-1: IPv6 din acelaşi /64 stabilit (alt sufix, după repornire) → scutit (200)",
+              await try_from("2001:db8:7:9::abcd") == 200)
+        await hard_lock()
+        check("M-1: un IP necunoscut rămâne blocat (429)", await try_from("198.51.100.43") == 429)
+        security._acct_recent_ip.clear()
+        security.note_account_success(security.login_key("a@b.co"), "2001:db8:5:5::1")
+        await hard_lock()
+        check("M-1: în memorie, IPv6 e cheiat pe /64 (alt sufix → scutit)",
+              await try_from("2001:db8:5:5::77") == 200)
+        await hard_lock()
+        check("M-1: …dar alt /64 nu", await try_from("2001:db8:5:6::1") == 429)
+        n = (await db.fetchone("SELECT COUNT(*) AS c FROM seen_logins WHERE user_id=? AND ip_hash=?",
+                               uid_a, security.sha256_hex(security.ip_key("2001:db8:5:5::77"))))["c"]
+        check("M-1: un login IPv6 reuşit înregistrează şi reţeaua /64 în seen_logins", n == 1)
+    finally:
+        security._HARD_MAX_FAILS = old_hard
+
     # un dial reuşit spre un HOST (testul SSH) sau un passkey pe ALT cont nu şterge eşecurile IP-ului
     reset()
     security.record_login_failure("203.0.113.77", security.login_key("a@b.co"))

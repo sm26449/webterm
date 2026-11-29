@@ -783,6 +783,13 @@ async def note_new_login(user, ip: str, user_agent: str) -> bool:
         "INSERT INTO seen_logins(user_id, ip_hash, created, logins) VALUES(?,?,?,1)"
         " ON CONFLICT(user_id, ip_hash) DO UPDATE SET logins = logins + 1",
         user["id"], ih, time.time())
+    k = ip_key(ip)
+    if k.startswith("net64:"):
+        # şi reţeaua /64 (doar pentru scutirea break-glass; alerta de login nou rămâne pe adresă)
+        await db.execute(
+            "INSERT INTO seen_logins(user_id, ip_hash, created, logins) VALUES(?,?,?,1)"
+            " ON CONFLICT(user_id, ip_hash) DO UPDATE SET logins = logins + 1",
+            user["id"], sha256_hex(k), time.time())
     if row is None:
         email_alerts.notify_new_login(ip, user_agent, user["email"], user_id=user["id"])
     return not established
@@ -981,8 +988,23 @@ _acct_recent_ip: dict = {}
 _ACCT_RECENT_TTL = 30 * 86400
 
 
+def ip_key(ip: str) -> str:
+    """Cheia „locului" unei adrese: IPv4 exact, IPv6 pe /64 (adresele de confidenţialitate, reţelele
+    mobile şi CGNAT schimbă sufixul la câteva ore — /64 e reţeaua omului, nu un dispozitiv)."""
+    try:
+        a = ipaddress.ip_address((ip or "").split("%", 1)[0])
+    except ValueError:
+        return ip or ""
+    if a.version == 6:
+        if a.ipv4_mapped:
+            return str(a.ipv4_mapped)
+        return "net64:" + str(ipaddress.ip_network("%s/64" % a, strict=False).network_address)
+    return str(a)
+
+
 def note_account_success(account: str, ip: str) -> None:
     now = time.time()
+    ip = ip_key(ip)
     d = _acct_recent_ip.setdefault(account, {})
     d[ip] = now
     if len(d) > 32:
@@ -994,8 +1016,27 @@ def note_account_success(account: str, ip: str) -> None:
 
 
 def account_known_ip(account: str, ip: str) -> bool:
-    t = _acct_recent_ip.get(account, {}).get(ip)
+    t = _acct_recent_ip.get(account, {}).get(ip_key(ip))
     return t is not None and time.time() - t < _ACCT_RECENT_TTL
+
+
+async def breakglass_ip_ok(account: str, user_id: Optional[int], ip: str) -> bool:
+    """Scutirea de plafonul DUR pe cont (INV-07). Memoria (`account_known_ip`) se pierde la fiecare
+    repornire — inclusiv la upgrade-ul care aduce plafonul —, deci contează şi locurile STABILITE
+    din `seen_logins` (aceeaşi regulă ca alertele de login nou: ≥3 login-uri, mai vechi de o zi),
+    pe adresa exactă sau, pentru IPv6, pe /64 (review 3.9.1, M-1)."""
+    if account_known_ip(account, ip):
+        return True
+    if not user_id:
+        return False
+    if await ip_is_known(user_id, ip):
+        return True
+    k = ip_key(ip)
+    if k.startswith("net64:"):
+        row = await db.fetchone("SELECT created, logins FROM seen_logins WHERE user_id=? AND ip_hash=?",
+                                user_id, sha256_hex(k))
+        return _established(row)
+    return False
 
 
 def record_login_success(ip: str, account: Optional[str] = None) -> None:

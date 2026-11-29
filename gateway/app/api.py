@@ -366,9 +366,11 @@ async def login(request: Request, response: Response):
     hard_ok, hard_retry = security.login_allowed(acct_hard)
     # INV-07: IP-ul de pe care ACEST cont s-a autentificat recent nu e blocat de plafonul dur —
     # Ownerul (break-glass) intră de la el chiar cât un atacator îi ţine contul sub asediu
-    if not hard_ok and not security.account_known_ip(acct, ip):
-        edgeguard.note_web_refusal("login_locked", ip)
-        raise rate_limited(hard_retry)
+    if not hard_ok:
+        urow = await db.fetchone("SELECT id FROM users WHERE email=?", creds.email.strip().lower())
+        if not await security.breakglass_ip_ok(acct, urow["id"] if urow else None, ip):
+            edgeguard.note_web_refusal("login_locked", ip)
+            raise rate_limited(hard_retry)
     await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
     user = await db.fetchone("SELECT * FROM users WHERE email=?",
                              creds.email.strip().lower())
