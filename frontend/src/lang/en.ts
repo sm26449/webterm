@@ -4028,6 +4028,7 @@ const en: Lang = {
     'settings.backup.reauthDelete': "Delete this backup from the server?\n\nConfirm with YOUR account password:",
     'settings.backup.reauthSchedule': "Turn off or reduce the automatic backup?\n\nConfirm with YOUR account password:",
     'settings.backup.reauthDisconnect': "Remove the off-host backup destination?\n\nConfirm with YOUR account password:",
+    'settings.backup.reauthConnect': "Connect a cloud account as the off-host backup destination?\n\nConfirm with YOUR account password:",
     'settings.backup.deleteTitle': "Delete backup?",
     'settings.backup.deleteAction': "Delete",
     'settings.backup.autoOff': "Automatic backup turned off.",

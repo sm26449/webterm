@@ -160,7 +160,12 @@ export default function BackupTab(props: { onAccountChanged: () => void }) {
   async function connectCloud() {
     setCloudErr(''); setCloudMsg('')
     try {
-      const { url } = await api<{ url: string }>('/api/backup/cloud/authorize')
+      // 3.9.1: legarea unui cont de cloud = unde pleacă backup-urile → re-auth-ul contului
+      const r = await withAccessReauth(t, t('settings.backup.reauthConnect'),
+        (cred) => api<{ url: string }>('/api/backup/cloud/authorize', { method: 'POST', body: JSON.stringify(cred) }),
+        { me: await fetchSelfRow().catch(() => null) })
+      if (r === null) return
+      const { url } = r
       // filă nouă: consimțământul e la provider, iar Setările rămân deschise dedesubt
       window.open(url, '_blank', 'noopener')
       setCloudMsg(t('settings.cloud.authOpened'))

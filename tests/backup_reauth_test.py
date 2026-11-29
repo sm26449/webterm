@@ -23,7 +23,7 @@ os.environ["WEBTERM_PUBLIC_URL"] = "http://localhost:8000"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gateway"))
 
 import httpx  # noqa: E402
-from app import api, backup_api, config, db, email_alerts, security  # noqa: E402
+from app import api, backup_api, cloudbackup, config, db, email_alerts, security  # noqa: E402
 from app.main import app  # noqa: E402
 
 _ORIGIN = {"origin": os.environ["WEBTERM_PUBLIC_URL"]}
@@ -166,6 +166,59 @@ async def main():
         check("config destinaţie cu parola → 200 + alertă backup_destination_changed",
               r.status_code == 200 and await _alert("backup_destination_changed", a0) is not None,
               "%s %s" % (r.status_code, r.text[:120]))
+
+        # ── (5) legarea OAuth a destinaţiei (M1): re-auth la /authorize, alertă la callback ──
+        class _Fake:
+            id, label, console_url, app_type = "fake", "Fake", "", ""
+
+            def authorize_url(self, cid, redirect, state):
+                return "https://fake/auth?state=" + state
+
+            def exchange(self, cid, secret, code, redirect):
+                return {"refresh": "refresh-" + code, "access": "access-1"}
+
+            def refresh(self, cid, secret, rt):
+                return "access-1"
+
+            def account(self, token):
+                return "atacator@example.com"
+        cloudbackup.PROVIDERS["fake"] = _Fake()
+        await cloudbackup.save_config("fake", "cid", "csecret", "parola-arhivei-1", 3, False)
+        r = await c.get("/api/backup/cloud/authorize")
+        check("GET /authorize (vechea metodă) nu mai creează un state", r.status_code in (404, 405)
+              and not cloudbackup._states, r.status_code)
+        r = await c.post("/api/backup/cloud/authorize", json={})
+        check("POST /authorize fără re-auth → 401 auth.wrongPassword, niciun state creat",
+              r.status_code == 401 and _code(r) == "auth.wrongPassword" and not cloudbackup._states,
+              "%s %s" % (r.status_code, r.text[:120]))
+        r = await c.post("/api/backup/cloud/authorize", json={"current_password": "gresita"})
+        check("POST /authorize cu parolă greşită → 401", r.status_code == 401 and not cloudbackup._states)
+        r = await c.post("/api/backup/cloud/authorize", json={"current_password": PW})
+        url = r.json().get("url", "") if r.status_code == 200 else ""
+        check("POST /authorize cu parola → 200 + URL cu state", r.status_code == 200 and "state=" in url, r.text[:120])
+        state = url.split("state=", 1)[-1]
+        a0, t0 = await _last_alert_id(), time.time() - 1
+        r = await c.get("/api/backup/cloud/callback", params={"code": "c1", "state": "nu-e-al-tau"})
+        check("callback cu state străin/inventat → refuzat, fără alertă, neconectat",
+              "Connection failed" in r.text and not (await cloudbackup.status())["connected"]
+              and await _alert("backup_destination_changed", a0) is None, r.text[:200])
+        r = await c.get("/api/backup/cloud/callback", params={"code": "c1", "state": state})
+        check("callback valid → conectat", "Connected" in r.text and (await cloudbackup.status())["connected"],
+              r.text[:200])
+        al = await _alert("backup_destination_changed", a0)
+        check("…alertă admin_change backup_destination_changed (provider)", al is not None
+              and json.loads(al["msg_params"]).get("provider") == "fake", al and dict(al))
+        row = await db.fetchone("SELECT * FROM audit_log WHERE path='/api/backup/cloud/callback' AND ts>=?"
+                                " ORDER BY id DESC LIMIT 1", t0)
+        check("…callback-ul reuşit e în audit", row is not None and "connected" in (row["detail"] or ""),
+              row and dict(row))
+        a0 = await _last_alert_id()
+        r = await c.get("/api/backup/cloud/callback", params={"code": "c2", "state": state})
+        check("acelaşi state a doua oară (consumat) → refuzat, fără alertă",
+              "Connection failed" in r.text and await _alert("backup_destination_changed", a0) is None)
+        cloudbackup._states["vechi"] = (uid, time.time() - 1)
+        r = await c.get("/api/backup/cloud/callback", params={"code": "c3", "state": "vechi"})
+        check("state expirat → refuzat", "Connection failed" in r.text)
 
         # ── cont SSO: passkey / fereastra SSO account-scope, nu parola ──
         old_oidc = config.OIDC_ENABLED

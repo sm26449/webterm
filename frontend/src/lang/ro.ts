@@ -4099,6 +4099,7 @@ const ro: Lang = {
     'settings.backup.reauthDelete': "Ștergi această copie de pe server?\n\nConfirmă cu parola contului TĂU:",
     'settings.backup.reauthSchedule': "Oprești sau rărești backup-ul automat?\n\nConfirmă cu parola contului TĂU:",
     'settings.backup.reauthDisconnect': "Elimini destinația off-host a backup-ului?\n\nConfirmă cu parola contului TĂU:",
+    'settings.backup.reauthConnect': "Conectezi un cont de cloud ca destinație off-host a backup-ului?\n\nConfirmă cu parola contului TĂU:",
     'settings.backup.deleteTitle': "Ștergi copia de siguranță?",
     'settings.backup.deleteAction': "Șterge",
     'settings.backup.autoOff': "Copie de siguranță automată oprită.",

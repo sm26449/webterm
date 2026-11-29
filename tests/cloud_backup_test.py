@@ -272,9 +272,10 @@ async def main():
     # ── API: auth + re-auth cu parola contului ──
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="https://t", headers=_ORIGIN) as anon:
-        for path in ("/api/backup/cloud", "/api/backup/cloud/authorize"):
-            r = await anon.get(path)
-            check(f"GET {path} fără sesiune → 401", r.status_code == 401)
+        r = await anon.get("/api/backup/cloud")
+        check("GET /api/backup/cloud fără sesiune → 401", r.status_code == 401)
+        r = await anon.post("/api/backup/cloud/authorize", json={})
+        check("POST /api/backup/cloud/authorize fără sesiune → 401", r.status_code == 401)
         r = await anon.post("/api/backup/cloud/config", json={"provider": "fake", "client_id": "x"})
         check("POST config fără sesiune → 401", r.status_code == 401)
 

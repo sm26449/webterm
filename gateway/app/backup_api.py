@@ -588,8 +588,16 @@ async def cloud_config_direct(body: DirectConfigIn, request: Request,
     return await cloudbackup.status()
 
 
-@router.get("/api/backup/cloud/authorize")
-async def cloud_authorize(user=Depends(authz.perm('backups.manage'))):
+@router.post("/api/backup/cloud/authorize")
+async def cloud_authorize(request: Request, body: ReauthIn | None = None,
+                          user=Depends(authz.perm('backups.manage'))):
+    """Porneşte legarea OAuth a destinaţiei. Re-auth ÎNAINTE de a crea `state`-ul: fără ea, un
+    cookie furat cu `backups.manage` lega destinaţia de contul de Drive / Dropbox al atacatorului
+    (callback-ul îl duce chiar el la capăt) şi backup-urile programate plecau acolo, în tăcere.
+    POST (era GET): parola merge în corp, niciodată în URL."""
+    body = body or ReauthIn()
+    await stepup.require_account_reauth(user, body.current_password, body.stepup_grant,
+                                        "connecting the off-host backup destination")
     try:
         return {"url": await cloudbackup.authorize_url(user["id"])}
     except cloudbackup.CloudError as e:
@@ -597,7 +605,7 @@ async def cloud_authorize(user=Depends(authz.perm('backups.manage'))):
 
 
 @router.get("/api/backup/cloud/callback")
-async def cloud_callback(code: str = "", state: str = "", error: str = "",
+async def cloud_callback(request: Request, code: str = "", state: str = "", error: str = "",
                          user=Depends(authz.perm('backups.manage'))):
     """Întoarcerea de la provider. Pagină simplă, fără JS (CSP-ul nostru interzice
     inline scripts) — fila se închide, iar panoul din Setări se reîmprospătează."""
@@ -605,10 +613,23 @@ async def cloud_callback(code: str = "", state: str = "", error: str = "",
         msg = error or "authorization cancelled"
     else:
         try:
-            await cloudbackup.finish_authorization(user["id"], code, state)
+            provider = await cloudbackup.finish_authorization(user["id"], code, state)
             msg = ""
         except cloudbackup.CloudError as e:
             msg = str(e)
+        if not msg:
+            # o destinaţie off-host legată de un cont (poate altul decât înainte): alertă + audit,
+            # ca la config / direct — e locul pe unde pleacă cheia seifului
+            await _mqtt_backup_changed()
+            what = "off-host backup destination connected: %s" % provider
+            ip = security.client_ip(request)
+            # GET: middleware-ul de audit nu-l scrie singur (doar mutaţii / citiri marcate)
+            await audit.record(time.time(), user["email"], ip, "GET", "/api/backup/cloud/callback",
+                               200, what, actor_id=user["id"], via="cookie")
+            email_alerts.notify_security_change(what, ip, user["email"],
+                                                fleet=True, user_id=user["id"],
+                                                what_key="backup_destination_changed",
+                                                what_params={"provider": provider})
     body = ("<!doctype html><meta charset=utf-8><title>WebTerm</title>"
             "<body style='font:15px system-ui;background:#0b1220;color:#e2e8f0;"
             "display:grid;place-items:center;height:100vh;margin:0'><div style='text-align:center'>"

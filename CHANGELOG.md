@@ -45,8 +45,11 @@ back.
   nothing to recover from. Deleting a stored backup, turning the schedule off or making it less
   frequent (or dropping transcripts), and removing the off-host destination now ask for the account
   password (SSO accounts: a passkey or a fresh SSO sign-in), send a security alert to every
-  account (also over webhook and MQTT) and are audited. Setting or changing the off-host
-  destination, which already asked for the password, now sends the same alert. Turning backups on or
+  account (also over webhook and MQTT) and are audited. Connecting a Google Drive / Dropbox account
+  as the destination now asks for the same re-authentication before the provider's sign-in page
+  opens (a stolen session could otherwise re-link backups to another account), and a successful
+  connection is alerted and audited. Setting or changing the off-host destination, which already
+  asked for the password, now sends the same alert. Turning backups on or
   making them more frequent needs nothing extra.
 
 ## [3.9.0] — 2026-11-29 · agent (61)
