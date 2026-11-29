@@ -277,7 +277,7 @@ class Route:
         return self.collision_rev is not None and self.collision_rev == self.rev
 
 
-ENV = {"route": None, "error": "", "present": False}
+ENV = {"route": None, "error": "", "present": False, "password_in_env": False}
 
 
 def _env(name: str) -> str:
@@ -288,7 +288,8 @@ def load_env() -> None:
     """WEBTERM_MQTT_* validated at boot by the save's functions (§11.1); an invalid value is not
     used (ENV["error"] → alerts.mqtt critical). The password is never kept here: `_FILE` is re-read
     at each connect, the variable itself read at connect."""
-    ENV.update(route=None, error="", present=False)
+    # review L9: WEBTERM_MQTT_PASSWORD (nu _FILE) stă în Config.Env, citibil prin docker-socket-proxy
+    ENV.update(route=None, error="", present=False, password_in_env=bool(_env("WEBTERM_MQTT_PASSWORD")))
     names = ("ENABLED", "URL", "USERNAME", "PASSWORD", "PASSWORD_FILE", "CA_FILE", "PREFIX", "NAME")
     if not any(_env("WEBTERM_MQTT_" + n) for n in names):
         return
@@ -371,7 +372,8 @@ def managed_dest_of(host: str, port: int) -> str:
 
 
 def read_managed(with_password: bool = False) -> dict:
-    """The managed values, validated like a save. Raises LinkError `settings.mqttManagedMissing`
+    """INV-15 (docs/design/INVARIANTS.md): the managed source is re-read at every connect, never copied.
+    The managed values, validated like a save. Raises LinkError `settings.mqttManagedMissing`
     for a missing, unreadable or invalid file (fail closed: no connection, alerts.mqtt critical).
     The password is read only when asked for (the connect that uses it, or a handoff freezing it)."""
     try:
@@ -412,7 +414,7 @@ async def load_route() -> Route | None:
     """Settings win over env as a whole (§11.1): with a row, only the row; without one, env."""
     row = await db.fetchone("SELECT * FROM mqtt_broker WHERE id=1")
     if row is not None and row["source"] == "managed":
-        # §11.1: sursa gestionată se recitește la fiecare decizie; o destinație din fișiere diferită
+        # INV-15 (docs/design/INVARIANTS.md): §11.1: sursa gestionată se recitește la fiecare decizie; o destinație din fișiere diferită
         # de cea salvată (`managed_dest`) e o MUTARE, nu o schimbare de credențiale: nicio conexiune
         # până când un Owner resalvează sursa (§11.3, `managed_moved`)
         base = dict(rev=int(row["rev"]), enabled=bool(row["enabled"]), source="managed",
@@ -445,7 +447,7 @@ async def load_route() -> Route | None:
 def _password_of(route: Route) -> str | None:
     """The credential, decrypted only for the connect that uses it. None = configured but missing."""
     if route.managed:
-        # recitit la FIECARE conectare (§11.1): rotația schimbă credențialul folosit
+        # INV-15 (docs/design/INVARIANTS.md): recitit la FIECARE conectare (§11.1): rotația schimbă credențialul folosit
         try:
             return _read_managed("password")
         except (OSError, ValueError, UnicodeDecodeError):

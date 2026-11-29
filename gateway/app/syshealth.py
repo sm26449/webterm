@@ -186,6 +186,7 @@ MESSAGES = {
     "mqtt_incomplete": "The MQTT snapshot has been incomplete for over 10 minutes: {families}",
     "mqtt_kinds_unreadable": "The MQTT event-kind switches cannot be read: no event kind is published until they are saved again",
     "mqtt_events_lost": "{count} MQTT event(s) could not be delivered in the last 24 hours ({reasons})",
+    "mqtt_env_password": "The MQTT broker password is set as WEBTERM_MQTT_PASSWORD, so it is visible in the container's environment",
     "mqtt_managed_missing": "Event publishing (MQTT) uses the bundled broker, but its client files are missing or invalid",
     "mqtt_managed_moved": "The bundled broker's client files name another broker than the one saved: publishing stopped until an Owner saves the source again",
     "no_channel": "No external alert channel (email or webhook) is configured",
@@ -349,6 +350,7 @@ RECS = {
     "mqtt_decide": "Open Settings → Alert delivery → Event publishing (MQTT) and decide whether this instance replaces the original or is a separate copy.",
     "mqtt_repair_receipt": "Inspect DATA_DIR/restore-receipt.json on the gateway host and remove it by hand as the install's owner (docs/RUNBOOK.md); publishing stays held until then.",
     "mqtt_reconnect": "Stop the other EverShell that uses this deployment id, then an Owner clicks Reconnect in Settings.",
+    "mqtt_password_file": "Move the password to a file (WEBTERM_MQTT_PASSWORD_FILE, a path inside the container such as /run/webterm-mqtt/…), empty WEBTERM_MQTT_PASSWORD in .env and redeploy; or store the credential in Settings.",
     "fix_mqtt_managed": "Check secrets/mqtt-client/ in the install directory (re-run the provisioning if it is missing), then an Owner saves the bundled-broker source again in Settings → Alert delivery → Event publishing (MQTT).",
     "add_channel": "Add an SMTP server or a webhook in Settings → Alert delivery.",
     "force_update": "Update the agent now from its host card (sessions survive the restart).",
@@ -646,8 +648,12 @@ async def c_mqtt() -> Optional[Result]:
                       action="settings:notifications")
     elif st["handoff_blocked"]:
         late = Result("warning", "mqtt_handoff_blocked", rec="fix_mqtt", action="settings:notifications")
+    # review L9: parola brokerului ca variabilă de mediu ajunge în `Config.Env` (citibil de Traefik prin
+    # docker-socket-proxy); avertizăm şi cu publicarea oprită, cât timp variabila e setată
+    envpw = (Result("warning", "mqtt_env_password", rec="mqtt_password_file", action="settings:notifications")
+             if mqttlink.ENV.get("password_in_env") else None)
     if route is None or not route.enabled:
-        return late
+        return late or envpw
     hold = mqtthold.STATE
     if hold.get("held") or not hold.get("derived"):
         if hold.get("unreadable"):
@@ -694,6 +700,8 @@ async def c_mqtt() -> Optional[Result]:
         if days < mqttlink.CERT_WARN_DAYS:
             return Result("warning", "mqtt_cert_expiring", {"days": max(0, days)}, rec="fix_mqtt",
                           action="settings:notifications")
+    if envpw is not None:
+        return envpw
     if st["prev_stop_unclean"]:
         return Result("warning", "mqtt_unclean_stop", action="settings:notifications")
     if mqttevents.SWITCHES.get("kinds_unreadable"):
