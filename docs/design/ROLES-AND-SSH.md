@@ -305,7 +305,7 @@ Derived capabilities, which deliberately have **no bit of their own**:
 | `tokens.create` | Create and revoke **own** automation tokens, limited to own permissions. |
 | `tokens.manage` | See and revoke **everyone's** tokens. |
 | `shares.manage` | List and revoke all live shares and replay links (`/api/shares*`, `/api/replay-links/revoke-all`). |
-| `snippets.manage` | Edit or delete snippets created by others. Snippets are a shared library; anyone can read them and create their own. |
+| `snippets.manage` | Edit or delete snippets created by others. Snippets are a shared library; anyone signed in can read them, and anyone who can open a terminal somewhere (`session.open`) can create their own. |
 | `history.clear` | `DELETE /api/history`, a global, irreversible wipe. |
 | `audit.view` | The whole audit log (still filtered by host visibility). Without it, users see only their own entries. |
 | `security.view` | The instance security summary, plus instance-level security alerts (new account, token created, signing key, …). |
@@ -1825,8 +1825,8 @@ describe the pre-3.6 state this design started from.
 | `/api/replay-links` | GET | — / `shares.manage` | S / G | | |
 | `/api/replay-links/revoke-all` | POST | — / `shares.manage` | S / G | | |
 | `/api/snippets` | GET | — | S | | shared library |
-| `/api/snippets` | POST | — | S | | `created_by_id` |
-| `/api/snippets/{sid}` | PATCH | — / `snippets.manage` | S / G | | own, or any with the perm |
+| `/api/snippets` | POST | — | S | | `created_by_id`; needs `session.open` on some host or `snippets.manage` (a role-less account cannot write the shared library) |
+| `/api/snippets/{sid}` | PATCH | — / `snippets.manage` | S / G | | own (and `session.open` somewhere), or any with the perm |
 | `/api/snippets/{sid}` | DELETE | — / `snippets.manage` | S / G | | idem |
 
 ### A.6 Host lifecycle and administration

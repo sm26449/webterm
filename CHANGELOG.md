@@ -10,6 +10,10 @@ back.
 ## [Unreleased]
 
 ### Security
+- **An account without any role can no longer write to the shared snippet library.** A snippet is
+  a command someone else will run, yet any signed-in account could add one. Creating, editing or
+  deleting a snippet now needs access to a terminal somewhere (*open sessions* on a host) or
+  *manage snippets*; reading stays open to everyone signed in.
 - **Deploy-key rotation now reports a target where the old key could not be removed.** The
   removal's exit code was not read, so a failed removal was shown as done while the old key
   stayed authorized there; such targets are now listed under *still holding the old key*.

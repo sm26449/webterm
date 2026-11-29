@@ -4779,6 +4779,18 @@ def _snippet_out(r) -> dict:
             "created_by": (r["creator_email"] if "creator_email" in keys else None) or ""}
 
 
+async def _snippet_writer(user) -> None:
+    """Audit 2026-11-29 (Low): biblioteca de snippet-uri e comună, iar un snippet e o comandă pe
+    care altcineva o va rula — un cont FĂRĂ niciun rol (nu poate deschide niciun terminal) scria în
+    ea. Scrierea cere acum să poţi folosi un terminal undeva (`session.open` pe cel puţin un host)
+    sau `snippets.manage`; citirea rămâne a oricui e autentificat."""
+    g = await authz.grants_for_user(user["id"])
+    if g.has_global("snippets.manage") or g.any_host_perm("session.open"):
+        return
+    raise ApiError(403, "authz.denied", "your role does not allow this here (session.open)",
+                   vars={"perm": "session.open"})
+
+
 async def _snippet_editable(sid: int, user) -> None:
     """Un snippet al altcuiva (sau unul vechi, fără autor) se editează/şterge doar cu
     `snippets.manage`. Fail-closed pe rândurile vechi: biblioteca e comună, iar un snippet
@@ -4830,6 +4842,7 @@ async def list_snippets(user=Depends(security.require_user)):
 
 @router.post("/api/snippets")
 async def create_snippet(s: SnippetIn, user=Depends(security.require_user)):
+    await _snippet_writer(user)
     if not s.title.strip() or not s.body:
         raise ApiError(400, "snippet.required", "title and body required")
     targets = _snippet_targets(s.targets)
@@ -4850,6 +4863,7 @@ async def create_snippet(s: SnippetIn, user=Depends(security.require_user)):
 
 @router.patch("/api/snippets/{sid}")
 async def update_snippet(sid: int, s: SnippetIn, user=Depends(security.require_user)):
+    await _snippet_writer(user)
     if not s.title.strip() or not s.body:
         raise ApiError(400, "snippet.required", "title and body required")
     await _snippet_editable(sid, user)
@@ -4866,6 +4880,7 @@ async def update_snippet(sid: int, s: SnippetIn, user=Depends(security.require_u
 
 @router.delete("/api/snippets/{sid}")
 async def delete_snippet(sid: int, user=Depends(security.require_user)):
+    await _snippet_writer(user)
     await _snippet_editable(sid, user)
     await db.execute("DELETE FROM snippets WHERE id=?", sid)
     return {"ok": True}
