@@ -402,9 +402,11 @@ class Reducer:
                 out.append({"action": "close", "key": k, "reason": "namespace_changed"})
             if self.stale_open:
                 out.append({"action": "stale_close", "key": "_stale", "reason": "namespace_changed"})
-            gen = self.input_gen + 1
+            # M2 (a): reducer_rev nu se resetează NICIODATĂ (o acţiune de operator dinaintea editării nu
+            # poate nimeri o stare nouă cu acelaşi număr); input_gen creşte
+            gen, rev = self.input_gen + 1, self.reducer_rev + 1
             self.__init__(self.cfg)
-            self.input_gen = gen
+            self.input_gen, self.reducer_rev = gen, rev
             return out
         elif t == "credentials_edit":
             self.input_gen += 1
@@ -443,8 +445,16 @@ class Reducer:
             else:
                 src = dict(self.cont[x], inc=x)
             others = [i for i in listed if i != x]
-            self.rejected = {"bound": x, "incs": sorted(set(self.rejected["incs"]) | set(others))
-                             if self.rejected["bound"] == x else sorted(others)}
+            if self.rejected["bound"] == x:
+                self.rejected = {"bound": x, "incs": sorted(set(self.rejected["incs"]) | set(others))}
+            else:
+                # L6 (§5.1): cei respinşi la o rezolvare anterioară trec în `fenced`, nu dispar
+                for r_ in self.rejected["incs"]:
+                    if r_ != x:
+                        self._fence(r_)
+                self.rejected = {"bound": x, "incs": sorted(others)}
+            self.marks.pop(x, None)
+            self.retired_mark_auth = None
             if self.manual_only is not None and self.manual_only != x:
                 self.manual_only = None
             if self.overflow:
@@ -571,6 +581,7 @@ class Reducer:
 
     def _conflict(self, xs, out):
         self.mode = "conflict"
+        self.qu = None                      # M1: fără candidat nu există carantină
         for x in xs:
             if self.cand and self.cand["inc"] == x["inc"]:
                 self.cand = None
@@ -614,12 +625,13 @@ class Reducer:
                 if tr is self.auth:
                     self.deadline = None
                     self.after_restart = False
-            elif i in self.marks or len(self.marks) < TRACK_CAP:
+            else:
+                # M2 (b): semnele sunt informative — la plafon cade cel mai VECHI, fără overflow
+                if i not in self.marks and len(self.marks) >= TRACK_CAP:
+                    self.marks.pop(next(iter(self.marks)))
                 self.marks[i] = n
                 if A and A in L:
                     self.retired_mark_auth = A
-            else:
-                self.overflow = True
             out.append({"action": "retired", "key": "", "reason": "watermark"})
             return ""
         # 5. freshness on arrival
@@ -647,8 +659,8 @@ class Reducer:
             self.cand["seq"] = n
             self._set_deadline(d)
             if self.qu is None:
-                self.qu = start + self.cfg["quarantine_s"]      # repornire Klopot: carantina reîncepe
-            elif start >= self.qu:
+                self.qu = now + self.cfg["quarantine_s"]      # repornire Klopot: carantina reîncepe
+            elif now >= self.qu:
                 for x in [A] + list(self.cand["supersedes"]):
                     self._fence(x)
                 if self.rejected["bound"] != i and self.rejected["incs"]:
@@ -659,6 +671,7 @@ class Reducer:
                              "supersedes": list(self.cand["supersedes"])}
                 self.cand, self.qu, self.mode = None, None, "normal"
                 self.retired_mark_auth = None
+                self.marks.pop(i, None)
                 self._apply(doc, out, authoritative=True)
                 return "authoritative"
             self._apply(doc, out, authoritative=False)
@@ -670,12 +683,14 @@ class Reducer:
         new = {"inc": i, "seq": n, "supersedes": list(L)}
         if mode == "none":
             self.cand = dict(new, retired=False)
-            self.mode, self.qu = "quarantine", start + self.cfg["quarantine_s"]
+            self.marks.pop(i, None)
+            self.mode, self.qu = "quarantine", now + self.cfg["quarantine_s"]
             self._set_deadline(d)
         elif mode == "normal":
             if A in L and self.manual_only is None:
                 self.cand = dict(new, retired=False)
-                self.mode, self.qu = "quarantine", start + self.cfg["quarantine_s"]
+                self.marks.pop(i, None)
+                self.mode, self.qu = "quarantine", now + self.cfg["quarantine_s"]
                 self._set_deadline(d)
             else:
                 self._conflict([new], out)
@@ -683,7 +698,8 @@ class Reducer:
             if P in L:
                 self._fence(P)
                 self.cand = dict(new, retired=False)
-                self.qu = start + self.cfg["quarantine_s"]
+                self.marks.pop(i, None)
+                self.qu = now + self.cfg["quarantine_s"]
                 self._set_deadline(d)
             else:
                 self._conflict([dict(self.cand), new], out)
@@ -1224,6 +1240,11 @@ def scenarios() -> list:
     s.snap(240, B, 1, [A], retired=True)
     i = s.snap(300, B, 2, [A])
     s.claim("quarantine with B the candidate", lambda r, i=i: st(r, i)["mode"] == "quarantine" and st(r, i)["candidate"]["inc"] == B)
+    s.claim("…its retired mark is removed (the retired reason lasts until the authority changes)",
+            lambda r, i=i: st(r, i)["retired_marks"] == [] and "retired" in st(r, i)["stale"]["reasons"])
+    k = s.snap(481, B, 3, [A])
+    s.claim("…promotion of B ends the retired reason", lambda r, k=k: st(r, k)["authority"]["inc"] == B
+            and "retired" not in st(r, k)["stale"]["reasons"])
 
     s = add(Sc("retired-broker-rollback", "after a broker rollback an old retired retained packet fails the watermark"))
     _promoted(s, A)
@@ -1377,9 +1398,12 @@ def scenarios() -> list:
 
     s = add(Sc("namespace-edit", "a namespace edit closes every episode administratively, never as recovered"))
     _promoted(s, A, conds=[H12, H13])
-    i = s.ev("namespace_edit", 300)
+    s.snap(300, X, 1, [])
+    i = s.ev("namespace_edit", 301)
     s.claim("closed namespace_changed, state reset", lambda r, i=i: len(acts(r, i, "close", None, "namespace_changed")) == 2
             and never(r, "close", "recovered") and st(r, i)["mode"] == "none" and st(r, i)["input_gen"] == 1)
+    s.claim("reducer_rev never resets: the edit increments it", lambda r, i=i: st(r, i)["reducer_rev"] == st(r, i - 1)["reducer_rev"] + 1
+            and st(r, i - 1)["reducer_rev"] > 0)
 
     s = add(Sc("stale-input-gen", "a commit from an old input_gen rolls back"))
     _promoted(s, A, conds=[H12])

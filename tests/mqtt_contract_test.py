@@ -313,6 +313,23 @@ def main():
             if not good:
                 failed_claims.append((sc.name, what))
     check("replaying every reducer fixture gives its expected actions and states", not mism, mism[:5])
+    noq = [(sc.name, k) for sc in M.scenarios() for k, (_a, stt, _f) in enumerate(M.run(sc)[1])
+           if stt["candidate"] is None and stt["quarantine_until"] is not None]
+    check("M1: no state holds a quarantine_until without a candidate", not noq, noq[:5])
+    revs = [sc.name for sc in M.scenarios()
+            if any(b[1]["reducer_rev"] < a[1]["reducer_rev"] for a, b in zip(M.run(sc)[1], M.run(sc)[1][1:]))]
+    check("M2: reducer_rev never decreases", not revs, revs)
+    rd = M.Reducer()
+    rd.step({"type": "connect", "at_mono": 0.0, "at_wall": M.WALL0})
+    for k in range(10):
+        p = M.canon(M.snapshot(M.inc_of("R%d" % k), 1, [], retired=True)).decode()
+        rd.step({"type": "message", "at_mono": float(k), "at_wall": M.WALL0 + k, "topic": TOPIC, "retained": False,
+                 "expiry": None, "dup": False, "payload": p})
+    st_ = rd.state()
+    check("M2: at the 8-mark cap the OLDEST retired mark goes, no overflow",
+          len(st_["retired_marks"]) == 8 and not st_["overflow"]
+          and M.inc_of("R0") not in [m["inc"] for m in st_["retired_marks"]]
+          and M.inc_of("R9") in [m["inc"] for m in st_["retired_marks"]], st_["retired_marks"])
     check("every message of a reducer fixture is a valid v1 payload with lease_s 180", not invalid_payload, invalid_payload[:5])
     check("every scenario's hand-written claims hold (what must and must not happen)", not failed_claims, failed_claims[:5])
     check("no reducer fixture closes anything while the stale or conflict rules forbid it (spot: restore-without-inc)",

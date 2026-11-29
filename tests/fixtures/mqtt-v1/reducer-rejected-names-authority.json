@@ -236,7 +236,7 @@
      "mode": "conflict",
      "muted_seen": [],
      "overflow": false,
-     "quarantine_until": 480.0,
+     "quarantine_until": null,
      "reducer_rev": 4,
      "rejected": [],
      "retired_marks": [],

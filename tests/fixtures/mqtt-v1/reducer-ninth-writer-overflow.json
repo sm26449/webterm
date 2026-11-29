@@ -919,7 +919,7 @@
      "mode": "conflict",
      "muted_seen": [],
      "overflow": false,
-     "quarantine_until": 500.0,
+     "quarantine_until": null,
      "reducer_rev": 13,
      "rejected": [
       "0353a400c1efc4d4",

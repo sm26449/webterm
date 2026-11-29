@@ -163,6 +163,71 @@
   {
    "at_mono": 300.0,
    "at_wall": 1795862700,
+   "dup": false,
+   "expect": {
+    "actions": [
+     {
+      "action": "stale",
+      "key": "_stale",
+      "reason": "conflict"
+     }
+    ],
+    "state": {
+     "authority": {
+      "inc": "68b50dfee2c8d91d",
+      "retired": false,
+      "seq": 2
+     },
+     "candidate": null,
+     "contenders": [
+      {
+       "inc": "d5e0099cdc3c9203",
+       "retired": false,
+       "seq": 1
+      }
+     ],
+     "deadline": 356.0,
+     "episodes": {
+      "host_offline/12": {
+       "muted": false,
+       "severity": "warning",
+       "unknown": false
+      },
+      "host_offline/13": {
+       "muted": false,
+       "severity": "warning",
+       "unknown": false
+      }
+     },
+     "fenced_count": 0,
+     "fenced_recent": [],
+     "input_gen": 0,
+     "manual_only": false,
+     "mode": "conflict",
+     "muted_seen": [],
+     "overflow": false,
+     "quarantine_until": null,
+     "reducer_rev": 3,
+     "rejected": [],
+     "retired_marks": [],
+     "stale": {
+      "open": true,
+      "reasons": [
+       "conflict"
+      ]
+     },
+     "suppressed": []
+    }
+   },
+   "expiry": 180,
+   "payload": "{\"conditions\":[],\"families\":{\"backup\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"cert\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"health\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0},\"host_offline\":{\"bad\":0,\"complete\":true,\"included\":0,\"state\":\"observed\",\"unknown\":0}},\"lease_s\":180,\"retired\":false,\"rev\":{\"inc\":\"d5e0099cdc3c9203\",\"seq\":1},\"src\":\"abcdefghijklmnopqrstuvwxyz\",\"supersedes\":[],\"truncated\":false,\"ts\":1795862700000,\"type\":\"snapshot\",\"unknown\":[],\"v\":1,\"valid_until\":1795862880}",
+   "retained": false,
+   "topic": "evershell/abcdefghijklmnopqrstuvwxyz/snapshot",
+   "type": "message"
+  },
+  {
+   "at_mono": 301.0,
+   "at_wall": 1795862701,
    "expect": {
     "actions": [
      {
@@ -173,6 +238,11 @@
      {
       "action": "close",
       "key": "host_offline/13",
+      "reason": "namespace_changed"
+     },
+     {
+      "action": "stale_close",
+      "key": "_stale",
       "reason": "namespace_changed"
      }
     ],
@@ -190,7 +260,7 @@
      "muted_seen": [],
      "overflow": false,
      "quarantine_until": null,
-     "reducer_rev": 0,
+     "reducer_rev": 4,
      "rejected": [],
      "retired_marks": [],
      "stale": {
