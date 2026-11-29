@@ -89,8 +89,22 @@ async def main():
     hit = await cmdguard.match_guard_rule("a" * 28 + "!")
     dt = time.monotonic() - t0
     check("regulă patologică: revine în buget (%.2fs < 1.5s), nu după ~13 s" % dt, dt < 1.5)
-    check("…regula patologică e SĂRITĂ, iar următoarea se potriveşte (worker refăcut)",
+    # audit 2026-11-29 #10 (INV-08): o regulă `block` neevaluată (peste buget) NU se sare — fail
+    # closed: comanda e tratată ca potrivită, deci blocată. Înainte se sărea şi câştiga `confirm`.
+    check("…regula `block` peste buget e tratată ca POTRIVITĂ (fail closed), nu sărită",
+          hit is not None and hit["action"] == "block" and hit["pattern"] == r"^(a+)+$", str(hit))
+    await db.execute("UPDATE app_settings SET value=? WHERE key='command_guard'",
+                     json.dumps({"enabled": True, "rules": [
+                         {"pattern": r"^(a+)+$", "action": "confirm"}]}))
+    hit = await cmdguard.match_guard_rule("a" * 28 + "!")
+    check("…o regulă `confirm` peste buget cere confirmare (nu e ignorată)",
           hit is not None and hit["action"] == "confirm", str(hit))
+    try:
+        await cmdguard.enforce_guard("a" * 28 + "!", True)
+        refused = False
+    except Exception:                                  # noqa: BLE001
+        refused = True
+    check("…iar confirmată explicit, trece (o regulă confirm nu devine block)", not refused)
     row = await db.fetchone("SELECT count(*) n FROM audit_log WHERE actor='system:guardrail'")
     check("…şi lasă urmă în jurnalul de audit, cu regula numită", row["n"] >= 1)
     check("worker-ul nu rămâne viu între cereri", security._re_worker is None)

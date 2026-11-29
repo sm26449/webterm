@@ -10,6 +10,10 @@ back.
 ## [Unreleased]
 
 ### Security
+- **A guardrail *block* rule now holds even when its pattern is too slow to evaluate.** A rule
+  that ran out of its time budget was skipped, so a command crafted to make the pattern slow got
+  past exactly the rule meant to stop it. Such a rule now counts as matched: a *block* rule
+  blocks and a *confirm* rule asks.
 - **A jump target through a host that requires 2FA now needs a 2FA step-up on that host.**
   Creating, re-pointing or testing an SSH-jump or Telnet-jump target asked only for the right to
   manage forwards on the bastion, so a stolen session could open a network pivot through a host

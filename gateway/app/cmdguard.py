@@ -91,8 +91,12 @@ async def match_guard_rule(cmd: str) -> dict | None:
             except re.error:
                 continue
             if hit is None:
+                # INV-08 (docs/design/INVARIANTS.md): o regulă pe care n-am putut-o evalua NU e „nepotrivită" — o tratăm ca potrivită
+                # (fail closed): `block` blochează, `confirm` cere confirmare. Înainte se sărea, deci
+                # o comandă construită să depăşească bugetul ocolea exact regula `block` (audit
+                # 2026-11-29 #10). Urma din audit rămâne.
                 await guard_rule_over_budget(r["pattern"], "run")
-                continue
+                return r
             if hit:
                 return r
         return None

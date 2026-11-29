@@ -207,6 +207,9 @@ the review found that an Admin could plant a local account and then have SSO ado
   to "reduce false positives" is a bypass. When unsure, the result is "unknown", which is
   treated strictly.
 - The first matching rule wins, so `block` rules go first.
+- A rule that cannot be evaluated in its time budget counts as **matched**: a `block` rule
+  blocks and a `confirm` rule asks (`cmdguard.match_guard_rule`). Skipping it let a command built
+  to be slow bypass exactly the rule meant to stop it.
 - The bracketed-paste mode announced by tmux is not trusted: `termmodes.pasteModeUntrusted`
   allows only `pty` and telnet.
 - **Paste is consent.** A pasted or dropped screenshot types its path, exactly like pasted text.
@@ -217,8 +220,8 @@ the review found that an Admin could plant a local account and then have SSO ado
 space.
 
 **Enforced in**: `frontend/src/lib/broadcastGuard.ts`, `lib/commands.ts`, `lib/termmodes.ts`;
-`gateway/app/osc133.py` (the hub's scanner).
-**Tests**: `broadcastGuard.test.ts`, `commands.test.ts`, `echo.test.ts`, `termmodes.test.ts`.
+`gateway/app/osc133.py` (the hub's scanner); `gateway/app/cmdguard.py` `match_guard_rule`.
+**Tests**: `broadcastGuard.test.ts`, `commands.test.ts`, `echo.test.ts`, `termmodes.test.ts`, `guardrail_alerts`.
 
 <a id="inv-09"></a>
 ## INV-09: the agent is a separately versioned, signed product
