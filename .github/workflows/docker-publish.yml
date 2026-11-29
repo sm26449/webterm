@@ -406,6 +406,12 @@ jobs:
           cp "$GITHUB_WORKSPACE/scripts/e2e-jump.mjs" .
           E2E_SETUP_TOKEN=jump-e2e-token node e2e-jump.mjs http://127.0.0.1:8006
 
+      # 3.9 — event publishing: brokerul MQTT inclus REAL (Mosquitto fixat pe digest, configuraţia
+      # livrată, Dynamic Security din `app.admin mqtt-provision`) contra imaginii tocmai construite.
+      # Reţele docker private, niciun port, nicio etichetă. Acelaşi script ca `ci-local.sh mqtt`.
+      - name: MQTT bundled broker (real Mosquitto, Dynamic Security, TLS)
+        run: scripts/mqtt-gate.sh webterm-smoke:ci
+
       # E2E de sesiune (post-incidentele v1.0.11 și v1.0.15): agent REAL pornit
       # în container, sesiuni deschise prin UI, output verificat la tastare,
       # comutare de tab-uri fără panou gol, pauză+resync pe tab-ul din fundal.

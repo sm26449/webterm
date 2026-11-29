@@ -48,7 +48,7 @@ RUFF="${RUFF:-$(dirname "$PY")/ruff}"
 [ -x "$RUFF" ] || RUFF=ruff
 PIPAUDIT="${PIPAUDIT:-$(dirname "$PY")/pip-audit}"
 [ -x "$PIPAUDIT" ] || PIPAUDIT=pip-audit
-# paşi: unit sig lint build smoke e2e a11y fs fwd mobile sso backup features jump — sau `all`
+# paşi: unit sig lint build smoke e2e a11y fs fwd mobile sso backup features jump mqtt — sau `all`
 
 pass=0; fail=0; skipped=""; failed=""
 say()  { printf '\n\033[1;36m── %s ──\033[0m\n' "$*"; }
@@ -81,7 +81,7 @@ cleanup() {
 # Un lock care nu poate fi luat = refuz (exit 2), nu „continuăm fără" — ar fi exact vechiul comportament.
 NEED_CLEANUP=
 case " $ONLY " in
-  *" all "*|*" smoke "*|*" e2e "*|*" a11y "*|*" fs "*|*" fwd "*|*" mobile "*|*" sso "*|*" backup "*|*" features "*|*" jump "*)
+  *" all "*|*" smoke "*|*" e2e "*|*" a11y "*|*" fs "*|*" fwd "*|*" mobile "*|*" sso "*|*" backup "*|*" features "*|*" jump "*|*" mqtt "*)
     command -v flock >/dev/null 2>&1 || {
       echo "flock lipseşte (util-linux) — porţile cu containere nu pot fi serializate; refuz" >&2; exit 2; }
     GCD=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || GCD=
@@ -514,6 +514,21 @@ if [ "$_st" = healthy ]; then
     && ok "Jump-host UI" || no "Jump-host UI"
 else
   no "jump container nu a devenit healthy ($_st)"; docker logs "$C7" 2>/dev/null | tail -15
+fi
+fi
+
+# ── brokerul MQTT inclus (3.9, EVENT-PUBLISHING.md §15.2) ───────────────────
+# Mosquitto-ul fixat REAL, cu configuraţia livrată şi fişierul Dynamic Security din mqtt-provision,
+# plus aplicaţia din $IMG cu sursa „broker inclus”. Containere wtci-mqtt-* pe reţele private: niciun
+# port (deci nu atinge 8000-8006), nicio etichetă. Rulează sub acelaşi lacăt ca porţile de mai sus.
+if want mqtt; then
+say "MQTT: bundled broker (Mosquitto + Dynamic Security + TLS) ↔ the app"
+MQLOG="$OUT/mqtt-gate.log"
+if "$REPO/scripts/mqtt-gate.sh" "$IMG" >"$MQLOG" 2>&1; then
+  ok "MQTT bundled broker ($(tail -1 "$MQLOG"))"
+else
+  no "MQTT bundled broker ($(tail -1 "$MQLOG"))"
+  grep -E 'FAIL|Error|error' "$MQLOG" | head -25
 fi
 fi
 
