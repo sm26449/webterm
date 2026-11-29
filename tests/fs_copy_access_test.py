@@ -254,13 +254,13 @@ async def main():
         # ── 10. (M3) o reînnoire acceptată ţine până la plafonul ei, nu doar cât e activă fereastra ──
         security.open_stepup_window(uid, C)
         jid, job, agent = await start("p3.bin", dst=C)
-        job.guard._at[C] = time.time() - security.STEPUP_WINDOW_MAX + 0.6   # factorul vechi expiră curând
+        job.guard._at[C] = time.time() - security.STEPUP_WINDOW_MAX + 2.0   # factorul vechi expiră curând
         security._stepup_windows.pop((uid, C), None)
         security.open_stepup_window(uid, C)                                # reînnoire cu factor real
         renewed = security.stepup_window_opened_at(uid, C)
         await _settle(lambda: job.guard._at.get(C) == renewed, 2000)
         security._stepup_windows.pop((uid, C), None)                      # fereastra devine inactivă
-        await asyncio.sleep(1.0)                                           # factorul vechi a expirat
+        await asyncio.sleep(2.3)                                           # factorul vechi a expirat
         check("M3: reînnoirea s-a reţinut şi copierea continuă după ce fereastra s-a închis",
               job.guard._at.get(C) == renewed and job.finished is None and not job.cancelled,
               (job.guard._at.get(C), renewed, job.finished))
