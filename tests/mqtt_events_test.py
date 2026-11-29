@@ -1,7 +1,10 @@
 """Event publishing over MQTT — the restore hold and the Settings routes (3.9, phase 1 of
 docs/design/EVENT-PUBLISHING.md §18; §11.4, §12), and phase 2: coverage, the snapshot, lineage,
 route revisions and the retirement handoff (§4, §7, §11.3), restore / copy with a pending handoff.
-Phase 3 adds the queue section.
+Phase 3 (§5.3, §6.2, §9, §13): the call-site walk (zero `unmapped`), the events against the frozen
+fixtures and the schema, sentinels in every producer argument under every switch combination, the
+queue (bounds, rate, expiry, eid, route binding, privacy on queued events, events_lost, shutdown),
+the reserved snapshot slot with Receive Maximum 1 and 2, and the same against the scripted peer.
 
 Verifică: oprirea derivată la fiecare boot din chitanţă / legătură / restore_applied; nicio conexiune
 cât timp e oprită (supervizor, test, conectare directă); decizia (Owner, re-auth, hold_rev,
@@ -1290,6 +1293,868 @@ async def broker_limit_tests():
         await pc.stop()
 
 
+
+# ── phase 3: the events (§5.3, §6.2, §9, §13) ───────────────────────────────────────────────────
+import ast  # noqa: E402
+import pathlib  # noqa: E402
+import types  # noqa: E402
+
+import mqtt_contract as K  # noqa: E402
+from app import alert_history, email_alerts  # noqa: E402
+from app import mqttqueue as MQ  # noqa: E402
+
+APP_DIR = pathlib.Path(HERE).parent / "gateway" / "app"
+DEST_A = ("a.test", 8883, "evershell", "a" * 26)
+DEST_B = ("b.test", 8883, "evershell", "a" * 26)
+# santinele „goale" (fără context `cheie=`) puse în FIECARE argument al producătorilor (§13)
+S_TITLE = "SNTLTITLE ls -la /root"
+S_LABEL = "SNTLLABEL"
+S_UA = "Mozilla/5.0 (X11; Linux x86_64) SNTLUA Firefox/120.0"
+S_DETAIL = "SNTLHKDETAIL"
+S_HINT = "SNTLHINT"
+S_ERR = "SNTLBACKUPERR"
+S_WHAT = "SNTLWHATTEXT"
+S_CRED = "SNTLHOSTCRED"
+S_SESSION = "SNTLSESSIONID"
+S_EMAIL = "sntl.person@example.org"
+S_IP = "203.0.113.77"
+S_AGENT_IP = "198.51.100.88"
+S_HOST = "sntlhost77"
+S_GROUP = "sntlgrp"
+ALWAYS_SECRET = (S_TITLE, S_LABEL, "SNTLUA", S_DETAIL, S_HINT, S_ERR, S_WHAT, S_CRED, S_SESSION, SENTINEL,
+                 ERR_SENTINEL)
+FP = "SHA256:" + "C" * 43
+
+
+def q_reset(names=True, emails=False, ips=False, events=None):
+    MQ.Q.reset()
+    MQ.COUNTERS.clear()
+    ME.SWITCHES.update(names=names, emails=emails, ips=ips, events=dict(events or {}))
+    email_alerts._last_sent.clear()
+
+
+def all_kinds_on():
+    return {k: True for k in MQ.EVENTS}
+
+
+def render_all(src="a" * 26):
+    """Every queued entry rendered now: [(kind, bytes)] (entries left in the queue)."""
+    out = []
+    for e in list(MQ.Q.q):
+        pay, extra = MQ.render(e, src)
+        out.append((e.kind, pay if pay is not None else ("DROPPED:" + extra).encode()))
+    return out
+
+
+def drive_producers():
+    """Calls every alert producer of email_alerts once, with sentinels in every argument. Returns
+    {producer: capture outcome}. The list is closed: a new `notify_*` must be added here."""
+    got = {}
+    real = MQ.capture
+
+    def spy(name):
+        def cap(kind, key, severity, args=None):
+            r = real(kind, key, severity, args)
+            got.setdefault(name, []).append(r)
+            return r
+        return cap
+
+    calls = {
+        "notify_lockout": lambda: email_alerts.notify_lockout(S_IP, 10),
+        "notify_agent_relocation": lambda: email_alerts.notify_agent_relocation(S_HOST, "4f1c2d3e", host_id=12),
+        "notify_agent_ip_change": lambda: email_alerts.notify_agent_ip_change(S_HOST, S_AGENT_IP, "198.51.100.9",
+                                                                             host_id=12),
+        "notify_new_login": lambda: email_alerts.notify_new_login(S_IP, S_UA, S_EMAIL, user_id=7),
+        "notify_session_attach": lambda: email_alerts.notify_session_attach(S_TITLE, S_IP, S_UA, S_EMAIL, user_id=7,
+                                                                           host_id=12, host_name=S_HOST),
+        "notify_security_change": lambda: (
+            email_alerts.notify_security_change(S_WHAT + " password=" + S_CRED, S_IP, S_EMAIL, fleet=True, user_id=7,
+                                                severity="critical", what_key="owner_granted",
+                                                what_params={"account": S_EMAIL, "role": S_CRED}),
+            email_alerts.notify_security_change(S_WHAT, S_IP, S_EMAIL, user_id=7, what_key="password_changed")),
+        "notify_host_key_changed": lambda: email_alerts.notify_host_key_changed(
+            S_HOST, "pinned: x\noffered: y\n" + S_DETAIL, host_id=12, fingerprint=FP),
+        "notify_ssh_key_action": lambda: email_alerts.notify_ssh_key_action(
+            "DEPLOYED", S_HOST, "db-01", FP, S_IP, S_EMAIL, host_id=13, source_id=12, user_id=7),
+        "notify_host_enrolled": lambda: email_alerts.notify_host_enrolled(S_GROUP, S_IP, host_id=12),
+        "notify_host_unlocked": lambda: email_alerts.notify_host_unlocked(S_HOST, S_IP, S_EMAIL, host_id=12, user_id=7),
+        "notify_replay_created": lambda: email_alerts.notify_replay_created(S_TITLE, S_LABEL, 24, True, S_IP, S_EMAIL,
+                                                                           user_id=7),
+        "notify_replay_opened": lambda: email_alerts.notify_replay_opened(31, S_TITLE, S_LABEL, S_IP, S_UA, S_EMAIL,
+                                                                         user_id=7),
+        "notify_signing_locked": lambda: email_alerts.notify_signing_locked(2),
+        "notify_update_refused": lambda: email_alerts.notify_update_refused(12, "update_unsigned", S_HINT,
+                                                                           host_name=S_HOST),
+        # cheile deţinute de o familie a snapshot-ului nu devin niciodată evenimente (§6.2)
+        "notify_host_offline": lambda: (email_alerts.notify_host_offline(12, S_HOST, 300.0),
+                                        email_alerts.notify_host_offline(12, S_HOST, 300.0, uninstall_reported=True)),
+        "notify_host_online": lambda: email_alerts.notify_host_online(12, S_HOST),
+        "notify_disk_low": lambda: email_alerts.notify_disk_low(10, 1000, 1.0),
+        "notify_backup_failed": lambda: email_alerts.notify_backup_failed("sftp", 3, 0, S_ERR),
+        "notify_local_backup_failed": lambda: email_alerts.notify_local_backup_failed(S_ERR, 0),
+        "notify_cert": lambda: (email_alerts.notify_cert({"name": S_HOST, "state": "expired", "not_after": 0}),
+                                email_alerts.notify_cert({"name": S_HOST, "state": "expired"}, recovered=True)),
+        "notify_health": lambda: (email_alerts.notify_health("health", "warning", "t " + S_ERR, S_ERR, "health", {}),
+                                  email_alerts.notify_health("gateway_disk", "ok", "t", "b", "health_resolved", {})),
+    }
+    MQ.capture = None
+    try:
+        for name, fn in calls.items():
+            MQ.capture = spy(name)
+            fn()
+        # resource (§2 „Later"): pragurile CPU/RAM/disc nu sunt evenimente în 3.9.0
+        MQ.capture = spy("check_metrics")
+        email_alerts._breach.clear()
+        email_alerts._firing.clear()
+        email_alerts.check_metrics(12, S_HOST, {"cpu_pct": 1, "mem_used": 99, "mem_total": 100, "disk_used": 1,
+                                                "disk_total": 100}, {"cpu": 90, "mem": 90, "disk": 90})
+    finally:
+        MQ.capture = real
+    return got
+
+
+def _lits(n):
+    if n is None:
+        return [None]
+    if isinstance(n, ast.Constant):
+        return [n.value]
+    if isinstance(n, ast.IfExp):
+        return _lits(n.body) + _lits(n.orelse)
+    return ["<dynamic:%s>" % ast.unparse(n)[:60]]
+
+
+def security_change_sites():
+    """[(file:line, kind, severity, what_key)] for every notify_security_change call in the gateway."""
+    out = []
+    for p in sorted(APP_DIR.glob("*.py")):
+        for n in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
+            if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "notify_security_change"):
+                continue
+            kw = {k.arg: k.value for k in n.keywords}
+            fleets = _lits(kw["fleet"]) if "fleet" in kw else [False]
+            sv_n, wk_n = kw.get("severity"), kw.get("what_key")
+            if (isinstance(sv_n, ast.IfExp) and isinstance(wk_n, ast.IfExp)
+                    and ast.unparse(sv_n.test) == ast.unparse(wk_n.test)):
+                # aceeaşi condiţie alege şi severitatea, şi cheia (Owner acordat): perechi, nu produs cartezian
+                pairs = list(zip(_lits(sv_n), _lits(wk_n)))
+            else:
+                pairs = [(sv, wk) for sv in (_lits(sv_n) if sv_n is not None else ["warning"]) for wk in _lits(wk_n)]
+            for fl in fleets:
+                for sv, wk in pairs:
+                    out.append(("%s:%d" % (p.name, n.lineno), "admin_change" if fl is True else
+                                ("account_change" if fl is False else "<dynamic fleet>"), sv, wk))
+    return out
+
+
+def producer_call_sites():
+    """{notify_* name} called anywhere in the gateway outside email_alerts (the walk's closed set)."""
+    names = set()
+    for p in sorted(APP_DIR.glob("*.py")):
+        for n in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr.startswith("notify_")
+                    and isinstance(n.func.value, ast.Name) and n.func.value.id == "email_alerts"):
+                names.add(n.func.attr)
+    return names
+
+
+async def walk_tests():
+    print("── phase 3: the call-site walk (§6.2: zero `unmapped`)")
+    q_reset(events=all_kinds_on())
+    sites = security_change_sites()
+    C("the AST walk finds the security-change call sites", len(sites) > 50, len(sites))
+    dyn = [s for s in sites if any(isinstance(x, str) and x.startswith("<dynamic") for x in s[1:])]
+    C("every security-change call names fleet, severity and what_key as literals", not dyn, dyn[:5])
+    bad = [s for s in sites if MQ.dispatch(s[1], "security_change", s[2], s[3])[1] == "unmapped"]
+    C("every security-change call site maps to an event or is explicitly not one (zero unmapped)", not bad, bad[:8])
+    mq = [s for s in sites if MQ.dispatch(s[1], "security_change", s[2], s[3])[1] == "not_event"]
+    C("…the only security changes that are not events are about MQTT itself",
+      mq and all(str(s[3]).startswith("mqtt_") for s in mq), mq)
+    defined = {n for n in dir(email_alerts) if n.startswith("notify_")}
+    got = drive_producers()
+    C("every notify_* producer of email_alerts is driven by the walk", defined - {"notify_session_idle"}
+      <= set(got), sorted(defined - set(got)))
+    C("…and every producer called from the gateway is defined and driven",
+      producer_call_sites() - {"notify_session_idle"} <= set(got),
+      sorted(producer_call_sites() - set(got)))
+    outcomes = {n: set(v) for n, v in got.items()}
+    C("driving every producer: zero `unmapped` (the counter too)",
+      not any("unmapped" in v for v in outcomes.values()) and MQ.Q.stats["unmapped"] == 0,
+      {n: v for n, v in outcomes.items() if "unmapped" in v})
+    snap_owned = ("notify_host_offline", "notify_host_online", "notify_disk_low", "notify_backup_failed",
+                  "notify_local_backup_failed", "notify_cert", "notify_health", "check_metrics")
+    C("snapshot-owned message keys (host_offline*, host_online, health*, backup_*, cert_*) and resource "
+      "never become events", all(outcomes.get(n) == {"not_event"} for n in snap_owned),
+      {n: outcomes.get(n) for n in snap_owned})
+    ev = [n for n in got if n not in snap_owned]
+    C("every event producer queued exactly its event", all(outcomes[n] == {"queued"} for n in ev),
+      {n: outcomes[n] for n in ev if outcomes[n] != {"queued"}})
+    kinds = sorted({e.kind for e in MQ.Q.q})
+    C("…covering every §6.2 kind except test / events_lost", kinds == sorted(set(MQ.EVENTS) - {"events_lost"}),
+      kinds)
+    C("the literal snapshot kinds equal mqttevents.KINDS (one owner per kind)",
+      MQ.SNAPSHOT_KINDS == {k for ks in ME.KINDS.values() for k in ks})
+    C("an unknown tuple is unmapped and not sent", MQ.capture("new_login", "new_login", "critical", {}) == "unmapped"
+      and MQ.capture("admin_change", "security_change", "warning", {"what_key": "nope"}) == "unmapped"
+      and MQ.Q.stats["unmapped"] == 2)
+    C("session_idle and system are never events", MQ.dispatch("session_idle", "session_idle", "info")[1] == "not_event"
+      and MQ.dispatch("system", None, "info")[1] == "not_event")
+    C("signing_locked: the event severity is §6.2's (critical), not the email's",
+      MQ.dispatch("signing_locked", "signing_locked", "warning") == ("signing_locked", "critical"))
+    C("account_change: severity warning even when the email is critical (totp_disabled)",
+      MQ.dispatch("account_change", "security_change", "critical", "totp_disabled") == ("account_change", "warning"))
+
+    # §5.3: captura e independentă de istoric şi de preferinţele per cont
+    q_reset(events=all_kinds_on())
+    real_rec = alert_history.record
+
+    async def boom(*a, **kw):
+        raise RuntimeError("history down")
+
+    async def nobody(*a, **kw):
+        return False
+    try:
+        alert_history.record = boom
+        email_alerts.notify_signing_locked(3)
+        email_alerts._last_sent.clear()
+        alert_history.record = nobody
+        email_alerts.notify_signing_locked(4)
+        await asyncio.sleep(0.05)
+    finally:
+        alert_history.record = real_rec
+    C("captured although the history write fails, and although every account turned the kind off",
+      [e.args.get("behind") for e in MQ.Q.q] == [3, 4], [e.args for e in MQ.Q.q])
+    q_reset()
+    email_alerts.notify_replay_opened(31, "t", "", S_IP, S_UA, S_EMAIL, user_id=7)
+    email_alerts.notify_host_unlocked(S_HOST, S_IP, S_EMAIL, host_id=12, user_id=7)
+    email_alerts.notify_agent_ip_change(S_HOST, "1.1.1.1", "2.2.2.2", host_id=12)
+    C("default-off kinds (replay_opened, host_unlocked, agent_ip_change) are not captured, and not a loss",
+      not MQ.Q.q and MQ.Q.stats["off"] == 3 and not MQ.Q.pending, (len(MQ.Q.q), dict(MQ.Q.stats)))
+    q_reset(events={"new_login": False})
+    email_alerts.notify_new_login(S_IP, S_UA, S_EMAIL, user_id=7)
+    C("a default-on kind switched off (mqtt_kinds) is not captured", not MQ.Q.q and MQ.Q.stats["off"] == 1)
+
+
+async def fixture_event_tests():
+    print("── phase 3: events match the frozen fixtures and the schema (Klopot §3.2, §3.3)")
+    q_reset(events=all_kinds_on())
+    saved_url = config.PUBLIC_URL
+    config.PUBLIC_URL = ""                        # fixturile au link "" (nicio origine publică)
+    try:
+        diffs = []
+        for n, kind in enumerate(sorted(K.EVENT_FIELDS)):
+            if kind == "test":
+                continue
+            group, sev, fields = K.EVENT_FIELDS[kind]
+            want = (K.FIXTURES / ("event-%s.json" % kind)).read_bytes()
+            doc = json.loads(want)
+            e = MQ.Entry(kind=kind, eid=doc["eid"], severity=sev, created=time.monotonic(), dest_gen=0,
+                         args=dict(fields))
+            pay, _ = MQ.render(e, K.SRC, wall=doc["ts"] / 1000)
+            if pay != want:
+                diffs.append((kind, pay, want))
+        C("every event kind renders byte-exactly as its frozen fixture (same fields, title, group, severity)",
+          not diffs, diffs[:2])
+        t = mqttlink.test_payload(K.SRC, 7)
+        td = json.loads(t)
+        fd = json.loads((K.FIXTURES / "event-test.json").read_bytes())
+        C("the test event has the fixture's shape", sorted(td) == sorted(fd) and td["fields"] == fd["fields"]
+          and td["title"] == fd["title"])
+    finally:
+        config.PUBLIC_URL = saved_url
+    # cu metadatele pornite şi o origine publică: tot valide după schemă şi verificările Klopot
+    q_reset(names=True, emails=True, ips=True, events=all_kinds_on())
+    drive_producers()
+    MQ.Q.lose("queue_full", 3)
+    MQ.Q.mode = "open"
+    MQ.Q.maybe_report()
+    bad = []
+    links = []
+    for e in list(MQ.Q.q):
+        pay, extra = MQ.render(e, K.SRC)
+        why = K.validate("%s/%s/events/%s" % (K.PREFIX, K.SRC, e.kind), pay.decode() if pay else "{}")
+        if pay is None or why or len(pay) > 4096:
+            bad.append((e.kind, extra, why))
+        else:
+            links.append((e.kind, json.loads(pay)["link"]))
+    C("every rendered event (metadata on, events_lost included) is schema-valid and ≤ 4 KiB", not bad, bad)
+    C("host events link to their host on PUBLIC_URL while names are on",
+      dict(links).get("host_key_changed") == ORIGIN_URL + "/#/h/12" and dict(links).get("ssh_key") == ORIGIN_URL + "/#/h/12"
+      and dict(links).get("new_login") == "", links)
+    ME.SWITCHES["names"] = False
+    offl = {e.kind: json.loads(MQ.render(e, K.SRC)[0]) for e in MQ.Q.q}
+    C("names off: no link, `host` empty, the title says 'host 12'",
+      all(d["link"] == "" for d in offl.values()) and offl["host_key_changed"]["fields"]["host"] == ""
+      and offl["host_key_changed"]["title"] == "The SSH host key of host 12 changed"
+      and offl["agent_ip_change"]["fields"]["old_ip"] == "" and offl["host_enrolled"]["fields"]["group"] == "",
+      offl.get("host_key_changed"))
+    C("typed fields: fingerprint, both SSH-key host ids, the enrollment source IP apart from agent IPs",
+      offl["host_key_changed"]["fields"]["fingerprint"] == FP and offl["ssh_key"]["fields"]["source_id"] == 12
+      and offl["ssh_key"]["fields"]["target_id"] == 13 and offl["host_enrolled"]["fields"]["ip"] == S_IP
+      and offl["new_login"]["fields"]["browser"] == "firefox" and offl["new_login"]["fields"]["os"] == "linux",
+      (offl["ssh_key"]["fields"], offl["host_enrolled"]["fields"]))
+    C("admin_change: the Owner grant is critical, `what` the catalogue text (never the producer's)",
+      offl["admin_change"]["severity"] == "critical" and offl["admin_change"]["fields"]["what"]
+      == "An Owner role was granted" and offl["admin_change"]["fields"]["user_id"] == 7)
+
+
+async def sentinel_tests():
+    print("── phase 3: sentinels in every producer argument; emails / IPs only when switched on (§5.3, §13)")
+    combos = [(False, False, False), (True, False, False), (False, True, False), (False, False, True),
+              (True, True, True)]
+    leaks, gated = [], []
+    for names, emails, ips in combos:
+        q_reset(names=names, emails=emails, ips=ips, events=all_kinds_on())
+        drive_producers()
+        MQ.Q.lose("rate_limited")
+        MQ.Q.mode = "open"
+        MQ.Q.maybe_report()
+        blob = b"".join(p for _k, p in render_all())
+        for s_ in ALWAYS_SECRET:
+            if s_.encode() in blob:
+                leaks.append(((names, emails, ips), s_))
+        if (S_EMAIL.encode() in blob) != emails:
+            gated.append(((names, emails, ips), "email", S_EMAIL.encode() in blob))
+        if (S_IP.encode() in blob) != ips:
+            gated.append(((names, emails, ips), "client ip", S_IP.encode() in blob))
+        for nm in (S_HOST, S_GROUP, S_AGENT_IP):
+            if (nm.encode() in blob) != names:
+                gated.append(((names, emails, ips), nm, nm.encode() in blob))
+        if b"DROPPED" in blob:
+            leaks.append(((names, emails, ips), "a payload was dropped: " + blob[blob.index(b"DROPPED"):][:40].decode()))
+    C("no secret, terminal content, label, hint, error text or raw User-Agent in any rendered byte", not leaks, leaks[:6])
+    C("emails appear only with the emails switch, client IPs only with the IP switch, names only with names",
+      not gated, gated[:6])
+    # o valoare care nu-şi respectă tipul devine goală şi e numărată (§5.2)
+    q_reset(emails=True, ips=True, events=all_kinds_on())
+    email_alerts.notify_host_key_changed(S_HOST, "x", host_id=12, fingerprint="SHA256:" + S_CRED + "\x1b[31m")
+    email_alerts.notify_new_login("not-an-ip " + S_CRED, S_UA, "Bob <bob@x.org> " + S_CRED, user_id=7)
+    out = b"".join(p for _k, p in render_all())
+    C("a fingerprint / IP / email that fails its kind becomes empty and is counted (field_rejected)",
+      S_CRED.encode() not in out and MQ.COUNTERS["field_rejected"] >= 3, (out[:200], dict(MQ.COUNTERS)))
+    # scrub (§5.2): o valoare de tip greşit care ar trece totuşi e refuzată întreagă
+    e = MQ.Entry(kind="lockout", eid=MQ.ulid(), severity="warning", created=time.monotonic(), dest_gen=0,
+                 args={"fails": 1})
+    real_title = MQ._title
+    MQ._title = lambda kind, f: "token=wt_abcdefghijklmnop"
+    try:
+        pay, why = MQ.render(e, "a" * 26)
+    finally:
+        MQ._title = real_title
+    C("a payload the scrub would change is not sent (scrub_hit)", pay is None and why == "scrub_hit", why)
+
+
+async def queue_tests():
+    print("── phase 3: the queue (§9): bounds, rate, expiry, eid, route binding, privacy, events_lost")
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(DEST_A, "open")
+    real_max = MQ.QUEUE_MAX
+    MQ.QUEUE_MAX = 5
+    try:
+        for i in range(8):
+            email_alerts.notify_signing_locked(i)
+            email_alerts._last_sent.clear()
+        kept = [e.args["behind"] for e in MQ.Q.q]
+    finally:
+        MQ.QUEUE_MAX = real_max
+    C("bounded: 5 kept, the 3 OLDEST dropped (queue_full)", kept == [3, 4, 5, 6, 7]
+      and MQ.Q.pending["queue_full"] == 3, (kept, dict(MQ.Q.pending)))
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(DEST_A, "open")
+    real_b = MQ.QUEUE_BYTES
+    MQ.QUEUE_BYTES = 3 * 300
+    try:
+        for i in range(5):
+            email_alerts.notify_signing_locked(i)
+            email_alerts._last_sent.clear()
+    finally:
+        MQ.QUEUE_BYTES = real_b
+    C("…and by bytes (drop-oldest)", len(MQ.Q.q) == 3 and MQ.Q.bytes <= 900 and MQ.Q.pending["queue_full"] == 2,
+      (len(MQ.Q.q), MQ.Q.bytes))
+
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(DEST_A, "open")
+    res = [MQ.capture("lockout", "lockout", "warning", {"fails": i, "ip": S_IP}) for i in range(25)]
+    C("rate: 20/min per kind (21st → rate_limited)", res.count("queued") == 20 and res.count("rate_limited") == 5,
+      res.count("queued"))
+    kinds = [k for k in MQ._FIXED.values() if k != "lockout"]
+    total = 0
+    for k in sorted(set(kinds)):
+        key = [kk for kk, v in MQ._FIXED.items() if v == k][0]
+        for _ in range(20):
+            total += MQ.capture(key[0], key[1], key[2], {}) == "queued"
+    C("rate: 60/min with a burst of 120 over all kinds", 20 + total in (120, 121) and MQ.Q.pending["rate_limited"] > 5,
+      (total, dict(MQ.Q.pending)))
+    b = MQ._Bucket(MQ.RATE_BURST, MQ.RATE_PER_S)
+    n0 = sum(b.take(0.0) for _ in range(200))
+    n1 = sum(b.take(60.0) for _ in range(200))
+    C("…refilling at 60 per minute", n0 == 120 and n1 == 60, (n0, n1))
+
+    # expirarea: Message Expiry = 86 400 − vârstă, niciodată reînnoită la reîncercare
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(DEST_A, "open")
+    email_alerts.notify_signing_locked(1)
+    e = MQ.Q.take()
+    e.created -= MQ.TTL - 100
+    _p, exp1 = MQ.render(e, "a" * 26)
+    MQ.Q.sent(e)
+    MQ.Q.result(e, -1)                            # conexiunea a căzut: înapoi în cap, acelaşi eid
+    e2 = MQ.Q.take()
+    _p, exp2 = MQ.render(e2, "a" * 26, now=time.monotonic() + 30)
+    C("a retry keeps the eid and the creation time; its Message Expiry only shrinks",
+      e2 is e and e2.eid == e.eid and 0 < exp2 <= exp1 - 29 and exp1 <= 100, (exp1, exp2))
+    MQ.Q.requeue(e2)
+    C("an entry past 24 h is dropped at send time (expired), never re-sent",
+      MQ.Q.take(now=e.created + MQ.TTL + 1) is None and MQ.Q.pending["expired"] == 1)
+    C("render of an expired entry refuses it", MQ.render(e, "a" * 26, now=e.created + MQ.TTL)[1] == "expired")
+    email_alerts._last_sent.clear()
+    email_alerts.notify_signing_locked(2)
+    e = MQ.Q.take()
+    MQ.Q.sent(e)
+    MQ.Q.result(e, 0x87)
+    C("a refused PUBACK (0x87) is counted `rejected` and never retried", not MQ.Q.q and MQ.Q.pending["rejected"] == 1)
+    email_alerts._last_sent.clear()
+    email_alerts.notify_signing_locked(3)
+    e = MQ.Q.take()
+    MQ.Q.sent(e)
+    MQ.Q.result(e, 0x10)
+    C("0x10 (no matching subscribers) is success", MQ.Q.stats["sent"] == 1 and not MQ.Q.q)
+
+    # legarea de destinaţie (§9, review H5)
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(DEST_A, "open")
+    for i in range(3):
+        email_alerts.notify_signing_locked(i)
+        email_alerts._last_sent.clear()
+    fly = MQ.Q.take()
+    MQ.Q.sent(fly)
+    MQ.Q.bind(DEST_A, "open")                     # o schimbare de credenţiale: aceeaşi destinaţie
+    C("a credential change on the same destination keeps the queue", len(MQ.Q.q) == 2)
+    MQ.Q.bind(DEST_B, "open")
+    C("a destination move drops every queued entry (route_changed)", not MQ.Q.q
+      and MQ.Q.pending["route_changed"] == 2, dict(MQ.Q.pending))
+    MQ.Q.result(fly, -1)
+    C("…and one in flight to the old destination that comes back is dropped too, never sent to the new one",
+      not MQ.Q.q and MQ.Q.pending["route_changed"] == 3)
+    email_alerts._last_sent.clear()
+    email_alerts.notify_signing_locked(9)
+    MQ.Q.drop_all("route_changed")
+    C("the handoff's step 3 drops the queue (route_changed)", not MQ.Q.q and MQ.Q.pending["route_changed"] == 4)
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(("a.test", 8883, "evershell", ""), "open")
+    email_alerts.notify_signing_locked(1)
+    MQ.Q.bind(DEST_A, "open")
+    C("the deployment id appearing (env first boot) is not a move", len(MQ.Q.q) == 1 and not MQ.Q.pending)
+
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(DEST_A, "open")
+    email_alerts.notify_signing_locked(1)
+    MQ.Q.bind(None, "held")
+    email_alerts._last_sent.clear()
+    r = MQ.capture("signing_locked", "signing_locked", "warning", {"behind": 2})
+    C("held: the queue is dropped and nothing is queued (held)", not MQ.Q.q and r == "held"
+      and MQ.Q.pending["held"] == 2, dict(MQ.Q.pending))
+    MQ.Q.bind(None, "collision")
+    C("collision: nothing queued either", MQ.capture("signing_locked", "signing_locked", "warning", {}) == "held")
+    q_reset(events=all_kinds_on())
+    MQ.capture("signing_locked", "signing_locked", "warning", {})
+    MQ.Q.bind(None, "disabled")
+    C("first decision 'disabled' at boot: dropped silently (nothing was configured to leave)",
+      not MQ.Q.q and not MQ.Q.pending)
+    C("…and nothing is captured while disabled, not as a loss",
+      MQ.capture("signing_locked", "signing_locked", "warning", {}) == "not_published" and not MQ.Q.pending)
+    MQ.Q.bind(DEST_A, "open")
+    MQ.capture("signing_locked", "signing_locked", "warning", {})
+    MQ.Q.bind(None, "disabled")
+    C("disabling publishing drops what was queued (disabled)", not MQ.Q.q and MQ.Q.pending["disabled"] == 1)
+
+    # o schimbare de confidenţialitate se aplică şi la ce e deja în coadă (§5.4)
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(DEST_A, "open")
+    email_alerts.notify_new_login(S_IP, S_UA, S_EMAIL, user_id=7)
+    e = MQ.Q.q[0]
+    d0 = json.loads(MQ.render(e, "a" * 26)[0])
+    ME.SWITCHES.update(emails=True, ips=True)
+    d1 = json.loads(MQ.render(e, "a" * 26)[0])
+    ME.SWITCHES.update(emails=False, ips=False)
+    d2 = json.loads(MQ.render(e, "a" * 26)[0])
+    C("queued events render under the CURRENT switches: off → on → off", d0["fields"]["email"] == ""
+      and d1["fields"]["email"] == S_EMAIL and d1["fields"]["ip"] == S_IP and d2["fields"]["email"] == ""
+      and d2["fields"]["ip"] == "" and d0["eid"] == d1["eid"] == d2["eid"], (d0["fields"], d1["fields"]))
+    await db.set_setting("mqtt_meta", json.dumps({"names": False, "emails": True, "ips": False}))
+    await db.set_setting("mqtt_kinds", json.dumps({"new_login": False, "host_offline": True}))
+    await ME.load_switches()
+    C("the stored switches load: event kinds from mqtt_kinds, metadata from mqtt_meta",
+      ME.SWITCHES["events"] == {"new_login": False} and ME.SWITCHES["emails"] and not ME.SWITCHES["names"],
+      ME.SWITCHES)
+    C("a kind switched off after capture is dropped at send time (disabled)", MQ.render(e, "a" * 26)[1] == "disabled")
+    await db.set_setting("mqtt_meta", "not json")
+    await ME.load_switches()
+    C("unreadable mqtt_meta: every metadata switch off (fail closed)", not ME.SWITCHES["names"]
+      and not ME.SWITCHES["emails"] and not ME.SWITCHES["ips"])
+    await db.execute("DELETE FROM app_settings WHERE key IN ('mqtt_meta','mqtt_kinds')")
+    await ME.load_switches()
+    C("defaults: names on, emails off, IPs off (§5.3)", ME.SWITCHES["names"] and not ME.SWITCHES["emails"]
+      and not ME.SWITCHES["ips"] and ME.SWITCHES["events"] == {})
+
+    # events_lost
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(DEST_A, "open")
+    for r_ in MQ.REASONS:
+        MQ.Q.lose(r_, 2 if r_ == "queue_full" else 1)
+    email_alerts.notify_signing_locked(1)
+    MQ.Q.reported_at = time.monotonic()
+    MQ.Q.maybe_report()
+    C("no events_lost within a minute of the last one, unless a connect happened", MQ.Q.q[0].kind == "signing_locked")
+    MQ.Q.on_connect()
+    MQ.Q.maybe_report()
+    head = MQ.Q.q[0]
+    d = json.loads(MQ.render(head, K.SRC)[0])
+    C("after a connect: one events_lost at the HEAD, count and since, the 8 largest reasons (schema bound)",
+      head.kind == "events_lost" and d["fields"]["count"] == len(MQ.REASONS) + 1
+      and len(d["fields"]["reasons"]) == 8 and d["fields"]["reasons"]["queue_full"] == 2
+      and d["severity"] == "warning" and d["group"] == "system" and not MQ.Q.pending
+      and K.validate("%s/%s/events/events_lost" % (K.PREFIX, K.SRC), json.dumps(d)) == "", d)
+    MQ.Q.maybe_report()
+    C("…only one at a time", sum(1 for x in MQ.Q.q if x.kind == "events_lost") == 1)
+    e = MQ.Q.take()
+    MQ.Q.sent(e)
+    MQ.Q.result(e, 0x87)
+    C("a refused events_lost puts its counts back (reported later, not lost twice)",
+      sum(MQ.Q.pending.values()) == len(MQ.REASONS) + 1 and MQ.Q.pending["rejected"] == 1)
+    MQ.Q.on_connect()
+    MQ.Q.maybe_report()
+    e = MQ.Q.take()
+    eid = e.eid
+    MQ.Q.sent(e)
+    MQ.Q.result(e, -1)
+    e = MQ.Q.take()
+    C("an events_lost whose connection fell is retried with the same eid", e.kind == "events_lost" and e.eid == eid)
+    MQ.Q.sent(e)
+    MQ.Q.result(e, 0)
+    C("…and once acknowledged its counts are gone", not MQ.Q.pending)
+    C("the 24 h window keeps every loss for Settings / alerts.mqtt", sum(MQ.Q.lost_24h().values())
+      == len(MQ.REASONS) + 1)
+    MQ.Q.window[0] = (time.time() - 90000,) + MQ.Q.window[0][1:]
+    C("…and forgets what is older than 24 h", sum(MQ.Q.lost_24h().values()) == len(MQ.REASONS) - 1)
+
+    # oprirea curată: ce a rămas = `shutdown`, salvat pentru următorul boot al aceluiaşi id
+    q_reset(events=all_kinds_on())
+    MQ.Q.bind(DEST_A, "open")
+    for i in range(3):
+        email_alerts.notify_signing_locked(i)
+        email_alerts._last_sent.clear()
+    fly = MQ.Q.take()
+    MQ.Q.sent(fly)
+    MQ.Q.shutdown()
+    MQ.Q.result(fly, -1)
+    C("clean stop: queued + in flight are `shutdown`; a late callback is ignored",
+      MQ.Q.pending["shutdown"] == 3 and not MQ.Q.q and MQ.Q.mode == "stopped")
+    await MQ.save_losses("a" * 26)
+    MQ.Q.reset()
+    await MQ.load_losses("b" * 26)
+    C("saved losses of another deployment id are discarded (a copy starts clean)", not MQ.Q.pending
+      and await db.get_setting(MQ.K_LOST) is None)
+    MQ.Q.pending["shutdown"] = 3
+    MQ.Q.pending_since = 1795862400
+    await MQ.save_losses("a" * 26)
+    MQ.Q.reset()
+    await MQ.load_losses("a" * 26)
+    C("…and read once for the same id, then removed", MQ.Q.pending["shutdown"] == 3
+      and MQ.Q.pending_since == 1795862400 and await db.get_setting(MQ.K_LOST) is None)
+    MQ.Q.reset()
+
+
+class _FakeClient:
+    def __init__(self):
+        self.pubs = []
+        self.mid = 0
+
+    def publish(self, t, payload, qos=1, retain=False, properties=None):
+        self.mid += 1
+        self.pubs.append({"topic": t, "payload": payload, "mid": self.mid,
+                          "expiry": getattr(properties, "MessageExpiryInterval", None)})
+        return types.SimpleNamespace(rc=0, mid=self.mid)
+
+
+async def slot_tests():
+    print("── phase 3: the reserved snapshot slot is never starved by events (§8.3, Receive Maximum 1 and 2)")
+    loop = asyncio.get_running_loop()
+    real_build, inc0 = ME.build, dict(ME.INC)
+    n = [0]
+
+    def fake_build(src, inc, seq, sup, t, limit, now=None, wall=None):
+        n[0] += 1
+        pay = b'{"snap":%d}' % n[0]
+        return ME.Built(payload=pay, size=len(pay), digest="d%d" % n[0], families={}, conditions=0, unknown=0,
+                        truncated=False)
+    ME.build = fake_build
+    ME.INC.update(inc="0123456789abcdef", seq=0)
+    real_rate = MQ.SEND_PER_S
+    MQ.SEND_PER_S = 1000.0
+    try:
+        for cap in (1, 2):
+            q_reset(events=all_kinds_on())
+            lk = mqttlink.Link()
+            fc = _FakeClient()
+            route = mqttlink.Route(rev=1, enabled=True, source="stored", url="mqtts://a.test", host="a.test", port=8883,
+                                   username="u", password_encrypted=None, ca_pem="", prefix="evershell", name="",
+                                   collision_rev=None)
+            conn = mqttlink._Conn(gen=1, client=fc, route=route, mqtt_id="a" * 26, connack=loop.create_future(),
+                                  closed=loop.create_future(), ready=True, cap=cap)
+            conn.ev_tokens = 1000.0
+            lk._conn = conn
+            MQ.Q.bind(("a.test", 8883, "evershell", "a" * 26), "open")
+            for i in range(80):
+                MQ.Q._push(MQ.Entry(kind="lockout", eid=MQ.ulid(), severity="warning", created=time.monotonic(),
+                                    dest_gen=MQ.Q.dest_gen, args={"fails": i}, size=300))
+            lk._snapshot_tick(conn, force=True)        # după CONNACK: snapshot-ul întâi
+            lk._events_tick(conn)
+            first = [p["topic"].rsplit("/", 1)[1] for p in fc.pubs]
+
+            async def ack_all():
+                for mid in sorted(conn.inflight):
+                    fut, _k, _t0 = conn.inflight.pop(mid)
+                    fut.set_result(0)
+                await asyncio.sleep(0)
+            snaps_ = 0
+            max_ev = 0
+            late = []
+            for step in range(40):
+                await ack_all()
+                if step % 4 == 0:
+                    lk.snap["pub_at"] = time.monotonic() - 100     # heartbeat datorat
+                before = len(fc.pubs)
+                lk._snapshot_tick(conn)
+                lk._events_tick(conn)
+                new = fc.pubs[before:]
+                sn = [i for i, p in enumerate(new) if p["topic"].endswith("/snapshot")]
+                if step % 4 == 0 and not sn:
+                    late.append(step)
+                snaps_ += len(sn)
+                max_ev = max(max_ev, sum(1 for v in conn.inflight.values() if v[1] == "event"))
+            C("RM %d: after CONNACK the snapshot goes first" % cap, first[0] == "snapshot", first[:3])
+            C("RM %d: events use at most RM − 1 slots (RM 1: the one slot only when free)" % cap,
+              max_ev <= max(1, cap - 1), max_ev)
+            C("RM %d: a due snapshot is published in the round it is due, during the storm" % cap,
+              not late and snaps_ >= 10, (late[:5], snaps_))
+            n_ev = sum(1 for p in fc.pubs if "/events/" in p["topic"])
+            C("RM %d: events keep flowing too" % cap, n_ev >= 25, n_ev)
+            # slotul ocupat de un eveniment, snapshot-ul datorat: după PUBACK, locul e al snapshot-ului
+            await ack_all()
+            lk.snap["pub_at"] = time.monotonic()
+            lk._snapshot_tick(conn)
+            lk._events_tick(conn)
+            busy = sum(1 for v in conn.inflight.values() if v[1] == "event")
+            lk.snap["pub_at"] = time.monotonic() - 100
+            before = len(fc.pubs)
+            lk._snapshot_tick(conn)
+            if cap == 1:
+                C("RM 1: with the slot busy a due snapshot waits (snap_wants), nothing else is sent",
+                  busy == 1 and conn.snap_wants and len(fc.pubs) == before, (busy, conn.snap_wants))
+                await ack_all()
+                lk._events_tick(conn)                  # chiar dacă calea evenimentelor rulează prima
+                C("RM 1: the freed slot is not taken by an event while the snapshot is due",
+                  len(fc.pubs) == before, [p["topic"] for p in fc.pubs[before:]])
+                lk._snapshot_tick(conn)
+                C("RM 1: …it goes to the snapshot", fc.pubs[-1]["topic"].endswith("/snapshot"))
+            else:
+                C("RM 2: one event in flight, the reserved slot still takes the due snapshot at once",
+                  busy == 1 and fc.pubs[-1]["topic"].endswith("/snapshot") and len(fc.pubs) == before + 1,
+                  (busy, [p["topic"] for p in fc.pubs[before:]]))
+                lk._events_tick(conn)
+                C("RM 2: no second event while the snapshot holds the other slot",
+                  len(fc.pubs) == before + 1, [p["topic"] for p in fc.pubs[before:]])
+            exps = [p["expiry"] for p in fc.pubs if "/events/" in p["topic"]]
+            C("RM %d: every event carries Message Expiry = the remaining TTL (≤ 86 400 s)" % cap,
+              exps and all(isinstance(x, int) and 86000 < x <= 86400 for x in exps), exps[:3])
+            eids = [json.loads(p["payload"])["eid"] for p in fc.pubs if "/events/" in p["topic"]]
+            C("RM %d: every eid sent once (all acknowledged)" % cap, len(eids) == len(set(eids)))
+            lk._conn = None
+    finally:
+        ME.build = real_build
+        ME.INC.clear()
+        ME.INC.update(inc0)
+        MQ.SEND_PER_S = real_rate
+        MQ.Q.reset()
+
+
+async def peer_phase3_tests(owner):
+    print("── phase 3 against the scripted peer: events on the wire, eid across a reconnect, sentinels")
+    real_gai, real_pol, real_link = mqttlink._getaddrinfo, mqttlink.address_refused, mqttlink.LINK
+    saved = dict(ME.PROVIDERS_FN)
+    mqttlink._getaddrinfo = _fake_gai
+    mqttlink.address_refused = _policy(real_pol)
+    mqttlink.CONNECT_DEADLINE = 3.0
+    pd = await mqtt_peer.Peer(dns="d.test").start()
+    pe = await mqtt_peer.Peer(dns="e.test").start()
+    PMAP["d.test"] = PMAP["e.test"] = ["127.0.0.1"]
+    lk = None
+    logbuf = io.StringIO()
+    h = logging.StreamHandler(logbuf)
+    # jurnalul gateway-ului (nu DEBUG-ul aiosqlite: acela arată scrierea legitimă în istoricul din aplicaţie)
+    logging.getLogger("webterm").addHandler(h)
+    try:
+        await restart()
+        await db.execute("DELETE FROM mqtt_broker")
+        await db.execute("DELETE FROM mqtt_handoff")
+        snapshot_providers()
+        for fam in ME.FAMILIES:
+            await ME.refresh(fam)
+        q_reset()
+        r = await owner.post("/api/settings/mqtt", json=body(rev=0, enabled=True, url="mqtts://d.test:%d" % pd.port,
+                                                             ca_pem=pd.ca_pem, password=SENTINEL))
+        C("route D saved", r.status_code == 200, r.text[:200])
+        rev = r.json()["rev"]
+        held = {"on": True}
+        pd.script.connack_props = mqtt_peer.props(receive_max=1)
+        pd.script.puback = lambda pub: None if ("/events/" in pub["topic"] and held["on"]) else 0
+        lk = await start_link()
+        ok = await until(lambda: snaps(pd))
+        C("connected to D (status, snapshot)", ok)
+        email_alerts._last_sent.clear()
+        email_alerts.notify_host_key_changed(S_HOST, "pinned: x\n" + S_DETAIL, host_id=12, fingerprint=FP)
+        email_alerts.notify_new_login(S_IP, S_UA, S_EMAIL, user_id=7)
+        email_alerts.notify_replay_created(S_TITLE, S_LABEL, 24, True, S_IP, S_EMAIL, user_id=7)
+        evs = lambda p: [x for x in p.publishes if "/events/" in x["topic"]]   # noqa: E731
+        ok = await until(lambda: len(evs(pd)) >= 1)
+        first = evs(pd)[0] if ok else {}
+        mqtt_id = await db.get_setting(mqtthold.K_ID)
+        C("an event reaches the wire on <prefix>/<id>/events/<kind>, QoS 1, not retained",
+          ok and first["topic"] == "evershell/%s/events/host_key_changed" % mqtt_id and first["qos"] == 1
+          and not first["retain"], first.get("topic"))
+        C("…with Message Expiry (property 0x02) at most 86 400 s", ok and first["props"][:1] == b"\x02"
+          and 86000 < int.from_bytes(first["props"][1:5], "big") <= 86400, first.get("props"))
+        eid1 = json.loads(first["payload"])["eid"] if ok else ""
+        await asyncio.sleep(0.3)
+        C("…and the next one waits: one event in flight under the broker's Receive Maximum 1",
+          len(evs(pd)) == 1 and lk.status()["events"]["inflight"] == 1, (len(evs(pd)), lk.status()["events"]))
+        # conexiunea cade fără PUBACK: evenimentul se retrimite cu ACELAŞI eid pe generaţia nouă
+        gen0 = lk.status()["generation"]
+        for w in list(pd.writers):
+            w.close()
+        held["on"] = False
+        ok = await until(lambda: lk.status()["generation"] > gen0 and len(evs(pd)) >= 4, timeout=10)
+        eids = [json.loads(x["payload"])["eid"] for x in evs(pd)]
+        C("after a reconnect the unacknowledged event is re-sent with the same eid (one retry owner)",
+          ok and eids[0] == eid1 and eids.count(eid1) == 2, eids)
+        C("…then the rest, in order; nothing duplicated beyond the retry", ok and len(set(eids)) == 3, eids)
+        d_events = [json.loads(x["payload"]) for x in evs(pd)]
+        C("privacy defaults on the wire: no email, no client IP, the host name kept",
+          all(d["fields"].get("email", "") == "" and d["fields"].get("ip", "") == "" for d in d_events)
+          and d_events[0]["fields"]["host"] == S_HOST, [d["fields"] for d in d_events])
+        st_names = [s.get("name") for s in pd.statuses() if s.get("status") == "online"]
+        C("status name = the PUBLIC_URL host while names are on", st_names and st_names[-1] == "localhost", st_names)
+
+        # o mutare de destinaţie: coada se aruncă, nimic din D nu ajunge la E
+        n_d = len(evs(pd))
+        held["on"] = True
+        email_alerts.notify_signing_locked(5)
+        await until(lambda: len(evs(pd)) > n_d)
+        email_alerts._last_sent.clear()
+        email_alerts.notify_signing_locked(6)     # în coadă în spatele celui în zbor (RM 1)
+        await asyncio.sleep(0.2)
+        r = await owner.post("/api/settings/mqtt", json=body(rev=rev, enabled=True, url="mqtts://e.test:%d" % pe.port,
+                                                             ca_pem=pe.ca_pem, password=SENTINEL))
+        C("route moved to E (a handoff)", r.status_code == 200, r.text[:200])
+        ok = await until(lambda: snaps(pe), timeout=12)
+        await asyncio.sleep(0.5)
+        e_behind = [json.loads(x["payload"])["fields"].get("behind") for x in evs(pe)]
+        C("a destination move: nothing captured for D is sent to E", ok and 6 not in e_behind and 5 not in e_behind,
+          e_behind)
+        C("…counted route_changed and reported to E as one events_lost after its connect",
+          any(json.loads(x["payload"])["kind"] == "events_lost"
+              and json.loads(x["payload"])["fields"]["reasons"].get("route_changed", 0) >= 1 for x in evs(pe)),
+          [json.loads(x["payload"])["fields"] for x in evs(pe)])
+        # comutatoarele noi se aplică la reconectare şi la ce e în coadă
+        await db.set_setting("mqtt_meta", json.dumps({"names": False, "emails": True, "ips": True}))
+        if lk._conn is not None:
+            await lk._clean_disconnect(lk._conn, "shutdown")
+        await until(lambda: len([s for s in pe.statuses() if s.get("status") == "online"]) >= 2, timeout=10)
+        email_alerts._last_sent.clear()
+        email_alerts.notify_host_unlocked(S_HOST, S_IP, S_EMAIL, host_id=12, user_id=7)   # implicit oprit
+        email_alerts.notify_host_key_changed(S_HOST, S_DETAIL, host_id=12, fingerprint=FP)
+        email_alerts.notify_new_login(S_IP, S_UA, S_EMAIL, user_id=7)
+        ok = await until(lambda: sum(1 for x in evs(pe) if json.loads(x["payload"])["kind"] == "new_login") >= 1)
+        de = {json.loads(x["payload"])["kind"]: json.loads(x["payload"]) for x in evs(pe)}
+        C("switches changed: names off (no host, no link, no status name); emails and IPs on",
+          ok and de["host_key_changed"]["fields"]["host"] == "" and de["host_key_changed"]["link"] == ""
+          and de["new_login"]["fields"]["email"] == S_EMAIL and de["new_login"]["fields"]["ip"] == S_IP
+          and [s.get("name") for s in pe.statuses() if s.get("status") == "online"][-1] == ""
+          and "host_unlocked" not in de, (de.get("host_key_changed"), de.get("new_login")))
+        await db.execute("DELETE FROM app_settings WHERE key='mqtt_meta'")
+        bad = [(x["topic"], why) for p_ in (pd, pe) for x in p_.publishes
+               for why in [K.validate(x["topic"], x["payload"].decode(), prefix="evershell", src=mqtt_id)] if why]
+        C("every message on the wire (status, snapshot, events) is schema-valid", not bad, bad[:3])
+        await lk.stop()
+        lk = None
+        wire = b"".join(x["topic"].encode() + x["payload"] + x["props"] for p_ in (pd, pe) for x in p_.publishes)
+        wills = b"".join(c["raw"].replace(SENTINEL.encode(), b"") for p_ in (pd, pe) for c in p_.connects)
+        leaks = [s_ for s_ in ALWAYS_SECRET if s_.encode() in wire + wills]
+        C("sentinels: no secret, title, label, detail, UA or error text in any published byte, Will or CONNECT",
+          not leaks, leaks)
+        status_json = json.dumps(mqttlink.LINK.status() if mqttlink.LINK else {}, default=str)
+        logs = logbuf.getvalue()
+        C("…nor in the link status (no email / IP either) or the log",
+          not [s_ for s_ in ALWAYS_SECRET + (S_EMAIL, S_IP) if s_ in status_json]
+          and not [s_ for s_ in ALWAYS_SECRET if s_ in logs],
+          [s_ for s_ in ALWAYS_SECRET if s_ in logs][:3])
+        rows = await db.fetchall("SELECT key, value FROM app_settings WHERE key LIKE 'mqtt%'")
+        dbblob = json.dumps([dict(r_) for r_ in rows])
+        C("…nor in the MQTT settings rows of the database", not [s_ for s_ in ALWAYS_SECRET + (S_EMAIL, S_IP)
+                                                                 if s_ in dbblob])
+    finally:
+        logging.getLogger("webterm").removeHandler(h)
+        if lk is not None:
+            await lk.stop()
+        mqttlink.LINK = real_link
+        mqttlink._getaddrinfo, mqttlink.address_refused = real_gai, real_pol
+        mqttlink.CONNECT_DEADLINE = 15.0
+        for p_ in (pd, pe):
+            await p_.stop()
+        ME.PROVIDERS_FN.clear()
+        ME.PROVIDERS_FN.update(saved)
+        MQ.Q.reset()
+
+
+async def health_events_tests():
+    print("── phase 3: alerts.mqtt warns on event losses in 24 h (§11.5)")
+    from app import syshealth
+    q_reset()
+    await db.execute("DELETE FROM mqtt_handoff")
+    MQ.Q.lose("queue_full", 4)
+    MQ.Q.lose("rate_limited", 1)
+    st = mqttlink.LINK.status()
+    C("the link status carries the queue (queued, lost_24h by reason)",
+      st["events"]["lost_24h"] == {"queue_full": 4, "rate_limited": 1}, st["events"])
+    real = mqttlink.LINK.status
+
+    def fake():
+        d = real()
+        d.update(env_error="", connected=True, supervisor_ok=True, collision=False, status_refused=False, lineage_failed=False,
+                 connect_stuck=False, cert_not_after=0, prev_stop_unclean=False, handoff_blocked="")
+        d["snapshot"] = dict(d["snapshot"], refused=False, broker_limit=False)
+        return d
+    real_route = mqttlink.load_route
+
+    async def route():
+        return mqttlink.Route(rev=1, enabled=True, source="stored", url="mqtts://x", host="x", port=8883, username="",
+                              password_encrypted=None, ca_pem="", prefix="evershell", name="", collision_rev=None)
+    mqttlink.LINK.status, mqttlink.load_route = fake, route
+    held0 = dict(mqtthold.STATE)
+    mqtthold.STATE.update(held=False, derived=True, unlink_failed=False)
+    try:
+        res = await syshealth.c_mqtt()
+    finally:
+        mqttlink.LINK.status, mqttlink.load_route = real, real_route
+        mqtthold.STATE.clear()
+        mqtthold.STATE.update(held0)
+    C("alerts.mqtt: warning mqtt_events_lost with the count and the reasons (enums only)",
+      res is not None and res.severity == "warning" and res.key == "mqtt_events_lost"
+      and res.params == {"count": 5, "reasons": "queue_full, rate_limited"}, res and (res.severity, res.key, res.params))
+    MQ.Q.reset()
+
+
 async def amain():
     logbuf = io.StringIO()
     h = logging.StreamHandler(logbuf)
@@ -1310,6 +2175,13 @@ async def amain():
     await lineage_tests()
     await peer_phase2_tests(owner)
     await broker_limit_tests()
+    await walk_tests()
+    await fixture_event_tests()
+    await sentinel_tests()
+    await queue_tests()
+    await slot_tests()
+    await peer_phase3_tests(owner)
+    await health_events_tests()
     C("sentinel: the broker password is in no log line", SENTINEL not in logbuf.getvalue(),
       [ln[:300] for ln in logbuf.getvalue().splitlines() if SENTINEL in ln][:3])
     await mqtthold.WRITER.close()
