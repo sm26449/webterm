@@ -21,6 +21,9 @@ regexes = [
   # sunt valori cunoscute, publice, de laborator — nu secrete reale (provisionarea reală le generează).
   '''alice-test-pass-1234''',
   '''webterm-client-secret''',
+  # 3.9 MQTT: cheia de condiţie a unui certificat = `cert/` + primii 128 biţi din sha256(numele
+  # certificatului) (EVENT-PUBLISHING.md §6.1) — public, pe fir şi în fixture-urile tests/fixtures/mqtt-v1/
+  '''cert/[0-9a-f]{32}''',
 ]
 paths = [
   # vectorii RFC 6238/8032 (hex) și fixture-urile din suita de teste
