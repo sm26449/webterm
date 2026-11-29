@@ -374,6 +374,12 @@ async def main():
         check("L-1: deblocare cu factor proaspăt (TOTP) → deblocat", h2.locked is False)
         await h2.handle_input(oc2, b"id\n")
         check("L-1: control: după deblocare input-ul owner-ului ajunge la sursă", src2 == [b"id\n"], str(src2))
+        # M8: de acum hub-ul e tratat ca 2FA şi de plafonul de 60 min
+        h2.authorized_at = time.time() - security.STEPUP_WINDOW_MAX - 1
+        security._stepup_windows.clear()
+        await core.sweep_stepup_caps()
+        check("M8: după activare, plafonul de 60 min se aplică terminalului deja ataşat",
+              h2.locked is True and h2.lock_reason == "stepup_max", (h2.locked, h2.lock_reason))
 
         for ws_, t_ in ((owner, t_owner), (guest, t_guest), (owner2, t_owner2), (p, t_p), (w3, t3), (w4, t4),
                         (g2, t_g2)):
