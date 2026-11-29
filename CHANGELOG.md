@@ -9,7 +9,41 @@ back.
 
 ## [Unreleased]
 
+### Upgrade notes (3.9.0 → 3.9.1)
+This release tightens several rules; read these before upgrading.
+- **Hosts and forwards can no longer target link-local (APIPA `169.254.0.0/16`, `fe80::/10`),
+  metadata, broadcast or unspecified addresses**, nor an IPv4 written in a non-standard form
+  (`0xa9fea9fe`, `2852039166`) or hidden in IPv6 (NAT64, 6to4, Teredo, mapped). Existing hosts or
+  forwards pointing there stop connecting; re-point them at a routable address. Direct SSH and
+  Telnet hosts can no longer point at the EverShell server's own loopback (`127.0.0.1`, `::1`);
+  forwards to `127.0.0.1` on an agent's host are unaffected.
+- **Sessions with no recorded creator** (opened before 3.6, or adopted from a running agent after a
+  restore) now need *manage sessions* to type into, rename, kill or publish; others can watch.
+- **A live share link ends with the sharer's browser session**: signing out, removing that device,
+  or the session expiring disconnects its guests. Links created before 3.6 (no recorded sharer)
+  stop working.
+- **Editing a jump target whose bastion requires 2FA asks for a step-up on the bastion**, as
+  creating one does.
+- **Sign-in from scripts must send JSON** (`Content-Type: application/json`); a request with a
+  foreign `Origin` header is refused. `POST /api/backup/cloud/authorize` replaces the GET.
+- **Writing snippets needs a role that can open a terminal somewhere**; deleting a backup, turning
+  the schedule off or removing the off-host destination asks for the account password.
+
 ### Security
+- **Blocked addresses cannot be smuggled in another notation.** An IPv4 written as one number,
+  in hex or octal (`0xa9fea9fe`, `2852039166`) or hidden inside IPv6 (NAT64, 6to4, Teredo, mapped)
+  now counts as the address it means, Alibaba Cloud's metadata address is blocked too, and direct
+  SSH/Telnet hosts can no longer reach the EverShell server's own loopback. The connection test of
+  a new SSH host checks the address before reading its host key.
+- **Deploy-key targets with an IPv6 zone (`%…`) or an `@` are refused**, closing a way to inject a
+  command or redirect the connection through the reported hostname.
+- **The per-account sign-in limit now holds for its full hour**, the account owner is alerted when
+  it trips, and the IP the owner normally signs in from is exempt, so an attacker cannot lock the
+  owner (or the break-glass account) out. A passkey sign-in or a host test no longer clears another
+  account's failed attempts.
+- **Share links and step-up windows close two small races**: a guest joining while the link is
+  revoked is kept out, and a password step-up that coincides with turning on *Require 2FA* no
+  longer opens a window.
 - **A live share link now ends with the device it was created from.** Removing a device under
   *Devices*, signing out the other devices, or that device's sign-in expiring left its live links
   working; they now stop at once, and their guests are disconnected.
