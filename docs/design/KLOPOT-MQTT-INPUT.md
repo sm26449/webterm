@@ -278,7 +278,7 @@ is ignored and counted (`retained_event`).
   `quarantine_until` on the monotonic clock. After a Klopot restart the quarantine restarts at the
   candidate's first fresh snapshot (conservative);
 - **contenders** (at most 8) `{inc, seq, last_receipt, retired}`, and **`overflow`**: a sticky
-  flag set when a ninth incarnation (or a ninth retired mark) could not be tracked; it is cleared
+  flag set when a ninth contender could not be tracked (retired marks never set it); it is cleared
   only by an operator resolution (§5.2), never by time or by a contender going silent;
 - **rejected**: the incarnations an operator decided against, **bound to the authority chosen at
   that resolution** (at most 8 + the `overflow` consequence below). They are never evicted while
@@ -291,13 +291,18 @@ is ignored and counted (`retained_event`).
   current authority (the authority descends from it), so it lands in the "anything else" row of
   §5.2 and is a conflict (fail closed, noise at worst);
 - **retired marks** (at most 8) `{inc, seq}` for retired snapshots of incarnations that are not
-  otherwise tracked (§5.2 step 4); a ninth sets `overflow`;
+  otherwise tracked (§5.2 step 4). They are informational: a ninth mark evicts the **oldest** one
+  (no `overflow`), and a mark is removed when its incarnation becomes the candidate or the
+  authority. The stale reason `retired` a mark raised (step 4, `L` contains the authority) lasts
+  until the authority changes;
 - **`manual_only`**: set when a resolution happened with `overflow`; while set, a successor of
   the authority enters a conflict instead of a quarantine (an untracked writer might be that
   successor's sibling). Cleared when an operator adopts an incarnation other than the one it was
   set under;
 - **`reducer_rev`**: grows on every change of mode, authority, candidate, contenders, rejected,
-  `overflow` or `manual_only`; operator actions must carry it (§5.2);
+  `overflow` or `manual_only`, and on a namespace edit; it **never resets** (not even when a
+  namespace edit clears the rest of the state), so an operator action prepared before can never
+  match a later state; operator actions must carry it (§5.2);
 - **`input_gen`**: grows on a namespace edit, a delete and a credential edit; every transaction
   (reducer, timer, operator action) carries the one it started under (§5.5);
 - the open episodes keyed by condition key, the **suppressed** set (§5.4), `muted_seen` (keys
@@ -674,11 +679,16 @@ Readings of §5–§6 the fixtures encode (a reviewer checks them against the te
 
 - The no-first-snapshot timer starts at the first `connect` after the input started or after a
   restart, or when a deadline passes; reconnects never move it.
+- `quarantine_until` = the receipt time `t` of the snapshot that made the candidate + `quarantine_s`
+  (§5.2), and promotion happens at the candidate's first fresh snapshot *received* at or after it.
+  A conflict ends the quarantine: with no candidate, `quarantine_until` is null.
+- Re-adopting another incarnation moves the incarnations rejected at the earlier resolution to
+  `fenced` (they were bound to an authority that is no longer chosen).
 - The duplicate exception of §6.1 applies only while no deadline was set since the restart.
 - In `quarantine`, an authority snapshot with a greater `seq` is a conflict and is applied open-only;
   as the authority's, it sets the input's deadline. A contender's snapshot never does.
-- The `retired` reason holds while the authority is retired, or while a retired mark of an
-  incarnation that named the current authority exists (until the authority changes).
+- The `retired` reason holds while the authority is retired, or after a retired mark of an
+  incarnation that named the current authority, until the authority changes (§5.1).
 - After Adopt / Keep current the quarantine runs from the resolution; the chosen incarnation keeps
   its watermark and its `supersedes`. The rejected list moves to `fenced` when an incarnation other
   than the chosen one is promoted.
