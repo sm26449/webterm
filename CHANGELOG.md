@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.9.0] — 2026-11-29 · agent (61)
+
 ### Added
 - **Event publishing over MQTT** (Settings → Alert delivery → *Event publishing (MQTT)*). Email,
   webhook and the bell are made for people; Home Assistant, Node-RED, Klopot or a script need the
