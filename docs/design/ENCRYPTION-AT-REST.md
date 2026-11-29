@@ -19,7 +19,7 @@ implementation notes of every PR; §12 is normative and wins over any earlier wo
 | Erasure journal `WTJ1`, off-host attestation (SFTP / FTPS only), quarantine, Owner recovery / release, conflict resolution, retiring a destination | implemented (Owner panel in Settings → Backup, and the API) | §12.5, §12.11.4, §12.11.8 |
 | Control socket for host backups of a running gateway with encrypted recordings | implemented | §12.11.3 |
 | Downgrade guard in `deploy.sh` / `rollback.sh` / `upgrade.sh` | implemented | §12.9, INV-14 |
-| Incremental host backups (backup sets `WTBS1`) | **planned for 3.8.1**, design only | §12.10.2 |
+| Incremental host backups (backup sets `WTBS1`) | **planned for 3.9.x**, design (owner answers recorded) | §12.10.2 |
 | The database file (SQLCipher) | **not in 3.8.0**; phase 2 after its supply-chain gate | §7 |
 | `agent-signing.key`, `vapid.key`, `setup-token` under the keyring | **not in 3.8.0**: plain files in the volume (the signing pair travels inside the encrypted `WTS1` of every backup) | §10 |
 | Master key rotation command, recovery-kit export (UI / CLI) | **not in 3.8.0** | §3.3, §11 |
@@ -1600,7 +1600,7 @@ restores unchanged.
 
 ### 12.10.2 Incremental host backups: backup sets `WTBS1` (3.8, step A)
 
-Normative design, **no code yet: planned for 3.8.1** (3.8.0 ships the single-file host archive of
+Normative design, **no code yet: planned for 3.9.x** (3.8.0 ships the single-file host archive of
 §12.10.1, a full copy of the volume every night). Host path only (`scripts/backup.sh` → `hostops`, `restore.sh`).
 The in-app routes (download, scheduled `.wts`, cloud / SFTP / FTPS upload, pre-restore safety copy)
 and the single-file host archive of §12.10.1 stay byte for byte as they are. Where §12.10.1 or
@@ -1896,7 +1896,16 @@ refused before the stop, moved to `.bad` by the deep check, re-copied by the nex
 rsync'd elsewhere and restored; an exported single file restored by an rc6 image, and rc6
 restore.sh refusing the index; (9) the `ci-local.sh backup` gate extended with the set path.
 
-#### Owner questions (open)
+#### Owner answers (Stefan, 2026-11-29)
+
+1. The `set` layout is the default for protected volumes; the single-file archive stays available.
+2. Deep verify of the whole set every 7 days (not every night).
+3. FTPS off-host keeps the single-file fallback; no `DELE`-based set mirror.
+4. The gateway-side hash cache is deferred to a later release.
+5. Production's `backup.sh` has no off-host destination today, so the first version may be
+   local-only; the in-app SFTP backup remains the off-host copy.
+
+#### Owner questions (as asked)
 
 1. Default layout for protected volumes: `set` (recommended) or opt-in.
 2. Deep-verify cadence of the backup set: every 7 days (proposed) or every night (reads every
