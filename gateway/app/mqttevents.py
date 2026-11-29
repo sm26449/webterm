@@ -308,6 +308,13 @@ async def load_switches() -> None:
     SWITCHES.update(families=fam, events=ev, kinds_unreadable=unreadable, **meta)
 
 
+def switches_fail_closed() -> None:
+    """Review L4: switches saved but not re-read → every personal-data switch off in memory until a
+    reload succeeds (`load_switches` puts back the stored values)."""
+    SWITCHES.update(names=False, emails=False, ips=False)
+    _mark_dirty()
+
+
 async def refresh_all() -> None:
     """L1: each family on its own; comutatoarele care nu se pot citi invalidează TOATE familiile
     (fără ele nu ştim ce e `off` şi ce nume are voie să plece)."""

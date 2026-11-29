@@ -4,7 +4,7 @@ import ro from '../lang/ro'
 import {
   aclSnippet, caSummary, CATEGORY_LABEL, certDaysLeft, formFromConfig, groupEvents, HANDOFF_STATE, healthTone,
   HOLD_REASON, incompleteFamilies, incValid, KIND_LABEL, linkView, lossesOf, prefixError, reprovisionCommand,
-  routeBody, routeDirty, switchesPatch, TEST_RESULT, testResultKey, topicsOf, urlError, visibleHandoffs,
+  REVOKE_PLACEHOLDER, routeBody, routeDirty, switchesPatch, TEST_RESULT, testResultKey, topicsOf, urlError, visibleHandoffs,
   type MqttConfig, type MqttSwitches,
 } from './mqttEvents'
 
@@ -19,7 +19,7 @@ const status = {
 const hold = { held: false, derived: true, reasons: [], hold_rev: '', unreadable: false, unlink_failed: false,
   suggest: '' as const, binding_mismatch: [] }
 const switches: MqttSwitches = {
-  kinds: { backup: true, new_login: true, replay_opened: false }, kinds_unreadable: false,
+  rev: 2, kinds: { backup: true, new_login: true, replay_opened: false }, kinds_unreadable: false,
   meta: { names: true, emails: false, ips: false }, meta_unreadable: false,
   catalog: { families: [{ kind: 'backup', default: true }],
     events: [{ kind: 'new_login', category: 'account', default: true }, { kind: 'lockout', category: 'security', default: true },
@@ -107,10 +107,16 @@ describe('what the card shows', () => {
     expect(acl).not.toContain('topic readwrite')
     expect(aclSnippet('evershell', '', '')).toContain('<id>')
   })
-  it('the re-provisioning command needs the revoked id and never a password', () => {
-    const c = reprovisionCommand(ID, 'zyxwvutsrqponmlkjihgfedcba')
-    expect(c).toContain(`--mqtt-reprovision --mqtt-id ${ID} --mqtt-revoke-id zyxwvutsrqponmlkjihgfedcba`)
-    expect(c).toContain('--network none')
+  it('the re-provisioning commands: the revoked id is a placeholder, both parts run with sudo, narrow mounts', () => {
+    const c = reprovisionCommand(ID)
+    const [img, run] = c.split('\n')
+    expect(img).toBe('IMG=$(sudo docker compose -f docker-compose.prod.yml config --images | grep -m1 /webterm)')
+    expect(run.startsWith('sudo docker run ')).toBe(true)
+    expect(run).toContain(`--mqtt-reprovision --mqtt-id ${ID} --mqtt-revoke-id ${REVOKE_PLACEHOLDER}`)
+    expect(run).not.toMatch(/--mqtt-revoke-id [a-z2-7]{26}/)
+    expect(run).toContain('--network none')
+    expect(run).toContain('-v "$PWD/secrets/mosquitto:/out/mosquitto" -v "$PWD/secrets/mqtt-client:/out/mqtt-client"')
+    expect(run).not.toContain('secrets:/out"')
     expect(c).not.toMatch(/password/i)
   })
   it('linkView: held > off > managed > collision > connected > error > connecting', () => {

@@ -11,7 +11,7 @@ import { copyText } from '../../lib/clipboard'
 import {
   aclSnippet, CA_MAX, caSummary, CATEGORY_LABEL, certDaysLeft, formFromConfig, groupEvents, HANDOFF_STATE,
   healthTone, HOLD_REASON, incompleteFamilies, incValid, KIND_LABEL, linkView, lossesOf, prefixError,
-  reprovisionCommand, routeBody, routeDirty, switchesPatch, testResultKey, topicsOf, urlError, visibleHandoffs,
+  REVOKE_PLACEHOLDER, reprovisionCommand, routeBody, routeDirty, switchesPatch, testResultKey, topicsOf, urlError, visibleHandoffs,
   type HoldDecision, type MqttConfig, type MqttForm, type MqttSwitches,
 } from '../../lib/mqttEvents'
 import HelpTip from '../HelpTip'
@@ -425,7 +425,8 @@ function MqttCard() {
   const saveRoute = () => post('route', '/api/settings/mqtt', routeBody(form, rev), 'settings.mqtt.saved', applyRoute)
   const saveSwitches = () => {
     if (!patch) return
-    void post('switches', '/api/settings/mqtt', { switches_only: true, rev, ...patch }, 'settings.mqtt.switchesSaved', applySwitches)
+    void post('switches', '/api/settings/mqtt', { switches_only: true, switches_rev: cfg.switches.rev, ...patch },
+      'settings.mqtt.switchesSaved', applySwitches)
   }
   const test = async () => {
     setMsg(null); setBusy('test')
@@ -609,12 +610,12 @@ function MqttCard() {
               {cfg.managed_error === 'managed_moved' && <p className="wt-danger">{t('settings.mqtt.managedMovedBody')}</p>}
               {idMismatch && (<>
                 <p className="wt-warn">{t('settings.mqtt.managedIdMismatch', { theirs: managed.id ?? '', ours: cfg.mqtt_id })}</p>
-                <div className="flex items-center gap-2">
-                  <CodeLine label={t('settings.mqtt.reprovision')} className="rounded-md bg-ink-900 px-2 py-1 text-xs text-slate-200">
-                    {reprovisionCommand(cfg.mqtt_id, managed.id ?? '')}</CodeLine>
-                  {copyBtn(reprovisionCommand(cfg.mqtt_id, managed.id ?? ''), t('settings.mqtt.reprovision'))}
+                <div className="flex items-start gap-2">
+                  <CodeLine pre label={t('settings.mqtt.reprovision')} className="rounded-md bg-ink-900 px-2 py-1 text-xs text-slate-200">
+                    {reprovisionCommand(cfg.mqtt_id)}</CodeLine>
+                  {copyBtn(reprovisionCommand(cfg.mqtt_id), t('settings.mqtt.reprovision'))}
                 </div>
-                <p>{t('settings.mqtt.reprovisionRule')}</p>
+                <p>{t('settings.mqtt.reprovisionRule', { placeholder: REVOKE_PLACEHOLDER })}</p>
               </>)}
             </div>
           ) : (<>

@@ -14,6 +14,8 @@ export interface MqttSwitchCatalog {
   events: { kind: string; category: string; default: boolean }[]
 }
 export interface MqttSwitches {
+  /** review L2: revizia comutatoarelor (garda salvării lor, separată de cea a rutei) */
+  rev: number
   kinds: Record<string, boolean>
   kinds_unreadable: boolean
   meta: { names: boolean; emails: boolean; ips: boolean }
@@ -156,12 +158,18 @@ export function aclSnippet(prefix: string, id: string, username: string): string
   ].join('\n')
 }
 
-/** Comanda de re-provizionare a brokerului inclus după o decizie „copie” (§14.3); `revoke` = id-ul
-    din fişierele gestionate (cel pe care brokerul îl revocă). */
-export function reprovisionCommand(newId: string, revoke: string): string {
-  return 'sudo docker run --rm --network none --user 0:0 --entrypoint python3 -v "$PWD/secrets:/out" '
-    + `"$(docker compose -f docker-compose.prod.yml config --images | grep -m1 /webterm)" -m app.admin mqtt-provision --out /out `
-    + `--mqtt-reprovision --mqtt-id ${newId} --mqtt-revoke-id ${revoke}`
+/** Comenzile de re-provizionare a brokerului inclus după o decizie „copie” (§14.3), de rulat în
+    directorul instalării. Review L10: id-ul revocat NU e precompletat — re-provizionarea revocă
+    publicatorul acelui id, deci operatorul îl scrie el (comanda fără el refuză şi îl tipăreşte); şi
+    ambele comenzi rulează cu sudo (un `$(docker …)` în interiorul unui `sudo docker run` rula fără). */
+export const REVOKE_PLACEHOLDER = '<id-this-broker-revokes>'
+export function reprovisionCommand(newId: string): string {
+  return [
+    'IMG=$(sudo docker compose -f docker-compose.prod.yml config --images | grep -m1 /webterm)',
+    'sudo docker run --rm --network none --user 0:0 --entrypoint python3 '
+      + '-v "$PWD/secrets/mosquitto:/out/mosquitto" -v "$PWD/secrets/mqtt-client:/out/mqtt-client" '
+      + `"$IMG" -m app.admin mqtt-provision --out /out --mqtt-reprovision --mqtt-id ${newId} --mqtt-revoke-id ${REVOKE_PLACEHOLDER}`,
+  ].join('\n')
 }
 
 /** Starea legăturii: tonul insignei + cheia i18n (+ variabile). */

@@ -59,10 +59,14 @@ async def get(c):
     return r.json()
 
 
+async def swrev():
+    return int(await db.get_setting("mqtt_switches_rev") or 0)
+
+
 async def reset_route():
     await db.execute("DELETE FROM mqtt_broker")
     await db.execute("DELETE FROM mqtt_handoff")
-    await db.execute("DELETE FROM app_settings WHERE key IN ('mqtt_kinds','mqtt_meta','mqtt_id','mqtt_binding','mqtt_lineage')")
+    await db.execute("DELETE FROM app_settings WHERE key IN ('mqtt_kinds','mqtt_meta','mqtt_id','mqtt_binding','mqtt_lineage','mqtt_switches_rev')")
     await mqttevents.load_switches()
 
 
@@ -81,14 +85,14 @@ async def switch_tests(owner, admin):
     C("…with the §6.2 defaults (replay_opened off, new_login on) and the metadata defaults",
       evs.get("replay_opened") is False and evs.get("new_login") is True
       and sw["meta"] == {"names": True, "emails": False, "ips": False}, (evs, sw["meta"]))
-    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "rev": 0, "kinds": {"nope": True},
+    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "switches_rev": await swrev(), "kinds": {"nope": True},
                                                     "current_password": U.OWNER_PW})
     C("an unknown switch → 400 mqttSwitchInvalid", r.status_code == 400 and U.code(r) == "settings.mqttSwitchInvalid",
       (r.status_code, U.code(r)))
-    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "rev": 0, "kinds": {"backup": "no"},
+    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "switches_rev": await swrev(), "kinds": {"backup": "no"},
                                                     "current_password": U.OWNER_PW})
     C("a non-boolean switch → 400", r.status_code == 400, r.status_code)
-    r = await admin.post("/api/settings/mqtt", json={"switches_only": True, "rev": 0, "kinds": {"backup": False},
+    r = await admin.post("/api/settings/mqtt", json={"switches_only": True, "switches_rev": await swrev(), "kinds": {"backup": False},
                                                     "current_password": "gresit"})
     C("a switch change needs re-auth (wrong password → 401)", r.status_code == 401, r.status_code)
     C("…and changed nothing", mqttevents.SWITCHES["families"] == {})
@@ -96,7 +100,7 @@ async def switch_tests(owner, admin):
                                                           port=8883, username="", password_encrypted=None, ca_pem="",
                                                           prefix="evershell", name="wt-name", collision_rev=None))
     r = await admin.post("/api/settings/mqtt", json={
-        "switches_only": True, "rev": 0, "kinds": {"backup": False, "new_login": False, "replay_opened": True},
+        "switches_only": True, "switches_rev": await swrev(), "kinds": {"backup": False, "new_login": False, "replay_opened": True},
         "meta": {"emails": True, "names": False}, "current_password": "parolabuna1"})
     C("an Admin saves switches (settings.manage + re-auth)", r.status_code == 200, r.text[:200])
     C("…applied AT ONCE: families, event kinds and metadata in mqttevents.SWITCHES (no restart)",
@@ -116,19 +120,20 @@ async def switch_tests(owner, admin):
     g = r.json()
     C("GET reflects them", g["switches"]["kinds"]["backup"] is False and g["switches"]["kinds"]["host_offline"] is True
       and g["switches"]["meta"] == {"names": False, "emails": True, "ips": False}, g["switches"])
-    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "rev": 0, "kinds": {"backup": False},
+    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "switches_rev": await swrev(), "kinds": {"backup": False},
                                                     "current_password": ""})
     C("an unchanged switch save needs no re-auth", r.status_code == 200, r.status_code)
     rows = await db.fetchall("SELECT detail FROM audit_log WHERE path='/api/settings/mqtt' AND detail LIKE 'mqtt:%'")
-    C("audited with the changed field names", any("kinds" in (x["detail"] or "") and "meta" in (x["detail"] or "")
-                                                   for x in rows), [x["detail"] for x in rows][-3:])
+    C("audited with each changed switch and its direction", any("backup on → off" in (x["detail"] or "")
+                                                                 and "emails off → on" in (x["detail"] or "")
+                                                                 for x in rows), [x["detail"] for x in rows][-3:])
     # ilizibil → arătat ca atare şi reparat de o salvare
     await db.set_setting("mqtt_kinds", "{not json")
     await mqttevents.load_switches()
     g = await get(owner)
     C("an unreadable mqtt_kinds is shown (every event kind off, fail closed)", g["switches"]["kinds_unreadable"]
       and g["switches"]["kinds"]["new_login"] is False, g["switches"])
-    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "rev": 0, "kinds": {"backup": True},
+    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "switches_rev": await swrev(), "kinds": {"backup": True},
                                                     "current_password": U.OWNER_PW})
     C("…and a save repairs it", r.status_code == 200 and not r.json()["switches"]["kinds_unreadable"]
       and not mqttevents.SWITCHES["kinds_unreadable"], r.text[:200])
@@ -136,7 +141,7 @@ async def switch_tests(owner, admin):
     await db.execute("INSERT INTO mqtt_handoff(op_id, mqtt_id, from_rev, to_rev, old_url, old_prefix, state, code, "
                      "created_at) VALUES(?,?,1,2,'mqtts://old.example.org','evershell','pending','',?)",
                      "f" * 32, "a" * 26, time.time())
-    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "rev": 0, "meta": {"ips": True},
+    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "switches_rev": await swrev(), "meta": {"ips": True},
                                                     "current_password": U.OWNER_PW})
     C("switches save while a retirement is pending (no mqttBusy)", r.status_code == 200 and mqttevents.SWITCHES["ips"],
       (r.status_code, U.code(r)))
@@ -145,12 +150,53 @@ async def switch_tests(owner, admin):
       (r.status_code, U.code(r)))
     await db.execute("DELETE FROM mqtt_handoff")
     r = await owner.post("/api/settings/mqtt", json=body(url="mqtts://new.example.org", kinds={"cert": False}))
-    C("a route save carrying switches applies them too", r.status_code == 200
-      and mqttevents.SWITCHES["families"].get("cert") is False, r.text[:200])
+    C("review L3: a route save carrying switches → 400 mqttSwitchesSeparate, nothing stored",
+      r.status_code == 400 and U.code(r) == "settings.mqttSwitchesSeparate"
+      and mqttevents.SWITCHES["families"].get("cert") is None
+      and await db.fetchone("SELECT 1 FROM mqtt_broker") is None, (r.status_code, U.code(r)))
+    r = await owner.post("/api/settings/mqtt", json=body(url="mqtts://new.example.org", sneaky=True))
+    C("review L3: an unknown top-level field → 400 mqttFieldUnknown, nothing stored",
+      r.status_code == 400 and U.code(r) == "settings.mqttFieldUnknown"
+      and await db.fetchone("SELECT 1 FROM mqtt_broker") is None, (r.status_code, U.code(r)))
+    # review L2: comutatoarele au revizia lor; o salvare concurentă pierdută = 409, nimic scris
+    rv = await swrev()
+    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "switches_rev": rv - 1, "meta": {"ips": False},
+                                                    "current_password": U.OWNER_PW})
+    C("review L2: a stale switches revision → 409 mqttStale, nothing changed",
+      r.status_code == 409 and U.code(r) == "settings.mqttStale" and mqttevents.SWITCHES["ips"] is True
+      and await swrev() == rv, (r.status_code, U.code(r)))
+    r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "switches_rev": rv, "kinds": {"cert": False},
+                                                    "current_password": U.OWNER_PW})
+    C("…the current one saves and bumps it (GET shows it)", r.status_code == 200 and await swrev() == rv + 1
+      and r.json()["switches"]["rev"] == rv + 1 and mqttevents.SWITCHES["families"].get("cert") is False, r.text[:200])
+    rows = await db.fetchall("SELECT detail FROM audit_log WHERE path='/api/settings/mqtt' AND detail LIKE 'mqtt: switches%'")
+    det = " | ".join(x["detail"] or "" for x in rows)
+    C("review L1: the audit names each switch and its direction",
+      "emails off → on" in det and "names on → off" in det and "ips off → on" in det and "cert on → off" in det, det[:400])
+    # review L4: salvat dar neaplicat → 500 + fail closed în memorie
+    real_load = mqttevents.load_switches
+
+    async def broken():
+        raise RuntimeError("db gone")
+    mqttevents.load_switches = broken
+    try:
+        await db.execute("UPDATE app_settings SET value='{\"names\": true, \"emails\": true, \"ips\": true}' "
+                         "WHERE key='mqtt_meta'")
+        mqttevents.SWITCHES.update(names=True, emails=True, ips=True)
+        r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "switches_rev": await swrev(),
+                                                        "kinds": {"cert": True}, "current_password": U.OWNER_PW})
+        C("review L4: switches saved but not applied → 500 mqttSwitchesNotApplied",
+          r.status_code == 500 and U.code(r) == "settings.mqttSwitchesNotApplied", (r.status_code, U.code(r)))
+        C("…and in memory names, emails and IPs are OFF until a reload succeeds",
+          not mqttevents.SWITCHES["names"] and not mqttevents.SWITCHES["emails"] and not mqttevents.SWITCHES["ips"])
+    finally:
+        mqttevents.load_switches = real_load
+    await mqttevents.load_switches()
+    C("…a successful reload puts the stored values back", mqttevents.SWITCHES["emails"] is True)
     held = dict(mqtthold.STATE)
     mqtthold.STATE["held"] = True
     try:
-        r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "rev": 1, "meta": {"ips": False},
+        r = await owner.post("/api/settings/mqtt", json={"switches_only": True, "switches_rev": await swrev(), "meta": {"ips": False},
                                                         "current_password": U.OWNER_PW})
         C("under the hold, switch saves are refused like every save (409 mqttHeld)",
           r.status_code == 409 and U.code(r) == "settings.mqttHeld", (r.status_code, U.code(r)))
@@ -537,6 +583,37 @@ def provision_tests():
     C("…and never mentions WEBTERM_MQTT_ENABLED", "WEBTERM_MQTT_ENABLED" not in text)
 
 
+async def env_tests(owner):
+    print("── review L5 / L9: the env route's collision latch in GET; a password in the environment warns")
+    await reset_route()
+    keep = {k: os.environ.get(k) for k in ("WEBTERM_MQTT_URL", "WEBTERM_MQTT_PASSWORD", "WEBTERM_MQTT_PREFIX")}
+    os.environ.update(WEBTERM_MQTT_URL="mqtts://env.example.org", WEBTERM_MQTT_PASSWORD="env-secret-pw")
+    try:
+        mqttlink.load_env()
+        r = mqttlink.ENV["route"]
+        await db.set_setting(mqttlink.K_ENV_COLLISION, mqttlink.env_digest(r))
+        g = await get(owner)
+        C("L5: GET shows the env route's collision latch (stored as the env digest)", g["from_env"] and g["collision"], g)
+        await db.set_setting(mqttlink.K_ENV_COLLISION, "1")
+        g = await get(owner)
+        C("…a latch of other env values does not show", g["from_env"] and not g["collision"], g)
+        await db.execute("DELETE FROM app_settings WHERE key=?", mqttlink.K_ENV_COLLISION)
+        C("L9: WEBTERM_MQTT_PASSWORD is noticed", mqttlink.ENV["password_in_env"] is True)
+        res = await syshealth.c_mqtt()
+        C("…alerts.mqtt warns mqtt_env_password even with publishing off", res is not None
+          and res.key == "mqtt_env_password" and res.severity == "warning" and "env-secret-pw" not in json.dumps(res.params),
+          res and res.key)
+        C("…and GET never returns the env password", "env-secret-pw" not in json.dumps(g))
+    finally:
+        for k, v in keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        mqttlink.load_env()
+    C("…without the variable no warning", mqttlink.ENV["password_in_env"] is False)
+
+
 async def amain():
     await U.boot()
     await mqtthold.WRITER.open()
@@ -547,6 +624,7 @@ async def amain():
     await switch_tests(owner, admin)
     await managed_tests(owner, admin)
     await owner_grant_params(owner)
+    await env_tests(owner)
     provision_tests()
     await mqtthold.WRITER.close()
     await db.close()

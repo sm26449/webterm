@@ -61,8 +61,12 @@ class _Reauth(BaseModel):
 
 
 class MqttIn(_Reauth):
+    # review L3: câmpurile necunoscute nu se ignoră în tăcere (un client vechi / greşit ar crede că a salvat
+    # ceva); le refuzăm explicit cu 400 şi un cod tradus (FastAPI ar răspunde 422 fără cod)
+    model_config = {"extra": "allow"}
     rev: int = 0                   # garda: revizia rutei pe care a citit-o formularul
     switches_only: bool = False    # doar comutatoarele (se salvează şi cu o retragere în aşteptare)
+    switches_rev: int = 0          # review L2: garda comutatoarelor (revizia pe care a citit-o formularul)
     kinds: dict | None = None      # {familie / tip de eveniment: bool}; None = neschimbat
     meta: dict | None = None       # {names, emails, ips}; None = neschimbat
     source: str = "stored"         # stored | managed (brokerul inclus, fişierele din /run/webterm-mqtt)
@@ -120,7 +124,7 @@ async def _route_json() -> dict:
         r = env["route"]
         cfg = {"source": "env", "enabled": r.enabled, "url": r.url, "username": r.username,
                "has_password": bool(r.env_password or r.password_file), "ca_pem": r.ca_pem, "prefix": r.prefix,
-               "name": r.name, "rev": 0, "collision": (await db.get_setting(mqttlink.K_ENV_COLLISION)) == "1",
+               "name": r.name, "rev": 0, "collision": (await db.get_setting(mqttlink.K_ENV_COLLISION)) == mqttlink.env_digest(r),
                "from_env": True}
     else:
         cfg = {"source": "stored", "enabled": False, "url": "", "username": "", "has_password": False,
@@ -208,9 +212,39 @@ async def _switches_json() -> dict:
     if kinds is None:
         # review L6 (faza 3): ilizibil → niciun tip de eveniment pleacă (fail closed); UI-ul o arată
         eff.update({k: False for k in _SWITCH_DEFAULTS if k not in mqttevents.FAMILIES})
-    return {"kinds": eff, "kinds_unreadable": kinds is None,
+    return {"kinds": eff, "kinds_unreadable": kinds is None, "rev": await _switches_rev(),
             "meta": meta if meta is not None else {"names": False, "emails": False, "ips": False},
             "meta_unreadable": meta is None, "catalog": _switch_catalog()}
+
+
+K_SWITCHES_REV = "mqtt_switches_rev"
+
+
+async def _switches_rev() -> int:
+    try:
+        return int(await db.get_setting(K_SWITCHES_REV) or 0)
+    except (TypeError, ValueError):
+        return -1                         # ilizibilă: nicio salvare nu se potriveşte până nu se repară
+
+
+def _onoff(v) -> str:
+    return "on" if v else "off"
+
+
+def _switch_detail(cur_kinds, new_kinds, cur_meta, new_meta) -> str:
+    """Review L1: the audit names every switch that moved and its direction (never a value)."""
+    parts = []
+    for k in sorted(new_kinds or {}):
+        old = (cur_kinds or {}).get(k, _SWITCH_DEFAULTS.get(k)) if cur_kinds is not None else None
+        if old is None or old != new_kinds[k]:
+            parts.append("%s %s → %s" % (k, "unreadable" if old is None else _onoff(old), _onoff(new_kinds[k])))
+    for k in ("names", "emails", "ips"):
+        if new_meta is None:
+            break
+        old = (cur_meta or {}).get(k) if cur_meta is not None else None
+        if old is None or old != new_meta[k]:
+            parts.append("%s %s → %s" % (k, "unreadable" if old is None else _onoff(old), _onoff(new_meta[k])))
+    return "; ".join(parts)
 
 
 def _validate_switches(body) -> tuple:
@@ -239,7 +273,7 @@ def _old_dest(old_route) -> tuple:
 
 
 def _handoff_stmt(old_route, mqtt_id, cur_rev, now) -> tuple:
-    """§11.3: the handoff row freezing everything the retirement needs. A managed old source is
+    """INV-15 (docs/design/INVARIANTS.md): §11.3: the handoff row freezing everything the retirement needs. A managed old source is
     copied from the files NOW (the retirement never re-reads them); when they are gone or name
     another broker, the old credential is lost: `failed`, `no_credentials`, with the manual clean-up."""
     host, port = _old_dest(old_route)
@@ -276,42 +310,20 @@ async def save_mqtt(body: MqttIn, request: Request, user=Depends(authz.perm('set
     once (`mqttevents.load_switches`): queued events, the next snapshot and status render under them."""
     if mqtthold.STATE["held"]:
         raise ApiError(409, "settings.mqttHeld", "publishing is held after a restore or a move: decide first")
+    if body.model_extra:
+        raise ApiError(400, "settings.mqttFieldUnknown", "unknown field(s): %s" % ", ".join(
+            sorted(str(k)[:40] for k in body.model_extra)[:5]))
     if body.source not in ("stored", "managed"):
         raise ApiError(400, "settings.mqttSourceInvalid", "source must be stored or managed")
-    kinds_in, meta_in = _validate_switches(body)
+    if not body.switches_only and (body.kinds is not None or body.meta is not None):
+        # review L3: o salvare de rută nu atinge comutatoarele (garda lor e alta) — se trimit separat
+        raise ApiError(400, "settings.mqttSwitchesSeparate", "save the switches on their own (switches_only)")
+    if body.switches_only:
+        return await _save_switches(body, request, user)
     row = await db.fetchone("SELECT * FROM mqtt_broker WHERE id=1")
     cur_rev = int(row["rev"]) if row else 0
     if body.rev != cur_rev:
         raise ApiError(409, "settings.mqttStale", "the settings changed since the page was loaded; reload")
-    # ── comutatoarele: abaterile de la valorile implicite din §6, stocate în app_settings ──
-    cur_kinds, cur_meta = _norm_switches(await db.get_setting(mqttevents.K_KINDS),
-                                         await db.get_setting(mqttevents.K_META))
-    sw_stmts, sw_changed = [], []
-    if kinds_in is not None:
-        eff = {k: (cur_kinds or {}).get(k, d) for k, d in _SWITCH_DEFAULTS.items()}
-        eff.update(kinds_in)
-        dev = {k: v for k, v in sorted(eff.items()) if v != _SWITCH_DEFAULTS[k]}
-        if cur_kinds is None or dev != cur_kinds:
-            sw_changed.append("kinds")
-            sw_stmts.append(mqtthold.set_setting_sql(mqttevents.K_KINDS, json.dumps(dev, sort_keys=True)))
-    if meta_in is not None:
-        m = dict(cur_meta or _META_DEFAULTS)
-        m.update(meta_in)
-        if cur_meta is None or m != cur_meta:
-            sw_changed.append("meta")
-            sw_stmts.append(mqtthold.set_setting_sql(mqttevents.K_META, json.dumps(m, sort_keys=True)))
-    if body.switches_only:
-        if not sw_changed:
-            return await _route_json()
-        await stepup.reauth_for_access_change(user, request, body, "change event publishing (MQTT)")
-        async with mqtthold.WRITER.lock:
-            try:
-                await mqtthold.WRITER.commit(sw_stmts)
-            except Exception as e:                # noqa: BLE001
-                log.error("mqtt: the switches could not be committed (%s)", type(e).__name__)
-                raise ApiError(500, "settings.mqttFailed", "the MQTT settings could not be stored") from None
-        await _after_switches(request, user, sw_changed, "")
-        return await _route_json()
     # ── ruta ──
     managed = None
     try:
@@ -348,9 +360,9 @@ async def save_mqtt(body: MqttIn, request: Request, user=Depends(authz.perm('set
     changed = [("url" if k == "dest" else k) for k in new if new[k] != old[k]]
     if body.source == "stored" and (body.password or (body.clear_password and row and row["password_encrypted"])):
         changed.append("password")
-    if row is None and not changed and not sw_changed:
+    if row is None and not changed:
         changed.append("created")
-    if not changed and not sw_changed:
+    if not changed:
         return await _route_json()
     route_change = bool(set(changed) & _ROUTE_FIELDS)
     if route_change and await mqttlink.pending_handoff() is not None:
@@ -393,7 +405,7 @@ async def save_mqtt(body: MqttIn, request: Request, user=Depends(authz.perm('set
         stmt = ("UPDATE mqtt_broker SET enabled=?, source=?, url=?, username=?, password_encrypted=?, "
                 "ca_pem=?, prefix=?, name=?, managed_dest=?, rev=rev+?, updated_at=? WHERE id=1 AND rev=?",
                 row_vals + (1 if route_change else 0, now, cur_rev))
-    stmts = [stmt] + sw_stmts
+    stmts = [stmt]
     moved = ""
     # §11.3: o MUTARE (altă destinaţie = host:port, prefix, id) sau o DEZACTIVARE a unei rute pornite
     # = o predare persistată: rândul îngheaţă destinaţia veche şi credenţialele ei (*_encrypted) şi se
@@ -428,31 +440,73 @@ async def save_mqtt(body: MqttIn, request: Request, user=Depends(authz.perm('set
         # §11.3: resalvarea sursei mutate aruncă coada legată de destinaţia veche
         mqttqueue.Q.drop_all("route_changed")
     detail = "mqtt: broker %s; changed %s; enabled %s → %s%s" % (
-        host or "-", ", ".join(sorted(changed + sw_changed)), "on" if was_enabled else "off",
+        host or "-", ", ".join(sorted(changed)), "on" if was_enabled else "off",
         "on" if new["enabled"] else "off", "; the old destination is retired (%s)" % moved if moved else "")
-    if sw_changed:
-        await _after_switches(request, user, sw_changed, detail)
-    else:
-        audit.detail(request, detail)
-        email_alerts.notify_security_change("the event publishing (MQTT) settings were changed",
-                                            security.client_ip(request), user["email"], fleet=True,
-                                            user_id=user["id"], what_key="mqtt_changed")
-    mqttlink.LINK.kick()
-    return await _route_json()
-
-
-async def _after_switches(request, user, changed, detail) -> None:
-    """Phase-3 carried item: the new switches apply AT ONCE (queued events render at send time, the
-    next snapshot ≤ 1 s, the next status), not at the next connect or the 10-minute refresh."""
-    try:
-        await mqttevents.load_switches()
-    except Exception as e:                        # noqa: BLE001 — refresh_all repetă; până atunci fail closed
-        log.warning("mqtt: the new switches could not be applied (%s)", type(e).__name__)
-    audit.detail(request, detail or "mqtt: changed %s" % ", ".join(sorted(changed)))
+    audit.detail(request, detail)
     email_alerts.notify_security_change("the event publishing (MQTT) settings were changed",
                                         security.client_ip(request), user["email"], fleet=True,
                                         user_id=user["id"], what_key="mqtt_changed")
     mqttlink.LINK.kick()
+    return await _route_json()
+
+
+async def _save_switches(body, request, user) -> dict:
+    """Switches only (§5.3, §6): saved also while a retirement is pending, never a route row (an env
+    route stays in force), guarded by their own revision (review L2), and applied AT ONCE: queued
+    events render at send time, the next snapshot ≤ 1 s, the next status (phase-3 carried item)."""
+    kinds_in, meta_in = _validate_switches(body)
+    cur_rev = await _switches_rev()
+    if body.switches_rev != cur_rev:
+        raise ApiError(409, "settings.mqttStale", "the switches changed since the page was loaded; reload")
+    cur_kinds, cur_meta = _norm_switches(await db.get_setting(mqttevents.K_KINDS),
+                                         await db.get_setting(mqttevents.K_META))
+    stmts, changed, new_kinds, new_meta = [], [], None, None
+    if kinds_in is not None:
+        eff = {k: (cur_kinds or {}).get(k, d) for k, d in _SWITCH_DEFAULTS.items()}
+        eff.update(kinds_in)
+        dev = {k: v for k, v in sorted(eff.items()) if v != _SWITCH_DEFAULTS[k]}
+        if cur_kinds is None or dev != cur_kinds:
+            changed.append("kinds")
+            new_kinds = kinds_in
+            stmts.append(mqtthold.set_setting_sql(mqttevents.K_KINDS, json.dumps(dev, sort_keys=True)))
+    if meta_in is not None:
+        m = dict(cur_meta or _META_DEFAULTS)
+        m.update(meta_in)
+        if cur_meta is None or m != cur_meta:
+            changed.append("meta")
+            new_meta = m
+            stmts.append(mqtthold.set_setting_sql(mqttevents.K_META, json.dumps(m, sort_keys=True)))
+    if not changed:
+        return await _route_json()
+    await stepup.reauth_for_access_change(user, request, body, "change event publishing (MQTT)")
+    guard = [("INSERT OR IGNORE INTO app_settings(key, value) VALUES(?, '0')", (K_SWITCHES_REV,)),
+             ("UPDATE app_settings SET value=? WHERE key=? AND value=?", (str(cur_rev + 1), K_SWITCHES_REV, str(cur_rev)))]
+    async with mqtthold.WRITER.lock:
+        try:
+            await mqtthold.WRITER.commit(guard + stmts, require=(1,))
+        except mqtthold.StaleWrite:
+            raise ApiError(409, "settings.mqttStale", "the switches changed since the page was loaded; reload") from None
+        except Exception as e:                    # noqa: BLE001
+            log.error("mqtt: the switches could not be committed (%s)", type(e).__name__)
+            raise ApiError(500, "settings.mqttFailed", "the MQTT settings could not be stored") from None
+    audit.detail(request, "mqtt: switches changed: %s" % (
+        _switch_detail(cur_kinds, new_kinds, cur_meta, new_meta) or ", ".join(changed)))
+    email_alerts.notify_security_change("the event publishing (MQTT) settings were changed",
+                                        security.client_ip(request), user["email"], fleet=True,
+                                        user_id=user["id"], what_key="mqtt_changed")
+    try:
+        await mqttevents.load_switches()
+    except Exception as e:                        # noqa: BLE001
+        # review L4: salvat dar NEaplicat → în memorie fail closed (fără nume / emailuri / IP-uri) până
+        # reuşeşte o reîncărcare (refresh_all, ≤ 10 min, sau următoarea salvare), şi un răspuns de eroare
+        mqttevents.switches_fail_closed()
+        log.error("mqtt: the saved switches could not be applied (%s); names, emails and IPs are off until "
+                  "they are", type(e).__name__)
+        mqttlink.LINK.kick()
+        raise ApiError(500, "settings.mqttSwitchesNotApplied",
+                       "the switches were saved but could not be applied; personal data stays off until they are") from None
+    mqttlink.LINK.kick()
+    return await _route_json()
 
 
 @router.post("/api/settings/mqtt/test")
