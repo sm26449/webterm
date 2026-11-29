@@ -1310,6 +1310,29 @@ Where the code differs from the text above, or settles what it left open (each p
 | Refresh robustness (review L1, L9) | `refresh_all` refreshes each family on its own; unreadable switches invalidate every family; an observation while a family's cache is invalid requests a refresh | `mqttevents.refresh_all`, `observe` |
 | gitleaks (review L10) | the public cert subject hashes are allowed only as the anchored secret `^cert/[0-9a-f]{32}$` in `tests/fixtures/mqtt-v1/` and `docs/design/` | `.gitleaks.toml` |
 
+### 17.6 Phase 3 implementation (events)
+
+Where the code differs from the text above, or settles what it left open (each pinned by a test in
+`tests/mqtt_events_test.py`):
+
+| Item | As implemented | Where |
+|---|---|---|
+| Module | dispatch, typed fields, gates, rendering and the queue live in `gateway/app/mqttqueue.py`; `mqttlink.Link` owns credit, PUBACKs and retries | `mqttqueue.py` |
+| `resource` (§6) | not in §6.2 and deferred by §2 ("Later"), so it is explicitly not an event (`not_event`), like the snapshot-owned kinds, `session_idle`, `system` and the `mqtt_*` security changes; anything else outside the table is `unmapped` | `mqttqueue.dispatch` |
+| Typed arguments (§5.3) | `email_alerts._fire(…, mqtt=)` carries them; producers build them from their typed parameters, never from `subject` / `body` / `params`. New producer parameters: `notify_host_key_changed(fingerprint=)`, `notify_ssh_key_action(source_id=, user_id=)` (`target_id` = the existing `host_id`), `notify_host_enrolled(source_ip)`, `notify_session_attach(host_id=, host_name=)`, `notify_update_refused(host_name=)`; fleet security changes made by a signed-in account now pass its `user_id` | `email_alerts.py`, call sites |
+| `what_key` | every `notify_security_change` call names one (zero `unmapped`): the seven recording / erasure changes got keys (`recording_erased`, `recording_recovered`, `recording_recovered_journal`, `recording_released`, `erasure_dest_retired`, `erasure_conflict_resolved`, `plaintext_discarded`) and granting an Owner-level role is `owner_granted`, critical (it was `role_granted`, warning); in-app texts `alertmsg.what.*` in both catalogs. `what` is a fixed catalogue text per key | `mqttqueue.ADMIN_WHAT`, `ACCOUNT_WHAT` |
+| Severities (§6.2) | `account_change` is always warning (also for `totp_disabled` / `passkey_deleted`, critical by email); `admin_change` keeps the producer's severity when the catalogue lists it for that key; `signing_locked` is critical although its email is a warning | `mqttqueue.dispatch` |
+| Enums | `update_refused.code`: `signature`, `signature_missing`, `downgrade`, `bad_code`, `bad_version`, `gateway_version`, `other` (never the hint); `browser` / `os` from `mqttqueue.ua_class`; `agent_instance` `[0-9A-Za-z]{1,16}` (`<none>` → `""`) | `mqttqueue.py` |
+| Links | `PUBLIC_URL/#/h/<id>` for host events (`ssh_key`: the source host), `""` for the others and for `host_enrolled`; `""` with host names off | `mqttqueue._link` |
+| Loss reasons | `field_rejected` as a loss = an entry that cannot be rendered at all; one value that fails its kind is blanked and counted (§5.2) and the event still leaves. Publishing **disabled**: nothing is captured and nothing is counted (nothing was configured to leave); `disabled` counts entries that were queued when publishing was turned off or whose kind was switched off before sending; the first decision at boot drops silently. A kind switched off at capture is not a loss. **Collision** counts as `held` | `mqttqueue.Queue.capture`, `bind` |
+| `events_lost` | at the head after every connect, and while connected at most once a minute; the 8 largest reasons (the schema bounds `fields.reasons` at 8 keys, `count` is the total); an `events_lost` that is refused or dropped returns its counts to the pending ones; a reconnect re-sends it with its eid | `Queue.maybe_report`, `result` |
+| Clean stop (§8.2) | queued events drain for ≤ 1.5 s within the budget, then `offline, shutdown` with the rest of the 3 s; whatever is left (queued or awaiting PUBACK) is `shutdown`, saved as `app_settings.mqtt_events_lost` `{id, since, reasons}` and read once at the next start, only under the same deployment id | `Link.stop`, `mqttqueue.save_losses`, `load_losses` |
+| Route binding | the queue is bound to the destination (host, port, prefix, id); the link rebinds on every supervisor step (a move drops the queue, a credential change keeps it, the id appearing at an env first boot is not a move); the handoff's step 3 drops it again, so events captured during a retirement are `route_changed` too | `Link._bind_queue`, `Queue.bind`, `Link._handoff_step` |
+| Switches | event-kind switches share `app_settings.mqtt_kinds` with the families (`{kind: bool}` overrides the §6.2 default); the switches are re-read at every connect (unreadable → every metadata switch off), and the status `name` (also an explicit route name) is `""` with host names off. **Phase 4:** a switch save must call `mqttevents.load_switches()` so that queued events and the next status render under it at once; until then a change applies at the next connect or the 10-minute refresh | `mqttevents.load_switches`, `Link._session`, `Link._status_name` |
+| Rate (§9) | a per-kind bucket (burst 20, 20/min) then the global one (burst 120, 60/min), before enqueue; sending ≤ 2/s per connection; a freed slot wakes the session loop, which serves a due snapshot before the queue | `Queue.capture`, `Link._events_tick`, `Link._event_done` |
+| Throttles | the producers' own throttles (per IP / host / link) run before `_fire`, so a throttled alert is not captured either (the other channels' rules are unchanged, §5.3) | `email_alerts._throttled` |
+| `test` | stays outside the queue (the route waits for its PUBACK) | `Link.test_publish` |
+
 ## 18. Implementation plan for 3.9.0
 
 PRs on `feat/mqtt-events`, in order; **nothing ships before all four phases and the final
