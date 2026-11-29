@@ -48,6 +48,7 @@ from . import backup, bootkeys, config, db
 log = logging.getLogger("webterm")
 
 K_ID = "mqtt_id"
+K_EVENTS_LOST = "mqtt_events_lost"            # mqttqueue.K_LOST (pierderile lăsate la oprirea curată)
 K_BINDING = "mqtt_binding"
 K_LINEAGE = "mqtt_lineage"
 K_RESOLVED = "mqtt_resolved_receipt"
@@ -324,6 +325,8 @@ async def decide(decision: str, hold_rev: str, original_inc: str = "", on_decide
             mqtt_id = new_mqtt_id()
             stmts.append(set_setting_sql(K_ID, mqtt_id))
             stmts.append(set_setting_sql(K_LINEAGE, "[]"))
+            # review L5 (faza 3): pierderile de evenimente salvate de original nu sunt ale copiei
+            stmts.append(del_setting_sql(K_EVENTS_LOST))
             # M1: un rând DEZACTIVAT chiar dacă nu exista (ruta venea doar din env): setările câştigă în
             # faţa env-ului ca întreg (§11.1), deci o copie activată din env nu mai poate porni singură
             stmts.append(("INSERT INTO mqtt_broker(id, enabled, source, url, prefix, name, rev, updated_at) "

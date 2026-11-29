@@ -17,7 +17,7 @@ import time
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
-from . import audit, authz, db, email_alerts, mqtthold, mqttlink, security, stepup
+from . import audit, authz, db, email_alerts, mqtthold, mqttlink, mqttqueue, security, stepup
 from .errors import ApiError
 
 log = logging.getLogger("webterm")
@@ -307,6 +307,8 @@ async def decide_hold(body: HoldIn, request: Request, user=Depends(authz.perm('s
     except Exception as e:                        # noqa: BLE001 — scriitorul FULL a eşuat: oprirea rămâne
         log.error("mqtt: the hold decision could not be committed (%s)", type(e).__name__)
         raise ApiError(500, "settings.mqttFailed", "the decision could not be stored; publishing stays held") from None
+    if body.decision == "copy":
+        mqttqueue.Q.clear_losses()                # review L5: o copie porneşte curată (şi în memorie)
     audit.detail(request, "mqtt: restore hold decided: %s%s" % (
         body.decision, " (original incarnation given)" if inc else ""))
     email_alerts.notify_security_change("a restored instance was declared %s for event publishing (MQTT)" % (

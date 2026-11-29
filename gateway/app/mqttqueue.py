@@ -56,7 +56,7 @@ REPORT_EVERY = 60.0                   # events_lost cât timp suntem conectaţi:
 STR_MAX = 512                         # un argument text păstrat în coadă (mărginit înainte de randare)
 WINDOW_24H = 86400.0
 TITLE_MAX = 160
-K_LOST = "mqtt_events_lost"
+K_LOST = "mqtt_events_lost"           # = mqtthold.K_EVENTS_LOST (o copie îl şterge la decizie)
 REASONS = ("queue_full", "rate_limited", "rejected", "too_large", "scrub_hit", "field_rejected", "held",
            "disabled", "route_changed", "expired", "shutdown")
 REASONS_MAX = 8                       # schema: `fields.reasons` are cel mult 8 chei
@@ -78,6 +78,7 @@ _EMAIL_RE = re.compile(r"^[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,189}$")
 _FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
 _TOKEN_RE = re.compile(r"^[0-9A-Za-z]{1,16}$")
 _WHAT_KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+_CROS_RE = re.compile(r"\bcros\b")             # „CrOS" ca token (nu „miCROSoft")
 
 
 def update_code(code: str) -> str:
@@ -108,7 +109,7 @@ def ua_class(user_agent: str) -> tuple:
         o = "ios"
     elif "android" in s:
         o = "android"
-    elif "cros" in s:
+    elif _CROS_RE.search(s):
         o = "chromeos"
     elif "mac os x" in s or "macintosh" in s:
         o = "macos"
@@ -277,6 +278,8 @@ def kind_on(kind: str) -> bool:
         return False
     if spec.default is None:
         return True
+    if mqttevents.SWITCHES.get("kinds_unreadable"):
+        return False                      # review L6: comutatoarele ilizibile → niciun tip (fail closed)
     v = mqttevents.SWITCHES.get("events", {}).get(kind)
     return spec.default if v is None else bool(v)
 
@@ -417,20 +420,42 @@ def render(e: "Entry", src: str, wall: float | None = None, now: float | None = 
         return None, "expired"
     if not kind_on(e.kind):
         return None, "disabled"
+    ts = int((time.time() if wall is None else wall) * 1000)
     try:
-        f = fields_of(e.kind, e.args)
-        doc = {"v": 1, "src": src, "type": "event", "eid": e.eid, "kind": e.kind, "group": EVENTS[e.kind].group,
-               "severity": e.severity, "ts": int((time.time() if wall is None else wall) * 1000),
-               "title": _title(e.kind, f)[:TITLE_MAX], "link": _link(e.kind, f), "fields": f}
-        enc = mqttevents.canon(doc)
+        enc = _encode(e, src, ts, fields_of(e.kind, e.args))
     except Exception:                     # noqa: BLE001 — un argument pe care nu-l putem randa
         return None, "field_rejected"
     if len(enc) > EVENT_MAX:
         return None, "too_large"
+    if _scrub_ok(enc):
+        return enc, left
+    # review L4: un nume (host, grup, sursă, ţintă) cu formă de secret nu pierde un eveniment critic:
+    # încă o randare cu numele golite (ca la comutatorul oprit), numărată field_rejected
+    try:
+        f = fields_of(e.kind, e.args)
+        named = [n for n, fk, _g in EVENTS[e.kind].fields if fk == "name" and f.get(n)]
+        if named:
+            for n in named:
+                f[n] = ""
+            COUNTERS["field_rejected"] += len(named)
+            enc = _encode(e, src, ts, f)
+            if _scrub_ok(enc) and len(enc) <= EVENT_MAX:
+                return enc, left
+    except Exception:                     # noqa: BLE001
+        pass
+    return None, "scrub_hit"
+
+
+def _encode(e: "Entry", src: str, ts: int, f: dict) -> bytes:
+    doc = {"v": 1, "src": src, "type": "event", "eid": e.eid, "kind": e.kind, "group": EVENTS[e.kind].group,
+           "severity": e.severity, "ts": ts, "title": _title(e.kind, f)[:TITLE_MAX], "link": _link(e.kind, f),
+           "fields": f}
+    return mqttevents.canon(doc)
+
+
+def _scrub_ok(enc: bytes) -> bool:
     txt = enc.decode("utf-8")
-    if alert_history.scrub(txt, limit=10 ** 6) != txt:
-        return None, "scrub_hit"
-    return enc, left
+    return alert_history.scrub(txt, limit=10 ** 6) == txt
 
 
 # ── the queue (§9) ───────────────────────────────────────────────────────────────
@@ -519,6 +544,12 @@ class Queue:
             return
         self.lose(reason)
 
+    def clear_losses(self) -> None:
+        """A copy decision (§12.2): the original's unreported losses are not the copy's."""
+        self.pending = collections.Counter()
+        self.pending_since = 0
+        self.window.clear()
+
     def lost_24h(self) -> dict:
         now = time.time()
         while self.window and now - self.window[0][0] > WINDOW_24H:
@@ -575,7 +606,12 @@ class Queue:
             self.q.append(e)
         self.bytes += e.size
         while len(self.q) > QUEUE_MAX or self.bytes > QUEUE_BYTES:
-            old = self.q.popleft()        # drop-oldest
+            # drop-oldest, dar niciodată raportul events_lost (review L2: s-ar fi evacuat singur din cap)
+            idx = next((i for i, x in enumerate(self.q) if x.report is None), None)
+            if idx is None:
+                break
+            old = self.q[idx]
+            del self.q[idx]
             self.bytes -= old.size
             self._forget(old, "queue_full")
 
@@ -592,12 +628,14 @@ class Queue:
         """The link's current decision. A destination move drops everything queued (`route_changed`);
         nothing is queued while held, disabled or in collision."""
         if mode == "open":
-            if self.dest is not None and dest != self.dest and self.dest[3] and dest[3]:
-                self.drop_all("route_changed")
-            elif self.dest is not None and dest != self.dest:
-                self.dest_gen += 1        # identitatea tocmai s-a născut: aceeaşi destinaţie, fără pierdere
-                for e in self.q:
-                    e.dest_gen = self.dest_gen
+            if self.dest is not None and dest != self.dest:
+                if dest[:3] == self.dest[:3] and not self.dest[3]:
+                    # identitatea tocmai s-a născut (env, primul boot): aceeaşi destinaţie, fără pierdere
+                    self.dest_gen += 1
+                    for e in self.q:
+                        e.dest_gen = self.dest_gen
+                else:
+                    self.drop_all("route_changed")    # review L1: orice altă diferenţă e o mutare
             self.dest = dest
         elif mode in ("held", "collision"):
             self.drop_all("held")

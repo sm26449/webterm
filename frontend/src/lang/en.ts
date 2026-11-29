@@ -4180,6 +4180,7 @@ const en: Lang = {
     'health.msg.mqtt_handoff_blocked': "An MQTT destination retirement belongs to another deployment id and does not run",
     'health.msg.mqtt_incomplete': "The MQTT snapshot has been incomplete for over 10 minutes: {families}",
     'health.msg.mqtt_events_lost': "{count} MQTT event(s) could not be delivered in the last 24 hours ({reasons})",
+    'health.msg.mqtt_kinds_unreadable': "The MQTT event-kind switches cannot be read: no event kind is published until they are saved again",
     'health.msg.channel_ok': "An external alert channel is configured",
     'health.msg.agents_outdated.one': "{count} agent has been behind v{version} for more than {days} days",
     'health.msg.agents_outdated.other': "{count} agents have been behind v{version} for more than {days} days",

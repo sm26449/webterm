@@ -184,6 +184,7 @@ MESSAGES = {
     "mqtt_not_retired": "{count} old MQTT destination(s) were not retired: clean them up by hand, then dismiss",
     "mqtt_handoff_blocked": "An MQTT destination retirement belongs to another deployment id and does not run",
     "mqtt_incomplete": "The MQTT snapshot has been incomplete for over 10 minutes: {families}",
+    "mqtt_kinds_unreadable": "The MQTT event-kind switches cannot be read: no event kind is published until they are saved again",
     "mqtt_events_lost": "{count} MQTT event(s) could not be delivered in the last 24 hours ({reasons})",
     "no_channel": "No external alert channel (email or webhook) is configured",
     "channel_ok": "An external alert channel is configured",
@@ -678,12 +679,6 @@ async def c_mqtt() -> Optional[Result]:
     slow = mqttevents.incomplete_too_long()
     if slow and st["connected"]:
         return Result("warning", "mqtt_incomplete", {"families": ", ".join(slow)}, action="settings:notifications")
-    lost = st.get("events", {}).get("lost_24h") or {}
-    if lost:
-        # §9 / §11.5: pierderile de evenimente din ultimele 24 h, pe motive (doar enumerări)
-        return Result("warning", "mqtt_events_lost", {"count": sum(lost.values()),
-                                                      "reasons": ", ".join(sorted(lost))},
-                      action="settings:notifications")
     if hold.get("unlink_failed"):
         return Result("warning", "mqtt_receipt_unlink", action="settings:notifications")
     if st["cert_not_after"]:
@@ -693,6 +688,15 @@ async def c_mqtt() -> Optional[Result]:
                           action="settings:notifications")
     if st["prev_stop_unclean"]:
         return Result("warning", "mqtt_unclean_stop", action="settings:notifications")
+    if mqttevents.SWITCHES.get("kinds_unreadable"):
+        return Result("warning", "mqtt_kinds_unreadable", action="settings:notifications")
+    # §9 / §11.5: pierderile de evenimente din 24 h, pe motive (doar enumerări). La coadă (review L3): nu
+    # ascunde celelalte avertismente; `disabled` (un tip / publicarea oprite deliberat) nu e o problemă
+    lost = {r: n for r, n in (st.get("events", {}).get("lost_24h") or {}).items() if r != "disabled"}
+    if lost:
+        return Result("warning", "mqtt_events_lost", {"count": sum(lost.values()),
+                                                      "reasons": ", ".join(sorted(lost))},
+                      action="settings:notifications")
     if st["connected"]:
         return Result("ok", "mqtt_ok")
     return None                           # se conectează chiar acum: încă nimic de spus

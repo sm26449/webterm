@@ -122,7 +122,7 @@ class _Family:
 
 FAM: dict = {}
 PROVIDERS_FN: dict = {}
-SWITCHES: dict = {"families": {}, "events": {}, "names": True, "emails": False, "ips": False}
+SWITCHES: dict = {"families": {}, "events": {}, "kinds_unreadable": False, "names": True, "emails": False, "ips": False}
 STATE: dict = {"dirty": True, "changed_at": 0.0, "next_age": 0.0}
 _VER = [0]
 _RCACHE: dict = {}                    # family → {subject: ((ver, names, PUBLIC_URL), rendered)}
@@ -134,7 +134,7 @@ def reset_for_tests() -> None:
     FAM.clear()
     for f in FAMILIES:
         FAM[f] = _Family(f)
-    SWITCHES.update(families={}, events={}, names=True, emails=False, ips=False)
+    SWITCHES.update(families={}, events={}, kinds_unreadable=False, names=True, emails=False, ips=False)
     STATE.update(dirty=True, changed_at=0.0, next_age=0.0)
     _RCACHE.clear()
     INC.update(inc=None, seq=0, lineage=[], failed=False)
@@ -276,17 +276,20 @@ async def refresh(family: str) -> bool:
 async def load_switches() -> None:
     """`app_settings.mqtt_kinds` ({family: false} = off) and `mqtt_meta` ({names, emails, ips}).
     An unreadable metadata value fails closed (every name off)."""
-    fam, ev = {}, {}
+    fam, ev, unreadable = {}, {}, False
     try:
         raw = await db.get_setting("mqtt_kinds")
         doc = json.loads(raw) if raw else {}
-        if isinstance(doc, dict):
-            fam = {k: bool(v) for k, v in doc.items() if k in FAMILIES}
-            # faza 3: comutatoarele pe tip de eveniment (§6.2 „Default"); doar valori booleene
-            ev = {k: v for k, v in doc.items()
-                  if k not in FAMILIES and isinstance(v, bool) and isinstance(k, str) and _EVKIND_RE.match(k)}
+        if not isinstance(doc, dict):
+            raise ValueError("mqtt_kinds")
+        fam = {k: bool(v) for k, v in doc.items() if k in FAMILIES}
+        # faza 3: comutatoarele pe tip de eveniment (§6.2 „Default"); doar valori booleene
+        ev = {k: v for k, v in doc.items()
+              if k not in FAMILIES and isinstance(v, bool) and isinstance(k, str) and _EVKIND_RE.match(k)}
     except (ValueError, TypeError):
-        fam, ev = {}, {}
+        # review L6 (faza 3): ilizibil → niciun tip de eveniment (fail closed) + avertisment în alerts.mqtt;
+        # familiile snapshot-ului rămân ca în faza 2
+        fam, ev, unreadable = {}, {}, True
     meta = {"names": True, "emails": False, "ips": False}
     try:
         raw = await db.get_setting("mqtt_meta")
@@ -300,7 +303,7 @@ async def load_switches() -> None:
         meta = {"names": False, "emails": False, "ips": False}
     if fam != SWITCHES["families"] or any(SWITCHES[k] != v for k, v in meta.items()):
         _mark_dirty()
-    SWITCHES.update(families=fam, events=ev, **meta)
+    SWITCHES.update(families=fam, events=ev, kinds_unreadable=unreadable, **meta)
 
 
 async def refresh_all() -> None:

@@ -4258,6 +4258,7 @@ const ro: Lang = {
     'health.msg.mqtt_handoff_blocked': "O retragere de destinație MQTT aparține altui id de deployment și nu rulează",
     'health.msg.mqtt_incomplete': "Snapshot-ul MQTT e incomplet de peste 10 minute: {families}",
     'health.msg.mqtt_events_lost': "{count} eveniment(e) MQTT nu au putut fi livrate în ultimele 24 de ore ({reasons})",
+    'health.msg.mqtt_kinds_unreadable': "Comutatoarele pe tip de eveniment MQTT nu pot fi citite: niciun tip de eveniment nu se publică până nu sunt salvate din nou",
     'health.msg.channel_ok': "Un canal extern de alerte e configurat",
     'health.msg.agents_outdated.one': "{count} agent e în urma v{version} de mai mult de {days} zile",
     'health.msg.agents_outdated.few': "{count} agenți sunt în urma v{version} de mai mult de {days} zile",
