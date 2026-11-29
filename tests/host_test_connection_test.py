@@ -320,6 +320,34 @@ async def main():
         check("nume care REZOLVĂ la metadate → 400 hosttest.blocked", r.status_code == 400
               and r.headers.get("x-webterm-error") == "hosttest.blocked", r.text[:150])
         core.resolve_target = orig_resolve
+        # ── audit 3.9.1, L-2: adresa / numele gateway-ului însuşi, ca la dial-ul direct ──
+        lo_env = os.environ.pop("WEBTERM_ALLOW_LOOPBACK_TARGETS", None)
+        core._own_addrs = frozenset({"10.99.0.7"})
+        probed = []
+        orig_probe = core.probe_ssh
+
+        def spy_probe(*a, **kw):
+            probed.append(a)
+            return orig_probe(*a, **kw)
+        core.probe_ssh = spy_probe
+
+        async def own_resolve(hostname, port):
+            if hostname in ("evershell-app", "10.99.0.7"):
+                return [(socket.AF_INET, ("10.99.0.7", port))]
+            return await orig_resolve(hostname, port)
+        core.resolve_target = own_resolve
+        try:
+            for h in ("10.99.0.7", "evershell-app", socket.gethostname()):
+                r = await test(hostname=h, ssh_port=8000)
+                check("L-2: test spre gateway-ul însuşi (%s) → 400 hosttest.blocked" % h, r.status_code == 400
+                      and r.headers.get("x-webterm-error") == "hosttest.blocked", r.text[:150])
+            check("L-2: …fără niciun probe (niciun oracol port / banner)", probed == [], len(probed))
+        finally:
+            core.resolve_target = orig_resolve
+            core.probe_ssh = orig_probe
+            core._own_addrs = None
+            if lo_env is not None:
+                os.environ["WEBTERM_ALLOW_LOOPBACK_TARGETS"] = lo_env
         r = await test(hostname="no-such-host.invalid")
         st = _stage(r.json(), "tcp")
         check("nume nerezolvabil → tcp picat cu hosttest.dns", st and st.get("code") == "hosttest.dns", r.text[:200])

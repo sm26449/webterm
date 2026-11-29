@@ -5548,6 +5548,20 @@ async def _gateway_own_addrs() -> frozenset:
     return _own_addrs
 
 
+async def resolves_to_gateway(hostname: str, resolved: list) -> bool:
+    """True dacă un dial DIRECT spre `hostname` (adresele deja rezolvate, [(family, sockaddr)]) ar
+    ajunge la gateway-ul însuşi: numele lui de host sau una din adresele lui. Un singur clasificator
+    pentru dial (`check_dial_target`) şi pentru testul de conexiune (`POST /api/hosts/test`) — testul
+    nu-l folosea şi rămânea un oracol port deschis / închis + banner pe ascultătorii gateway-ului
+    (audit 3.9.1, L-2). Cu loopback-ul permis explicit (`netnames._loopback_allowed`) nu refuză."""
+    own = set() if netnames._loopback_allowed() else await _gateway_own_addrs()
+    if not own:
+        return False
+    if (hostname or "").strip().lower() == socket.gethostname().lower():
+        return True
+    return any(str(sa[0]).split("%", 1)[0] in own for _fam, sa in resolved)
+
+
 async def check_dial_target(hostname: str, port: int) -> None:
     """Audit 2026-11-29 #6: gateway-ul nu deschide o conexiune spre metadatele cloud, link-local
     sau adresa nespecificată — nici când numele salvat SE REZOLVĂ acolo. Ridică OSError (refuz de
@@ -5562,13 +5576,10 @@ async def check_dial_target(hostname: str, port: int) -> None:
         resolved = await resolve_target(hostname, int(port or 0))
     except ProbeFailed:
         return
-    own = set() if netnames._loopback_allowed() else await _gateway_own_addrs()
-    if (hostname or "").strip().lower() == socket.gethostname().lower() and own:
-        raise ConnectionRefusedError("refused: %s is the EverShell gateway itself" % hostname[:80])
+    if await resolves_to_gateway(hostname, resolved):
+        raise ConnectionRefusedError("refused: %s resolves to the EverShell gateway itself"
+                                     % (hostname or "")[:80])
     for _fam, sa in resolved:
-        if str(sa[0]).split("%", 1)[0] in own:
-            raise ConnectionRefusedError("refused: %s resolves to the EverShell gateway itself"
-                                         % (hostname or "")[:80])
         try:
             ip = ipaddress.ip_address(str(sa[0]).split("%", 1)[0])
         except ValueError:

@@ -1220,6 +1220,10 @@ async def test_host_connection(body: HostTestIn, request: Request, user=Depends(
             pre = pf
     if any(_resolved_blocked(sa[0], direct=not via) for _f, sa in resolved):
         raise ApiError(400, "hosttest.blocked", "that address is the cloud metadata service")
+    # L-2 (audit 3.9.1): aceeaşi regulă „adresa gateway-ului însuşi" ca dial-ul direct
+    # (core.check_dial_target); prin jump rezolvă agentul, în reţeaua lui, deci nu se aplică
+    if not via and await core.resolves_to_gateway(hostname, resolved):
+        raise ApiError(400, "hosttest.blocked", "that address is the gateway itself")
     if not via:
         addrs = resolved
 
