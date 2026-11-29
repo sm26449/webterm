@@ -343,6 +343,7 @@ const en: Lang = {
     'err.session.createFailed': "The session could not be started on the host.",
     'err.session.limit': "The host reached its session limit — close one first.",
     'err.session.missing': "That session no longer exists.",
+    'err.session.privateRoot': "That is another user's private root terminal. Only its owner can see it.",
     'err.session.notTelnet': "That session no longer exists, or it is not a telnet session.",
     'err.session.hostOfflineKill': "The host is offline — the session cannot be closed right now.",
     'err.session.notLive': "The session is no longer running, so it cannot be shared live. To show what happened, share its recording instead.",

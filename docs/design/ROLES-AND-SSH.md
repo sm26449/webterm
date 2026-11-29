@@ -1899,7 +1899,7 @@ describe the pre-3.6 state this design started from.
 | Route | Method | Perm | Scope | 2FA | Notes |
 |---|---|---|---|---|---|
 | `/api/hosts/{host_id}/fs` | GET | `files.read` | H(host_id) | su | |
-| `/api/hosts/{host_id}/fs/cwd` | GET | `files.read` | H(host_id) | su | (session cwd) |
+| `/api/hosts/{host_id}/fs/cwd` | GET | `files.read` | H(host_id) | su | (session cwd) the `sid` must be a session on this host (else 404 `session.missing`); your own session, or another user's with `session.watch` on the host; never another user's private root terminal (403 `session.privateRoot`) |
 | `/api/hosts/{host_id}/fs/download` | GET | `files.read` | H(host_id) | su | audited |
 | `/api/hosts/{host_id}/fs/archive` | GET | `files.read` | H(host_id) | su | |
 | `/api/hosts/{host_id}/fs/preview` | GET | `files.read` | H(host_id) | su | |

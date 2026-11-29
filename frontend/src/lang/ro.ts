@@ -341,6 +341,7 @@ const ro: Lang = {
     'err.session.createFailed': "Sesiunea nu a putut fi pornită pe host.",
     'err.session.limit': "Hostul a atins limita de sesiuni — închide una mai întâi.",
     'err.session.missing': "Sesiunea aceea nu mai există.",
+    'err.session.privateRoot': "Acesta e terminalul root privat al altui utilizator. Doar proprietarul îl poate vedea.",
     'err.session.notTelnet': "Sesiunea aceea nu mai există, sau nu e o sesiune telnet.",
     'err.session.hostOfflineKill': "Hostul e offline — sesiunea nu poate fi închisă acum.",
     'err.session.notLive': "Sesiunea nu mai rulează, deci nu poate fi partajată live. Ca să arăți ce s-a întâmplat, partajează înregistrarea ei.",

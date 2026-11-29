@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
 from .errors import ApiError
-from . import audit, authz, conntypes, core, db, fscopy, fserrors, rootmove, security, stepup
+from . import audit, authz, conntypes, core, db, fscopy, fserrors, rootmove, security, sessctl, stepup
 
 log = logging.getLogger("webterm")
 # Aceeaşi gardă ca api.router (fail-closed): o rută fără permisiune declarată → 500 authz.undeclared.
@@ -40,10 +40,34 @@ async def fs_list(host_id: int, path: str = "~", user=Depends(authz.perm('files.
         raise fserrors.file_api_error(e)
 
 
+async def _require_cwd_access(request: Request, host_id: int, sid: str, user) -> None:
+    """Directorul curent al unei sesiuni spune ce face omul acolo (proiectul, `/root/...`), deci
+    e o citire DESPRE sesiune, nu doar despre host: `files.read` singur nu ajunge. Înainte ruta
+    întreba agentul de orice `sid`, al oricui, chiar şi de pe alt host — un rol cu `files.read`
+    fără `session.watch` citea cwd-ul terminalului altcuiva, inclusiv al unui terminal root privat.
+    Fail closed: sesiunea trebuie să existe PE ACEST host; a ta trece; a altcuiva cere
+    `session.watch` pe host şi nu poate fi un terminal root privat (`ROOT_TERMINAL_ORIGINS`).
+    O sesiune fără autor (`created_by_id` NULL, rânduri vechi) NU e „a ta"."""
+    row = await db.fetchone("SELECT host_id, created_by_id, origin FROM sessions WHERE id=?", sid)
+    if not row or row["host_id"] != host_id:
+        raise ApiError(404, "session.missing", "no such session")
+    if row["created_by_id"] is not None and row["created_by_id"] == user["id"]:
+        return
+    if sessctl.session_origin(row) in sessctl.ROOT_TERMINAL_ORIGINS:
+        raise ApiError(403, "session.privateRoot",
+                       "this is another user's private root terminal")
+    have = await authz.perms_on(getattr(request.state, "grants", None), host_id)
+    if "session.watch" not in have:
+        raise ApiError(403, "authz.denied", "your role does not allow this here (session.watch)",
+                       vars={"perm": "session.watch"})
+
+
 @router.get("/api/hosts/{host_id}/fs/cwd")
-async def fs_cwd(host_id: int, sid: str, user=Depends(authz.perm('files.read', host='host_id'))):
+async def fs_cwd(host_id: int, sid: str, request: Request,
+                 user=Depends(authz.perm('files.read', host='host_id'))):
     """The session shell's cwd (so the panel opens where you actually are)."""
     await stepup.require_host_stepup(host_id, user)   # H1
+    await _require_cwd_access(request, host_id, sid, user)
     try:
         return {"cwd": await core.session_cwd(host_id, sid)}
     except core.AgentGone:

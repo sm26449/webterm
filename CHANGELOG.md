@@ -20,6 +20,11 @@ back.
   `stepup_grant` or a similar name in its query string is refused with **400**
   `auth.credentialsInUrl` before any route runs. A test now fails the build if a route ever takes
   such a parameter from the query string again.
+- **The Files panel no longer reveals the working directory of other people's sessions.** Asking
+  for a session's current directory needed only *read files* on the host, for any session id, even
+  one on another host or another user's private root terminal (certificate renewal, System health
+  fix). The session must now be on that host and be yours, or you need *watch sessions* there; a
+  private root terminal stays its owner's alone.
 
 ## [3.9.0] — 2026-11-29 · agent (61)
 
