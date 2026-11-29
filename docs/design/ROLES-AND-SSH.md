@@ -1727,7 +1727,7 @@ describe the pre-3.6 state this design started from.
 | `/api/users/{uid}/bindings/{bid}/delete` | POST | `users.manage` | G | POST with a body (reauth), like account deletion — a DELETE with a body is badly supported by clients (3.6.0) |
 | `/api/roles` | GET | `users.manage` / `roles.manage` | G | catalogue + built-in roles (3.6.0); + custom roles with use counts (3.6.2); either permission |
 | `/api/roles` | POST | `roles.manage` | G | create a custom role (3.6.2): perms ⊆ yours over the whole instance; reauth + second gate |
-| `/api/roles/{rid}` | PATCH | `roles.manage` | G | edit (3.6.2): old ∪ new perms ⊆ yours; a role in use also needs `users.manage` + the target rule for every bound account; built-ins 403 |
+| `/api/roles/{rid}` | PATCH | `roles.manage` | G | edit (3.6.2): old ∪ new perms ⊆ yours; a role in use also needs `users.manage` + the target rule for every bound account; built-ins 403; a role in use that becomes shell-equivalent over a crown-jewel host needs `confirm_crown_jewel` (409 `authz.crownJewel`, audited as CONFIRMED) |
 | `/api/roles/{rid}/delete` | POST | `roles.manage` | G | delete (3.6.2): refused (409) while bound, mapped or used by a token; reauth body |
 | `/api/users/{uid}/bindings/{bid}/expiry` | POST | `users.manage` | G | change when a binding ends (3.6.10): longer/permanent = grant rules, sooner = removal rules; the last permanent Owner is never made time-bound; SSO bindings refused; reauth + second gate |
 | `/api/authz/explain` | GET | — | S | `?user=&host=` (3.6.10): self, or another account with `users.manage` (handler, 403 before any lookup); the host must be visible to the caller (404 otherwise, §A.11.9) |

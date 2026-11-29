@@ -7,6 +7,8 @@ import { field } from '../ui'
 import { Badge, Button, Field, SettingsSection } from '../../ui'
 import HelpTip from '../../HelpTip'
 import { RETURN_USERS, useAccessReauth } from './shared'
+import { useConfirm } from '../../../lib/confirm'
+import { crownDialog, withCrownConfirm } from '../../../lib/crown'
 
 /* Sub-tab-ul „Roles" (3.6.6). Rolurile predefinite (doar citire: ce înseamnă, câte permisiuni, unde
    sunt folosite) şi rolurile custom (3.6.2) cu editorul lor. Editarea cere `roles.manage`, ca
@@ -130,6 +132,7 @@ export default function RolesPanel(props: {
   done: (text: string) => void; fail: (e: unknown) => void
 }) {
   const { t } = useI18n()
+  const { confirm } = useConfirm()
   const perms = usePerms()
   const held = heldEverywhere(perms)
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -151,10 +154,13 @@ export default function RolesPanel(props: {
     setBusy(true)
     try {
       const body = { name, description: draft.description.trim(), perms: [...draft.perms].sort() }
-      const r = await reauth(t(draft.id == null ? 'roles.custom.createConfirm' : 'roles.custom.saveConfirm', { name }),
+      // 3.9.1: un rol folosit care devine „shell" pe un host ⚑ cere confirmarea crown-jewel (409),
+      // ca la acordarea directă a rolului — serverul refuză înainte de re-auth
+      const r = await withCrownConfirm((crown) => reauth(
+        t(draft.id == null ? 'roles.custom.createConfirm' : 'roles.custom.saveConfirm', { name }),
         (cred) => withSecondFactor((extra) => api(draft.id == null ? '/api/roles' : `/api/roles/${draft.id}`, {
-          method: draft.id == null ? 'POST' : 'PATCH', body: JSON.stringify({ ...body, ...cred, ...extra }),
-        })))
+          method: draft.id == null ? 'POST' : 'PATCH', body: JSON.stringify({ ...body, ...crown, ...cred, ...extra }),
+        }))), (e) => confirm(crownDialog(e, t)))
       if (r === null) { setBusy(false); return }
       await props.reload()
       props.done(t(draft.id == null ? 'roles.custom.created' : 'roles.custom.saved'))

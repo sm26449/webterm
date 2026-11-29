@@ -1326,6 +1326,7 @@ class RoleIn(BaseModel):
     name: str = ""
     description: str = ""
     perms: list[str] = []
+    confirm_crown_jewel: bool = False   # rol folosit care devine „shell" pe un host ⚑ (edit_role)
     current_password: str = ""
     totp_code: str = ""
     email_code: str = ""
@@ -1370,6 +1371,29 @@ async def _check_role_targets(g, rid: int) -> list:
     for uid in uids:
         await authz.check_target(g, uid)
     return uids
+
+
+async def _check_role_crown(rid: int, old, name: str, perms, confirm: bool) -> list:
+    """Audit 2026-11-29 #11: a adăuga permisiuni de shell unui rol FOLOSIT e o acordare pentru
+    fiecare legătură / mapare SSO a lui — inclusiv pe hosturi crown-jewel ⚑. ROLES-AND-SSH cere
+    aceeaşi confirmare blocantă ca la acordarea directă (`authz.check_crown`): 409 fără
+    `confirm_crown_jewel`. Doar când rolul DEVINE riscant (înainte era deja: expunerea exista şi
+    a fost confirmată la acordare). → numele hosturilor ⚑ atinse, pentru audit."""
+    new = authz.RoleInfo(old.id, old.key, name, frozenset(perms), False)
+    if not authz.crown_risky(new) or authz.crown_risky(old):
+        return []
+    now = time.time()
+    scopes = {(r["scope_kind"], r["scope_value"] or "") for r in await db.fetchall(
+        "SELECT scope_kind, scope_value, expires FROM role_bindings WHERE role_id=?", rid)
+        if r["expires"] is None or r["expires"] > now}
+    scopes |= {(r["scope_kind"], r["scope_value"] or "") for r in await db.fetchall(
+        "SELECT scope_kind, scope_value FROM oidc_group_roles WHERE role_id=?", rid)}
+    names = []
+    for kind, value in sorted(scopes):
+        names.extend(n for _i, n in await authz.crown_hosts_in_scope(kind, value) if n not in names)
+    if names and not confirm:
+        raise authz.crown_error(names)
+    return names
 
 
 async def _role_used(rid: int) -> bool:
@@ -1451,6 +1475,7 @@ async def edit_role(rid: int, body: RoleIn, request: Request,
     authz.check_define_lifetime(grants, perms - role.perms, await _role_used(rid))
     await _role_name_free(name, rid)
     await _check_config_map_role(rid, perms)
+    crown = await _check_role_crown(rid, role, name, perms, body.confirm_crown_jewel)
     await stepup.reauth_for_access_change(user, request, body, "change a role")
     async with authz.bindings_lock, authz.access_change():   # 3.8: gard înainte de commit
         g = await _fresh_grants(user, "roles.manage")
@@ -1460,6 +1485,7 @@ async def edit_role(rid: int, body: RoleIn, request: Request,
         authz.check_define_lifetime(g, perms - role.perms, await _role_used(rid))
         await _role_name_free(name, rid)
         await _check_config_map_role(rid, perms)
+        crown = await _check_role_crown(rid, role, name, perms, body.confirm_crown_jewel)
         cfg_maps = await _config_maps_of_role(rid)
         await db.execute("UPDATE roles SET name=?, description=?, perms=?, updated=?"
                          " WHERE id=? AND builtin=0", name, desc, json.dumps(sorted(perms)),
@@ -1476,6 +1502,9 @@ async def edit_role(rid: int, body: RoleIn, request: Request,
                                            ",".join(removed) or "none")
     if name != role.name:
         what += " (renamed from '%s')" % role.name
+    if crown:
+        what += "; crown-jewel host(s) now reachable with a shell through it — CONFIRMED: %s" % (
+            ", ".join(crown[:authz.CROWN_LIST_MAX]))
     audit.detail(request, "%s; %d account(s) affected" % (what, len(uids)))
     log.warning("%s (by %s, %d account(s) affected)", what, user["email"], len(uids))
     if name != role.name and cfg_maps:

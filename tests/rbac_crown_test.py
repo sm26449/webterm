@@ -14,6 +14,7 @@ ESTE instanţa — un shell acolo citeşte DB-ul şi cheia seifului.
     token — revizuirea 3.6.10); indiciul „gateway" doar pentru Owner.
 """
 import asyncio
+import json
 import time
 
 import rbac_util as U
@@ -278,6 +279,33 @@ async def main():
           hosts[web].get("crown_hint") == "gateway" and "crown_hint" not in hosts[gw])
     hosts = {h["id"]: h for h in (await adm.get("/api/hosts")).json()}
     check("Admin: fără indiciu (spune care host rulează gateway-ul)", "crown_hint" not in hosts[web])
+
+    # ── audit 2026-11-29 #11: editarea unui rol FOLOSIT care devine „shell" pe un host ⚑ ──
+    check("gw01 e încă marcat ⚑ (precondiţie)",
+          (await db.fetchone("SELECT crown_jewel FROM hosts WHERE id=?", gw))["crown_jewel"] == 1)
+    r = await owner.post("/api/roles", json={"name": "Watchers", "perms": ["host.view"],
+                                             "current_password": U.OWNER_PW})
+    rid = r.json().get("id")
+    eve_id = await U.add_user("eve@x.co")
+    await db.execute("INSERT INTO role_bindings(user_id, role_id, scope_kind, scope_value, source, created)"
+                     " VALUES(?,?,'folder','empty','manual',0)", eve_id, rid)
+    authz.bump_epoch()
+    r = await owner.patch(f"/api/roles/{rid}", json={"name": "Watchers", "perms": ["host.view", "run"],
+                                                     "current_password": U.OWNER_PW})
+    check("#11: rolul folosit primeşte `run` peste un host ⚑ → 409 authz.crownJewel, fără confirmare",
+          r.status_code == 409 and U.code(r) == "authz.crownJewel" and "gw01" in r.text, r.text[:200])
+    perms = json.loads((await db.fetchone("SELECT perms FROM roles WHERE id=?", rid))["perms"])
+    check("#11: …rolul neschimbat", perms == ["host.view"], perms)
+    r = await owner.patch(f"/api/roles/{rid}", json={"name": "Watchers", "perms": ["host.view", "run"],
+                                                     "current_password": U.OWNER_PW,
+                                                     "confirm_crown_jewel": True})
+    check("#11: …cu confirm_crown_jewel → 200", r.status_code == 200, r.text[:200])
+    check("#11: …auditat ca CONFIRMED, cu hostul numit",
+          "CONFIRMED" in (await last_audit("%role 'Watchers' changed%")) and
+          "gw01" in (await last_audit("%role 'Watchers' changed%")))
+    r = await owner.patch(f"/api/roles/{rid}", json={"name": "Watchers", "perms": ["host.view", "run", "host.wake"],
+                                                     "current_password": U.OWNER_PW})
+    check("#11: rolul era deja „shell” → o nouă editare nu mai cere confirmare", r.status_code == 200, r.text[:200])
 
     for c in (owner, adm, vw, lab):
         await c.aclose()

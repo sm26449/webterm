@@ -10,6 +10,10 @@ back.
 ## [Unreleased]
 
 ### Security
+- **Editing a role that is in use now asks for the crown-jewel confirmation**, as granting it does.
+  Adding a shell permission to a role already bound to people gave them a shell on crown-jewel
+  hosts (the gateway's own host, the backup host) without the blocking confirmation the role
+  rules require; the change is now refused until confirmed, and the confirmation is audited.
 - **A guardrail *block* rule now holds even when its pattern is too slow to evaluate.** A rule
   that ran out of its time budget was skipped, so a command crafted to make the pattern slow got
   past exactly the rule meant to stop it. Such a rule now counts as matched: a *block* rule
