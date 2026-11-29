@@ -225,8 +225,9 @@ credentials, and changing the host's connection fields.
 
 **Where to set it.** When adding a host: **Require 2FA (step-up) on every connection**. On an
 existing host: the host's **⋯** menu → **Require 2FA to connect** (shown as **✓ 2FA to
-connect** when on). Turning it **on** needs nothing extra and immediately invalidates every
-existing port-forward ticket. Turning it **off** needs a step-up, so a stolen cookie cannot
+connect** when on). Turning it **on** needs nothing extra, immediately invalidates every
+existing port-forward ticket and locks the terminals already open on the host (share guests
+included) until a second factor unlocks them. Turning it **off** needs a step-up, so a stolen cookie cannot
 simply switch it off. Muting offline alerts on a 2FA host also needs a step-up.
 
 **Which factor is asked for**, in this order, depending on what your account has:

@@ -32,13 +32,24 @@ This release tightens several rules; read these before upgrading.
   foreign `Origin` header is refused. `POST /api/backup/cloud/authorize` replaces the GET.
 - **Writing snippets needs a role that can open a terminal somewhere**; deleting a backup, turning
   the schedule off or removing the off-host destination asks for the account password.
+- **Unix users reported by agents are checked before use**, but dotted and capitalised names
+  (`john.doe`, `Admin`, typical on LDAP/AD-joined hosts) are accepted, so the deploy-key Test and
+  *ssh config* keep working for them. A reported user that starts with `-` or contains `@`, `%`,
+  `$`, `/`, `:`, whitespace or control characters is ignored. *Move as root* still accepts only
+  plain lower-case names.
+- **Turning on *Require 2FA* locks the terminals already open on that host** (and their share
+  guests); each user unlocks with their own second factor.
+- **Changing your password ends only your own share links, replay links and port-forward
+  tickets**, not every account's. *Revoke all* by an Owner still ends every link in the instance.
 
 ### Security
 - **Blocked addresses cannot be smuggled in another notation.** An IPv4 written as one number,
   in hex or octal (`0xa9fea9fe`, `2852039166`) or hidden inside IPv6 (NAT64, 6to4, Teredo, mapped)
   now counts as the address it means, Alibaba Cloud's metadata address is blocked too, and direct
   SSH/Telnet hosts can no longer reach the EverShell server's own loopback. The connection test of
-  a new SSH host checks the address before reading its host key.
+  a new SSH host checks the address before reading its host key, and refuses the EverShell
+  server's own address like a direct connection does (it could otherwise tell which of the
+  gateway's own ports were open).
 - **Deploy-key targets with an IPv6 zone (`%…`) or an `@` are refused**, closing a way to inject a
   command or redirect the connection through the reported hostname.
 - **The per-account sign-in limit now holds for its full hour**, the account owner is alerted when
@@ -46,6 +57,12 @@ This release tightens several rules; read these before upgrading.
   from the sign-in history, which survives restarts and upgrades; IPv6 counted by its /64 network),
   so an attacker cannot lock the owner (or the break-glass account) out. A passkey sign-in or a host test no longer clears another
   account's failed attempts.
+- **The sign-in limits also hold for requests sent all at once.** Each limit was checked before
+  the password was verified and the failure counted after it, so dozens of wrong passwords sent at
+  the same moment all got through (40 from one address, where the limit is 5). Every attempt now
+  takes its place in the count before the password check starts, for the per-address, per-account
+  and hourly limits, the 2FA code, passkey sign-in and step-up, in-session password checks, and
+  enrolment passwords; an unknown email still behaves exactly like a real one.
 - **Share links and step-up windows close two small races**: a guest joining while the link is
   revoked is kept out, and a password step-up that coincides with turning on *Require 2FA* no
   longer opens a window.
@@ -103,7 +120,13 @@ This release tightens several rules; read these before upgrading.
   password while the host did not need 2FA stayed valid for up to an hour after the host was
   marked, so a stolen cookie and password kept access exactly when the admin hardened the host.
   Enabling the setting now closes every open window on that host, and a window opened with the
-  password alone is never accepted on a 2FA host.
+  password alone is never accepted on a 2FA host. Terminals already open on the host (and share
+  guests on them) lock at once and need a real second factor to unlock; before, they kept working
+  with no idle lock and no 60-minute cap.
+- **Changing your password no longer ends other people's links.** Any account changing its own
+  password ended every live share link, replay link and port-forward ticket in the instance,
+  which gave the lowest role a way to disrupt everyone. It now ends what that account issued, as
+  signing out and deleting an account already did.
 - **Password guessing is now limited per account, not only per IP.** Any successful sign-in from an
   IP cleared that IP's failed attempts, so someone with any account (even one without a role) could
   sign in to it after every few wrong passwords for another account and keep guessing. Failed
@@ -159,6 +182,26 @@ This release tightens several rules; read these before upgrading.
   connection is alerted and audited. Setting or changing the off-host destination, which already
   asked for the password, now sends the same alert. Turning backups on or
   making them more frequent needs nothing extra.
+
+### Known issues (for 3.9.2)
+From the final review of this release; none grants access, all are small.
+- A live share link whose device sign-in ended is refused to guests, but stays listed as active
+  until it expires or is revoked, and each refused open counts against the guest's address.
+- Removing the local password, and a sign-in that simply expires, end a writable guest's access at
+  the next check (at most 60 seconds) rather than at once; so do folder and tag changes made
+  outside the host editor.
+- A direct SSH or Telnet connection resolves the name again after the address check, so a name
+  that changes its answer in between (DNS rebinding) can reach a blocked address; names resolved
+  by an agent (forwards, jump targets) are checked only when written as an address.
+- A direct host saved before 3.9.1 at a now-blocked address cannot be renamed or moved until it
+  is re-pointed (it can be deleted).
+- A guardrail rule whose pattern no longer compiles (only possible with a damaged settings row) is
+  skipped; under heavy load a slow rule can block or ask about a harmless command (fail closed,
+  audited).
+- Four wrong passwords every 15 minutes never trip the per-account limit, so they never reach
+  the hourly limit or its alert.
+- Two off-host paths do not use the address classifier: the SFTP backup destination and the
+  certificate monitor (both Owner-only and re-authenticated).
 
 ## [3.9.0] — 2026-11-29 · agent (61)
 
