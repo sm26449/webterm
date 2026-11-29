@@ -109,7 +109,11 @@ This release tightens several rules; read these before upgrading.
   *Test connection* button refused `169.254.169.254` and similar addresses; an account allowed to
   add hosts could save a telnet host or a forward there and get a raw connection to the machine's
   cloud credentials. Metadata, link-local and unspecified addresses are now refused when a host or
-  forward is saved and again at every connection, including names that resolve to them.
+  forward is saved and again at every connection the gateway makes itself, including names that
+  resolve to them. For connections an agent or a bastion opens (port forwards, SSH-jump and
+  Telnet-jump targets) the gateway checks the address only when it is written as an address: the
+  agent resolves a name itself, so a DNS name that resolves to a metadata address in the agent's
+  network is not refused until agent 62 (planned for 3.9.2). See *Known issues* below.
 - **A live share link stops working as soon as the person who shared loses access to the host.**
   The link was checked only for its token and expiry, so after a host was moved to another folder
   or tags out of the sharer's reach, a guest kept watching (and typing, on a writable link) for up
@@ -190,9 +194,13 @@ From the final review of this release; none grants access, all are small.
 - Removing the local password, and a sign-in that simply expires, end a writable guest's access at
   the next check (at most 60 seconds) rather than at once; so do folder and tag changes made
   outside the host editor.
-- A direct SSH or Telnet connection resolves the name again after the address check, so a name
-  that changes its answer in between (DNS rebinding) can reach a blocked address; names resolved
-  by an agent (forwards, jump targets) are checked only when written as an address.
+- **Names resolved by an agent are not checked against the blocked addresses.** Port forwards and
+  SSH-jump / Telnet-jump targets are checked at the gateway only when written as an address; the
+  agent (or the bastion, for SSH direct-tcpip) resolves a name itself, so a DNS name that resolves
+  to a cloud metadata or link-local address in the agent's network is reachable by anyone allowed
+  to manage forwards on that agent. Agent 62 (planned for 3.9.2) refuses it on the agent side.
+  Until then, give forwards an IP address, or keep *manage forwards* to people you trust with the
+  agent's network.
 - A direct host saved before 3.9.1 at a now-blocked address cannot be renamed or moved until it
   is re-pointed (it can be deleted).
 - A guardrail rule whose pattern no longer compiles (only possible with a damaged settings row) is

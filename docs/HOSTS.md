@@ -114,10 +114,11 @@ What you need to know:
   development override, never for production.
 - **Private networks stay allowed**, and so does loopback on the far side of an agent: a forward to
   `127.0.0.1` is the service on the agent's host.
-- **Known limit:** for forwards and jump targets the *agent* resolves the name, so a DNS name that
-  resolves to a metadata address in the agent's network is not caught by the gateway (literal
-  addresses are). Closing that needs the agent to refuse it itself, planned with a future agent
-  update. Every test is in the audit log as *connection test to host:port →
+- **Known limit (until agent 62, planned for 3.9.2):** for port forwards and SSH-jump /
+  Telnet-jump targets the *agent* (or, for SSH direct-tcpip, the bastion) resolves the name, so a
+  DNS name that resolves to a metadata or link-local address in the agent's network is not caught
+  by the gateway; only addresses written literally are. Give forwards an IP address where that
+  matters, and keep *manage forwards* to people you trust with the agent's network. Every test is in the audit log as *connection test to host:port →
   result*; the credential is never logged or stored.
 
 **Generate a key for this host.** With SSH or SSH-jump and *SSH key* authentication, the form
