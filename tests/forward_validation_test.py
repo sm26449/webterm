@@ -35,8 +35,11 @@ def rejected(host, port=23, scheme="telnet"):
 
 
 # --- ținte legitime: acceptate ---
-for h in ["1.2.3.4", "192.168.88.1", "switch1.lan.local", "fe80::1", "::1", "host_name", "a-b.c"]:
+for h in ["1.2.3.4", "192.168.88.1", "switch1.lan.local", "::1", "host_name", "a-b.c"]:
     check(f"acceptă {h!r}", not rejected(h), "respins greșit")
+# audit 2026-11-29 #6: link-local (fe80::/10, 169.254/16) şi metadatele cloud nu sunt ţinte
+for h in ["fe80::1", "169.254.169.254", "metadata.google.internal"]:
+    check(f"respinge {h!r} (link-local / metadate)", rejected(h), "acceptat greșit")
 
 # --- injecție de secvențe în terminal (motivul fix-ului): respinse ---
 for h, why in [

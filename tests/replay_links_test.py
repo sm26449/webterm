@@ -414,8 +414,15 @@ async def main():
         u3 = (await db.fetchone("SELECT id FROM users WHERE email='trei@x.co'"))["id"]
         async with httpx.AsyncClient(transport=transport, base_url="http://t", headers=_ORIGIN) as c:
             await c.post("/api/login", json={"email": "trei@x.co", "password": PW3})
+            # 3.9.1: o sesiune fără autor cere session.manage (Operatorul n-o controlează) — deci
+            # înregistrarea e a LUI aici, ca un link pe care chiar îl poate crea
             r = await c.post(f"/api/sessions/{S_OK}/replay-links", json={})
-            check("Operatorul creează un link de replay", r.status_code == 200, r.text[:160])
+            check("Operatorul NU publică o înregistrare fără autor (cere session.manage)",
+                  r.status_code == 403, r.text[:160])
+            await db.execute("UPDATE sessions SET created_by_id=? WHERE id=?", u3, S_OK)
+            r = await c.post(f"/api/sessions/{S_OK}/replay-links", json={})
+            await db.execute("UPDATE sessions SET created_by_id=NULL WHERE id=?", S_OK)
+            check("Operatorul creează un link de replay pe înregistrarea lui", r.status_code == 200, r.text[:160])
             tok_c, id_c = r.json()["url"].rsplit("/", 1)[1], r.json()["id"]
             # rolul devine temporar şi expiră peste ~1 s — nimic nu-l mai curăţă
             await db.execute("UPDATE role_bindings SET expires=? WHERE user_id=?", time.time() + 1.0, u3)
@@ -433,7 +440,9 @@ async def main():
             # cont dezactivat (SCIM) → linkul nu mai deschide
             await db.execute("UPDATE role_bindings SET expires=NULL WHERE user_id=?", u3)
             authz.bump_epoch()
+            await db.execute("UPDATE sessions SET created_by_id=? WHERE id=?", u3, S_OK)
             r = await c.post(f"/api/sessions/{S_OK}/replay-links", json={})
+            await db.execute("UPDATE sessions SET created_by_id=NULL WHERE id=?", S_OK)
             tok_d = r.json()["url"].rsplit("/", 1)[1]
             r = await anon.get("/api/replay/meta", headers=_pub(tok_d))
             check("rol restaurat → link nou se deschide", r.status_code == 200, r.status_code)
