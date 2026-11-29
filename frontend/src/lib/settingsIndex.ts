@@ -164,6 +164,9 @@ export const SETTINGS_INDEX: readonly SettingSection[] = [
     keywords: 'smtp email mail alert alerts notification notifications server outgoing alerte notificari pe email posta server', perm: 'settings.manage' },
   { id: 'webhook', cat: 'alerte', titleKey: 'settings.smtp.webhook', hintKey: 'settings.smtp.webhookHint',
     keywords: 'webhook slack discord teams ntfy chat alerts alerte', perm: 'settings.manage' },
+  // 3.9: a patra destinaţie a alertelor (EVENT-PUBLISHING.md §11.2)
+  { id: 'mqtt', cat: 'alerte', titleKey: 'settings.mqtt.title', hintKey: 'settings.mqtt.hint',
+    keywords: 'mqtt broker mosquitto events publish home assistant klopot evenimente publicare node-red', perm: 'settings.manage' },
   { id: 'resourceAlerts', cat: 'alerte', titleKey: 'settings.alerts.title', hintKey: 'settings.alerts.hint',
     keywords: 'cpu ram memory disk threshold load alerts prag memorie resurse', perm: 'settings.manage' },
   // ── Backup ──

@@ -18,7 +18,7 @@ import time
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
-from . import audit, authz, db, email_alerts, mqttevents, mqtthold, mqttlink, mqttqueue, security, stepup
+from . import audit, authz, db, email_alerts, mqttevents, mqtthold, mqttlink, mqttqueue, security, stepup, syshealth
 from .errors import ApiError
 
 log = logging.getLogger("webterm")
@@ -133,6 +133,14 @@ async def _route_json() -> dict:
     cfg["status"] = mqttlink.LINK.status()
     cfg["hold"] = mqtthold.public_state()
     cfg["handoffs"] = await _handoffs_json()
+    # alerts.mqtt exact cum îl vede System health (acelaşi cod, nu o copie în browser): motivul afişat
+    try:
+        res = await syshealth.c_mqtt()
+        cfg["health"] = ({"severity": res.severity, "key": res.key, "params": res.params, "rec": res.rec}
+                         if res is not None else None)
+    except Exception as e:                        # noqa: BLE001 — cardul arată „necunoscut”, nu tace
+        log.warning("mqtt: alerts.mqtt could not be evaluated for Settings (%s)", type(e).__name__)
+        cfg["health"] = {"severity": "unknown", "key": "", "params": {}, "rec": ""}
     return cfg
 
 
@@ -246,7 +254,7 @@ def _handoff_stmt(old_route, mqtt_id, cur_rev, now) -> tuple:
         pw = None if old_route.managed_error else mqttlink._password_of(old_route)
         if pw is None:
             state, code, finished = "failed", "no_credentials", now
-            old_url, old_ca = "mqtts://%s:%d" % (host, port), None
+            old_url, old_ca = "mqtts://%s:%d" % ("[%s]" % host if ":" in host else host, port), None
         else:
             u_enc = security.encrypt_secret(old_route.username) if old_route.username else None
             p_enc = security.encrypt_secret(pw) if pw else None

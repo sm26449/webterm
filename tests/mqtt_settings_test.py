@@ -298,6 +298,23 @@ async def managed_tests(owner, admin):
         row = await db.fetchone("SELECT source, managed_dest FROM mqtt_broker WHERE id=1")
         C("…and the new route is stored, managed_dest cleared", row["source"] == "stored" and row["managed_dest"] is None,
           dict(row))
+        # ── fişierele dispărute, apoi o mutare: credenţialul vechi e pierdut → failed / no_credentials ──
+        await reset_route()
+        await db.set_setting(mqtthold.K_ID, mid)
+        r = await owner.post("/api/settings/mqtt", json=body(source="managed", enabled=True))
+        g = r.json()
+        ca_path = os.path.join(cdir, "ca.pem")
+        ca_keep = read(ca_path)
+        os.unlink(ca_path)
+        r = await owner.post("/api/settings/mqtt", json=body(rev=g["rev"], source="stored", enabled=True,
+                                                             url="mqtts://external.example.org", username="es"))
+        h = await db.fetchone("SELECT * FROM mqtt_handoff ORDER BY created_at DESC LIMIT 1")
+        C("managed files gone, then a move: the saved destination is recorded failed / no_credentials, no credential",
+          r.status_code == 200 and h is not None and h["state"] == "failed" and h["code"] == "no_credentials"
+          and h["old_url"] == "mqtts://mosquitto:8883" and h["old_password_encrypted"] is None
+          and await mqttlink.pending_handoff() is None, (r.status_code, h and dict(h)))
+        with open(ca_path, "w") as f:
+            f.write(ca_keep + "\n")
     finally:
         mqttlink.MANAGED_DIR = real_dir
         await reset_route()

@@ -118,6 +118,12 @@ echo "── rotation: --rotate, broker restart, the app follows the managed fil
 prov --rotate >/dev/null 2>&1 && ok "mqtt-provision --rotate" || no "mqtt-provision --rotate"
 docker restart $B >/dev/null
 SHA0=$(sha)                              # rotaţia a rescris fişierul; de acum nu-l mai scrie nimeni
+# volumul de date: scriibil de 1883 fără niciun chown (un volum nou ia proprietarul din imagine) —
+# la oprire brokerul îşi salvează baza de date persistentă acolo
+if docker run --rm --network none --entrypoint sh -v "$VOL:/d:ro" "$MOSQ" -c 'test -s /d/mosquitto.db' \
+   && ! docker logs $B 2>&1 | grep -qi 'error saving'; then
+  ok "the broker's data volume is writable by uid 1883 (mosquitto.db saved at the restart)"
+else no "the broker could not save its persistence database"; fi
 docker network connect $NX "$(docker create --network $NC --user 0:0 --entrypoint python3 \
   -v "$REPO/scripts/mqtt-gate.py:/gate.py:ro" -v "$WORK/secrets:/p:ro" --name wtci-mqtt-driver "$IMG" /gate.py after-rotate)"
 docker start -a wtci-mqtt-driver && ok "the app reconnects with the rotated credential" || no "after rotation"

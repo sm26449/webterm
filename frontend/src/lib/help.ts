@@ -23,6 +23,8 @@ export const HELP = {
   askNewSession: { doc: 'docs/FEATURES.md#turning-the-launcher-off' },
   smtp: { doc: 'docs/ALERTS.md#events' },
   webhook: { doc: 'docs/ALERTS.md#channels-email-and-webhook' },
+  // 3.9: publicarea evenimentelor pe MQTT (Setări → Alert delivery → Event publishing)
+  mqtt: { doc: 'docs/ALERTS.md#event-publishing-mqtt' },
   resourceAlerts: { doc: 'docs/ALERTS.md#resource-thresholds' },
   alertPrefs: { doc: 'docs/ALERTS.md#in-app-history-and-per-event-preferences' },
   taskNotify: { doc: 'docs/ALERTS.md#task-notifications' },
