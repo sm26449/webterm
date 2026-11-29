@@ -346,6 +346,49 @@ async def main():
               g9.closed == 4403 and bool(g9.msgs("revoked")) and after == before, (g9.closed, before, after))
         t_g9.cancel()
 
+        # ── 10. review 3.9.1 (L1): dreptul emitentului, la deschiderea WS şi în bucla de revalidare ──
+        from app import authz
+        sharer = await db.execute("INSERT INTO users(email, password_hash, created) VALUES(?,?,?)",
+                                  "sharer@x.co", security.hash_password("parolabuna1"), time.time())
+        op_rid = (await db.fetchone("SELECT id FROM roles WHERE key='operator'"))["id"]
+
+        async def bind_op():
+            await db.execute("INSERT INTO role_bindings(user_id, role_id, scope_kind, scope_value, source, created)"
+                             " VALUES(?,?,'all','','manual',?)", sharer, op_rid, time.time())
+            authz.bump_epoch()
+
+        async def share_by_sharer(sid):
+            t = security.new_token()
+            await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_writable=0, share_by=?,"
+                             " share_by_id=? WHERE id=?", security.sha256_hex(t), time.time() + 3600,
+                             "sharer@x.co", sharer, sid)
+            return t
+        # (a) la deschidere: emitentul FĂRĂ drept → refuzat înainte de accept
+        ltok = await share_by_sharer(sid2)
+        g10 = FakeWS(None)
+        await api.shared_ws(g10, ltok)
+        check("L1: WS deschis pe un link al cuiva FĂRĂ share.live → 4404, fără accept",
+              g10.closed == 4404 and not g10.accepted, (g10.closed, g10.accepted))
+        # (b) în bucla de revalidare: dreptul retras DUPĂ ataşare → invitatul primeşte revoked
+        await bind_op()
+        ltok = await share_by_sharer(sid2)
+        old_rv = security.WS_REVALIDATE_SECS
+        security.WS_REVALIDATE_SECS = 0.05
+        try:
+            g11 = FakeWS(None)
+            t_g11 = start(api.shared_ws(g11, ltok))
+            await settle(lambda: g11.accepted and any('"init"' in x for x in g11.texts))
+            await asyncio.sleep(0.15)
+            check("L1: cât emitentul are dreptul, invitatul rămâne", g11.closed is None, g11.closed)
+            await db.execute("DELETE FROM role_bindings WHERE user_id=?", sharer)
+            authz.bump_epoch()
+            await settle(lambda: g11.closed is not None)
+            check("L1: dreptul retras → revalidarea îl scoate (4403 + revoked)",
+                  g11.closed == 4403 and bool(g11.msgs("revoked")), (g11.closed, g11.texts[-2:]))
+            t_g11.cancel()
+        finally:
+            security.WS_REVALIDATE_SECS = old_rv
+
     for t in TASKS:
         if not t.done():
             t.cancel()
