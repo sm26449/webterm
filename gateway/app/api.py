@@ -6673,14 +6673,18 @@ async def _fresh_user(user):
 async def _ws_access(user_id: int, row) -> str:
     """Ce poate contul pe sesiunea asta (3.6, §A.6.4 + Q5): 'rw' | 'ro' | 'replay' | 'none' |
     'hidden'. `hidden` = hostul nu e vizibil (răspunsul e identic cu o sesiune inexistentă).
-      · rw     — `session.open` ŞI (sesiunea e a ta / pre-3.6 / ai `session.manage`)
+      · rw     — `session.open` ŞI (sesiunea e a ta / ai `session.manage`); una fără autor
+                 (adoptată de la agent, pre-3.6) cere `session.manage` (audit 2026-11-29)
       · ro     — sesiune VIE, cu `session.watch` (sau `session.open` pe sesiunea altcuiva)
       · replay — sesiune ÎNCHISĂ, cu `recording.view`"""
     have = await authz.perms_on(await authz.grants_for_user(user_id), row["host_id"])
     if "host.view" not in have:
         return "hidden"
     live = row["state"] in ("creating", "live")
-    mine = row["created_by_id"] is None or row["created_by_id"] == user_id
+    # O sesiune fără autor nu e „a tuturor": autorul real nu e cunoscut (adoptată de la agent după
+    # o restaurare / alt gateway, sau pre-3.6). Controlul implicit l-ar fi primit oricine cu
+    # `session.open` pe host; acum doar `session.manage`, până se ştie un autor.
+    mine = row["created_by_id"] is not None and row["created_by_id"] == user_id
     # 3.6.7 (security review F4): a certificate-renewal terminal runs `sudo` on the gateway host.
     # Only the Owner who opened it may type there — not an Admin with session.manage, who could
     # otherwise type into it right after the Owner entered the sudo password. Others may watch.

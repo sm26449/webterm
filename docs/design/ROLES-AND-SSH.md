@@ -1237,7 +1237,9 @@ the code is right and the reason is here.
 **Stricter than the text (fail-closed choices)**
 
 - Session control: rename, kill, delete **and reconnect** need `session.open` plus own session
-  (or pre-3.6 `NULL`) or `session.manage`.
+  or `session.manage`. A session with no recorded creator (pre-3.6, or adopted from an agent
+  after a restore) belongs to nobody: typing into it and controlling it need `session.manage`
+  (since 3.9.1; before, anyone with `session.open` could).
 - `POST /api/hosts/test` with `host_id` uses that host's stored credential, so it also needs
   `host.edit` on it (besides `hosts.create`, and `forward.manage` on a jump `via`).
 - `POST /api/history` without a host needs `session.open` on at least one host.

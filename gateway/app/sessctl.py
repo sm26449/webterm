@@ -13,11 +13,12 @@ from . import authz, db
 async def require_session_control(request, sid: str, user) -> None:
     """Mutaţiile pe o sesiune (titlu, kill, ştergere, reconectare): `session.open` (verificat de
     rută) + sesiunea e a ta — sau ai `session.manage` pe host (Q5: Operatorii urmăresc sesiunile
-    altora, dar nu le controlează)."""
+    altora, dar nu le controlează). O sesiune fără autor cere `session.manage`."""
     row = await db.fetchone("SELECT host_id, created_by_id FROM sessions WHERE id=?", sid)
     if not row:
         return                                    # handlerul răspunde cu 404-ul lui
-    if row["created_by_id"] is None or row["created_by_id"] == user["id"]:
+    # fără autor (adoptată / pre-3.6) = a nimănui, nu a oricui: cere session.manage (audit 2026-11-29)
+    if row["created_by_id"] is not None and row["created_by_id"] == user["id"]:
         return
     have = await authz.require_on(request, row["host_id"], "session.open", "sid")
     if "session.manage" not in have:

@@ -369,6 +369,15 @@ async def main():
     srow = await db.fetchone("SELECT * FROM sessions WHERE id=?", gsid)
     check("L1: sesiunea lui vie nu devine rw pentru altcineva (nu redevine „a tuturor”)",
           await api._ws_access(new_id, srow) == "ro" and srow["created_by_id"] == -gone)
+    # audit 2026-11-29 (Low): o sesiune FĂRĂ autor (adoptată de la agent) nu e „a oricui"
+    asid = await U.add_session(prod, state="live", created_by=None)
+    arow = await db.fetchone("SELECT * FROM sessions WHERE id=?", asid)
+    check("sesiune adoptată (fără autor): un Operator doar o urmăreşte (ro), nu o controlează",
+          await api._ws_access(new_id, arow) == "ro")
+    owner_id = (await db.fetchone("SELECT id FROM users WHERE email=?", U.OWNER_EMAIL))["id"]
+    check("…cu session.manage (Owner) → rw", await api._ws_access(owner_id, arow) == "rw")
+    r = await nb.patch(f"/api/sessions/{asid}", json={"title": "x"})
+    check("…redenumirea de către Operator → 403 (require_session_control)", r.status_code == 403, r.text[:120])
     h = await db.fetchone("SELECT user_id FROM command_history WHERE command='gone-cmd'")
     check("L1: istoricul păstrează id-ul negat", h["user_id"] == -gone)
     floor = await db.fetchone("SELECT value FROM app_settings WHERE key='user_id_floor'")

@@ -10,6 +10,10 @@ back.
 ## [Unreleased]
 
 ### Security
+- **A terminal session with no known owner is no longer anyone's to control.** Sessions adopted
+  from a running agent (for example after a restore) or opened before 3.6 have no recorded
+  creator, and anyone allowed to open terminals on that host could type into, rename or kill
+  them. They now need *manage sessions*; others can still watch.
 - **An account without any role can no longer write to the shared snippet library.** A snippet is
   a command someone else will run, yet any signed-in account could add one. Creating, editing or
   deleting a snippet now needs access to a terminal somewhere (*open sessions* on a host) or
