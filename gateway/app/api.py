@@ -6446,10 +6446,15 @@ async def _guest_admit_ok(snap, sid: str, token_hash: str) -> bool:
 
 
 async def _guest_still_valid(sid: str, token_hash: str) -> bool:
-    """Linkul live încă există, n-a expirat şi emitentul încă are dreptul (INV-05)."""
-    r = await db.fetchone("SELECT * FROM sessions WHERE id=? AND share_token=? AND share_expires > ?",
-                          sid, token_hash, time.time())
-    return r is not None and await shares.live_share_issuer_ok(r)
+    """Linkul live încă există, n-a expirat şi emitentul încă are dreptul (INV-05). Ordinea contează
+    (review 3.9.1, L2): verificările emitentului (grant-uri, sesiunea web) întâi, citirea TOKENULUI
+    ultima — e ultimul await înainte de `clients.add`, deci o revocare comisă în timpul celorlalte
+    verificări se vede aici, nu trece pe lângă."""
+    r = await db.fetchone("SELECT * FROM sessions WHERE id=?", sid)
+    if r is None or not await shares.live_share_issuer_ok(r):
+        return False
+    return await db.fetchone("SELECT 1 FROM sessions WHERE id=? AND share_token=? AND share_expires > ?",
+                             sid, token_hash, time.time()) is not None
 
 
 @router.websocket("/ws/shared/{token}")

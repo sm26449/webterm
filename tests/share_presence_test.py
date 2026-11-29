@@ -346,6 +346,32 @@ async def main():
               g9.closed == 4403 and bool(g9.msgs("revoked")) and after == before, (g9.closed, before, after))
         t_g9.cancel()
 
+        # ── 9b. review 3.9.1 (L2): revocare în timpul verificării emitentului de dinaintea intrării ──
+        rtok2 = await share(sid2, writable=0)
+        hub2 = core.hubs.get(sid2)
+        before2 = len([x for x in hub2.clients if not x.is_owner]) if hub2 else 0
+        from app import shares as shares_mod
+        real_ok = shares_mod.live_share_issuer_ok
+        calls = {"n": 0}
+
+        async def revoking_ok(row):
+            calls["n"] += 1
+            if calls["n"] == 2:          # a doua verificare = cea de imediat înainte de `clients.add`
+                await db.execute("UPDATE sessions SET share_token=NULL, share_expires=NULL WHERE id=?", sid2)
+            return await real_ok(row)
+        shares_mod.live_share_issuer_ok = revoking_ok
+        try:
+            g9b = FakeWS(None)
+            t_g9b = start(api.shared_ws(g9b, rtok2))
+            await settle(lambda: g9b.closed is not None)
+        finally:
+            shares_mod.live_share_issuer_ok = real_ok
+        hub2 = core.hubs.get(sid2)
+        after2 = len([x for x in hub2.clients if not x.is_owner]) if hub2 else 0
+        check("L2: revocat în timpul verificării emitentului → citirea tokenului (ultima) îl prinde",
+              g9b.closed == 4403 and after2 == before2 and calls["n"] >= 2, (g9b.closed, before2, after2, calls))
+        t_g9b.cancel()
+
         # ── 10. review 3.9.1 (L1): dreptul emitentului, la deschiderea WS şi în bucla de revalidare ──
         from app import authz
         sharer = await db.execute("INSERT INTO users(email, password_hash, created) VALUES(?,?,?)",
