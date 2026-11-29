@@ -141,6 +141,14 @@ jobs:
           set -o pipefail
           scripts/run-tests.sh ci 2>&1 | tee /tmp/unit.log || {
             grep -E 'FAILED|^  FAIL' /tmp/unit.log | head -10 | sed 's/^ */::warning title=unit tests::/'
+            # 3.9.0: o suită care moare cu excepţie (fără „  FAIL") nu apărea în adnotări deloc —
+            # numim suitele picate şi ultimele lor rânduri (logul jobului cere autentificare)
+            s=$(grep 'RUN-TESTS-SUMMARY' /tmp/unit.log | tail -1)
+            echo "::warning title=unit summary::$s"
+            for t in ${s#*:}; do
+              awk -v t="──────── $t ────────" '$0==t{f=1;next} /^──────── /{f=0} f' /tmp/unit.log \
+                | grep -v '^\s*$' | tail -6 | tr -d '\r' | sed "s/^/::warning title=$t::/"
+            done
             exit 1; }
 
   build:
