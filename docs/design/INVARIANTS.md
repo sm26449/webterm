@@ -415,7 +415,7 @@ snapshots and the boot; session recordings are encrypted only when the operator 
 
 **Rule** (event publishing over MQTT, [EVENT-PUBLISHING.md](EVENT-PUBLISHING.md) §12.3; phase 1
 of §18 enforces the hold and the connection gate, phase 2 the snapshot and the retirement handoff,
-phase 3 the event payloads).
+phase 3 the event payloads and the queue).
 - A restored or moved instance (a restore receipt, another installation id or origin) does not
   connect to the broker until an Owner, after re-auth, confirms it replaces the original or
   declares it a copy (new deployment id, publishing off). Every boot re-derives the hold from the
@@ -441,9 +441,14 @@ phase 3 the event payloads).
   observation and nothing dropped by the bounds; `unknown` never closes anything; nothing
   previously published is replayed to the broker. Every incarnation is committed to the lineage
   (FULL) before this process's first connect; a failed commit means no connection.
-- *Phase 3 (phase 1 publishes only status and `events/test`, built from fixed fields):* payloads
-  carry only allowlisted typed fields, gated before rendering: never a secret,
-  credential, remote error text or terminal content.
+- Payloads (events, status, links) carry only the allowlisted typed fields of their kind, built
+  from typed producer arguments (never the email text), gated by the metadata switches before
+  title, link and fields are rendered (account emails and client IPs off by default, host names
+  on): never a secret, credential, remote error text, raw User-Agent or terminal content; the
+  scrub over the encoded payload refuses a payload otherwise. An event is captured independently
+  of per-user preferences, rendered at send time under the current switches, bound to the
+  destination it was captured for (a move drops it, nothing is queued while held, disabled or in
+  collision) and retried with the same `eid` and never past its 24 h expiry.
 - A second writer on the same deployment id is not prevented. It is detected only where it is
   observed: by the broker (client-id takeover, or a client id the account may not use) or by a
   consumer (an incarnation that does not supersede its authority). Out of scope: an identical
@@ -451,5 +456,5 @@ phase 3 the event payloads).
   route (persisted, cleared only by an Owner's Reconnect or a route change; a latch that cannot be
   stored still stops reconnecting in the running process).
 
-**Enforced in**: `mqttlink.py` `_may_connect`, `Link._connect`, `test_publish`, `clear_collision`, `_latch`, `_handoff_step`, `_retire`, `_snapshot_tick`, `_lineage`; `mqtthold.py` `derive`, `decide`, `ensure_identity`, `Writer`, `PRUNE_HANDOFFS_SQL`; `mqttevents.py` `observe`, `refresh`, `_sweep`, `_pass_ok`, `build`, `ensure_incarnation`, `supersedes`; `backup_api.py` `observe_backup_records`; `backup.py` `write_receipt`, `_legacy_apply_id`, `read_receipt`; `keys.py` `RESTORE_META_NAMES`; `mqtt_api.py` `save_mqtt`, `decide_hold`, `reconnect_mqtt`, `dismiss_retired`; `main.py` `lifespan`.
+**Enforced in**: `mqttlink.py` `_may_connect`, `Link._connect`, `test_publish`, `clear_collision`, `_latch`, `_handoff_step`, `_retire`, `_snapshot_tick`, `_lineage`; `mqtthold.py` `derive`, `decide`, `ensure_identity`, `Writer`, `PRUNE_HANDOFFS_SQL`; `mqttevents.py` `observe`, `refresh`, `_sweep`, `_pass_ok`, `build`, `ensure_incarnation`, `supersedes`; `backup_api.py` `observe_backup_records`; `backup.py` `write_receipt`, `_legacy_apply_id`, `read_receipt`; `keys.py` `RESTORE_META_NAMES`; `mqtt_api.py` `save_mqtt`, `decide_hold`, `reconnect_mqtt`, `dismiss_retired`; `main.py` `lifespan`; `mqttqueue.py` `dispatch`, `fields_of`, `render`, `capture`, `bind`, `take`, `requeue`; `email_alerts.py` `_fire`; `mqttlink.py` `_events_tick`, `_bind_queue`, `_status_name`.
 **Tests**: `mqtt_events`, `mqtt_link`, `mqtt_contract`, `backup`, `backup_protected`, `boot_keys`.

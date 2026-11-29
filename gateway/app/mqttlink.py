@@ -35,6 +35,7 @@ import asyncio
 import collections
 import hashlib
 import contextlib
+import functools
 import ipaddress
 import json
 import logging
@@ -42,7 +43,6 @@ import os
 import queue
 import random
 import re
-import secrets
 import socket
 import ssl
 import threading
@@ -57,7 +57,7 @@ from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 from paho.mqtt.reasoncodes import ReasonCode
 
-from . import config, db, mqttevents, mqtthold, security
+from . import config, db, mqttevents, mqtthold, mqttqueue, security
 
 log = logging.getLogger("webterm")
 
@@ -398,13 +398,7 @@ def canon(doc) -> bytes:
     return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-
-
-def ulid() -> str:
-    """26 characters: 48-bit ms time + 80 random bits (an event's `eid`, §5.1)."""
-    n = (int(time.time() * 1000) << 80) | secrets.randbits(80)
-    return "".join(_CROCKFORD[(n >> (5 * i)) & 31] for i in range(25, -1, -1))
+ulid = mqttqueue.ulid                   # o singură sursă pentru `eid` (§5.1)
 
 
 def topic(prefix: str, mqtt_id: str, *rest: str) -> str:
@@ -670,6 +664,9 @@ class _Conn:
     close_reason: str = ""
     op_id: str = ""                                    # §11.3: generaţia unei retrageri (op_id, gen, mid)
     snap_fut: asyncio.Future | None = None             # PUBACK-ul snapshot-ului în zbor (cel mult unul)
+    snap_wants: bool = False                           # §8.3: snapshot-ul e datorat şi aşteaptă un loc
+    ev_tokens: float = mqttqueue.SEND_PER_S            # §9: evenimentele ≤ 2/s pe conexiune
+    ev_at: float = 0.0
 
 
 class Link:
@@ -709,6 +706,7 @@ class Link:
         self.handoff_blocked = ""
         self.handoff_blocked_reason = ""
         self.handoff_last = {}
+        self._ev = None
 
     # ── lifecycle ──
     async def start(self) -> None:
@@ -716,6 +714,13 @@ class Link:
         prev = await db.get_setting(K_CLEAN_STOP)
         self.prev_stop_unclean = prev is not None and prev != "1"
         await db.set_setting(K_CLEAN_STOP, "0")
+        self._ev = asyncio.Event()
+        mqttqueue.Q.notify = self._ev.set
+        try:
+            # §9 `shutdown`: pierderile lăsate la oprirea curată de dinainte, doar pentru acelaşi id
+            await mqttqueue.load_losses(await db.get_setting(mqtthold.K_ID) or "")
+        except Exception as e:                    # noqa: BLE001
+            log.warning("mqtt: the saved event losses could not be read (%s)", type(e).__name__)
         self._wake = asyncio.Event()
         self._stopping = False
         self._task = asyncio.create_task(self._run(), name="mqtt-link")
@@ -739,9 +744,18 @@ class Link:
             self._task = None
         conn = self._conn
         if conn is not None and conn.ready and not conn.closed.done():
-            await self._clean_disconnect(conn, "shutdown")
+            end = time.monotonic() + STOP_WAIT
+            # §8.2: evenimentele din coadă pleacă întâi (cel mult jumătate din cele 3 s), apoi
+            # `offline, shutdown` cu ce a rămas
+            await self._drain_events(conn, time.monotonic() + STOP_WAIT / 2)
+            await self._clean_disconnect(conn, "shutdown", wait=max(0.2, end - time.monotonic()))
         if self._conn is not None:
             self._drop(self._conn, "shutdown")
+        mqttqueue.Q.shutdown()
+        try:
+            await mqttqueue.save_losses(await db.get_setting(mqtthold.K_ID) or "")
+        except Exception as e:                    # noqa: BLE001
+            log.warning("mqtt: the event losses could not be saved (%s)", type(e).__name__)
         try:
             await db.set_setting(K_CLEAN_STOP, "1")
         except Exception:                         # noqa: BLE001 — oprirea nu cade pentru un marcaj
@@ -790,6 +804,7 @@ class Link:
             self._takeovers.clear()
             self._takeover_route = new_rev
         self.route_rev = route.rev if route else None
+        await self._bind_queue(route, new_rev)
         # §11.3: o retragere în aşteptare rulează ÎNAINTEA rutei noi, chiar cu publicarea oprită
         try:
             h = await pending_handoff()
@@ -843,6 +858,22 @@ class Link:
         await self._session(conn)
         return 0.0 if self._stopping else self._backoff()
 
+    async def _bind_queue(self, route, new_rev) -> None:
+        """§9: the event queue follows this decision: a destination move drops it (`route_changed`),
+        nothing is queued while disabled, held or in collision."""
+        q = mqttqueue.Q
+        if route is None or not route.enabled:
+            q.bind(None, "disabled")
+            return
+        if not _may_connect()[0]:
+            q.bind(None, "held")
+            return
+        if route.latched() or (self._latch_unsaved is not None and self._latch_unsaved == new_rev):
+            q.bind(None, "collision")
+            return
+        mqtt_id = await db.get_setting(mqtthold.K_ID) or ""
+        q.bind((route.host, route.port, route.prefix, mqtt_id), "open")
+
     async def _lineage(self) -> tuple:
         """§4.2: the new incarnation, committed FULL before the first connect of this process.
         (True, _) = go on; (False, delay) = no connection (held, or the commit failed)."""
@@ -895,7 +926,8 @@ class Link:
             log.error("mqtt: the retirement result could not be committed (%s)", type(e).__name__)
             self._error("handoff_commit")
             return self._backoff()
-        # pasul 3: coada de evenimente legată de ruta veche se aruncă (faza 3) şi generaţia creşte
+        # pasul 3: coada de evenimente legată de ruta veche se aruncă şi generaţia creşte
+        mqttqueue.Q.drop_all("route_changed")
         self._gen += 1
         self.handoff_last = {"op_id": h["op_id"], "state": result, "code": code}
         if result == "failed":
@@ -1242,7 +1274,14 @@ class Link:
         self.state, self.connected_since, self.down_since = "connected", conn.connected_wall, None
         self.last_error = ""
         loop = asyncio.get_running_loop()
-        # ordinea după CONNACK (§8.1): status online → snapshot → (faza 3: evenimente)
+        # §5.3 / §5.4: comutatoarele proaspete înaintea a ce se randează pe conexiunea asta (status,
+        # snapshot, evenimente); dacă nu se pot citi, toate metadatele oprite (fail closed)
+        try:
+            await mqttevents.load_switches()
+        except Exception as e:                    # noqa: BLE001
+            log.warning("mqtt: the publishing switches could not be read (%s); metadata off", type(e).__name__)
+            mqttevents.SWITCHES.update(names=False, emails=False, ips=False)
+        # ordinea după CONNACK (§8.1): status online → snapshot → evenimente
         rc = await self._publish_wait(conn, topic(conn.route.prefix, conn.mqtt_id, "status"),
                                       status_payload(conn.mqtt_id, "online", conn.connected_wall,
                                                      self._status_name(conn.route)),
@@ -1252,11 +1291,17 @@ class Link:
         if rc >= 0x80:
             log.error("mqtt: the broker refused the status publish (reason 0x%02x)", rc)
         self._snapshot_tick(conn, force=True)
+        if self._ev is None:                      # un pas rulat fără start() (teste)
+            self._ev = asyncio.Event()
+        mqttqueue.Q.on_connect()
+        self._events_tick(conn)
         while not self._stopping and not conn.closed.done():
             self._wake.clear()
+            self._ev.clear()
             tick = loop.create_task(asyncio.sleep(1.0))
             wake = loop.create_task(self._wake.wait())
-            done, pending = await asyncio.wait({tick, wake, conn.closed}, return_when=asyncio.FIRST_COMPLETED)
+            evw = loop.create_task(self._ev.wait())
+            done, pending = await asyncio.wait({tick, wake, evw, conn.closed}, return_when=asyncio.FIRST_COMPLETED)
             for t in pending:
                 if t is not conn.closed:
                     t.cancel()
@@ -1272,6 +1317,8 @@ class Link:
             self._tick(conn)
             if not conn.closed.done():
                 self._snapshot_tick(conn)
+            if not conn.closed.done():
+                self._events_tick(conn)
         if conn.connected_at and time.monotonic() - conn.connected_at >= BACKOFF_RESET:
             self._backoff_n = 0
         why = conn.closed.result() if conn.closed.done() else conn.close_reason
@@ -1300,6 +1347,7 @@ class Link:
         retried as such (the next one carries a new seq)."""
         sn = self.snap
         now = time.monotonic()
+        conn.snap_wants = False
         f = conn.snap_fut
         if f is not None:
             if not f.done():
@@ -1347,6 +1395,8 @@ class Link:
             mqttevents.STATE["dirty"] = True      # fără credit acum: la următorul tic
             if why == "too_large":
                 self.snapshot_limit = True
+            elif why == "no_credit":
+                conn.snap_wants = True            # §8.3: următorul loc liber e al snapshot-ului
             return
         mqttevents.next_seq()
         conn.snap_fut = fut
@@ -1354,9 +1404,72 @@ class Link:
                   truncated=b.truncated)
 
     def _status_name(self, route: Route) -> str:
+        if not mqttevents.SWITCHES.get("names"):
+            return ""                             # §5.3: numele oprite → status fără nume
         if route.name:
             return route.name
         return clean_name((urllib.parse.urlsplit(config.PUBLIC_URL).hostname or ""))
+
+    # ── events (§8.3, §9) ──
+    def _events_tick(self, conn: _Conn) -> None:
+        """Sends queued events within the credit (one slot always left for snapshot / status; with
+        Receive Maximum 1 a due snapshot goes first) and ≤ 2/s; each is rendered now, under the
+        current switches, and keeps its eid and its remaining expiry on every retry."""
+        q = mqttqueue.Q
+        if not conn.ready or conn.closed.done() or conn.op_id or self._conn is not conn:
+            return
+        if q.mode != "open" or q.dest != (conn.route.host, conn.route.port, conn.route.prefix, conn.mqtt_id):
+            return                                # ruta conexiunii nu e cea a cozii: nimic nu pleacă aici
+        now = time.monotonic()
+        q.maybe_report(now)
+        conn.ev_tokens = min(mqttqueue.SEND_PER_S, conn.ev_tokens + (now - (conn.ev_at or now)) * mqttqueue.SEND_PER_S)
+        conn.ev_at = now
+        while q.q:
+            if conn.cap == 1 and conn.snap_wants:
+                return                            # §8.3: cu Receive Maximum 1, locul liber e al snapshot-ului
+            if not self._credit(conn, "event") or conn.ev_tokens < 1.0:
+                return
+            e = q.take(now)
+            if e is None:
+                return
+            payload, extra = mqttqueue.render(e, conn.mqtt_id, now=now)
+            if payload is None:
+                q.unsend(e, extra)
+                continue
+            try:
+                t = topic(conn.route.prefix, conn.mqtt_id, "events", e.kind)
+            except ValueError:
+                q.unsend(e, "too_large")
+                continue
+            fut, why = self._publish(conn, t, payload, retain=False, kind="event", expiry=extra)
+            if fut is None:
+                if why == "too_large":
+                    q.unsend(e, "too_large")      # §8.1: peste Maximum Packet Size al brokerului
+                    continue
+                q.requeue(e)
+                return
+            conn.ev_tokens -= 1.0
+            q.sent(e)
+            fut.add_done_callback(functools.partial(self._event_done, e))
+
+    def _event_done(self, e, fut) -> None:
+        try:
+            rc = fut.result()
+        except Exception:                         # noqa: BLE001
+            rc = -1
+        mqttqueue.Q.result(e, rc)
+        # un loc s-a eliberat: bucla sesiunii decide imediat (întâi snapshot-ul datorat, apoi coada)
+        if self._ev is not None and mqttqueue.Q.q:
+            self._ev.set()
+
+    async def _drain_events(self, conn: _Conn, until: float) -> None:
+        """Clean stop: what the budget allows still leaves; the rest is counted `shutdown`."""
+        q = mqttqueue.Q
+        while time.monotonic() < until and not conn.closed.done():
+            self._events_tick(conn)
+            if not q.q and not q.inflight:
+                return
+            await asyncio.sleep(0.05)
 
     # ── publish ──
     def _credit(self, conn: _Conn, kind: str) -> bool:
@@ -1401,10 +1514,10 @@ class Link:
         except asyncio.TimeoutError:
             return -2
 
-    async def _clean_disconnect(self, conn: _Conn, reason: str) -> None:
+    async def _clean_disconnect(self, conn: _Conn, reason: str, wait: float = STOP_WAIT) -> None:
         rc = await self._publish_wait(conn, topic(conn.route.prefix, conn.mqtt_id, "status"),
                                       status_payload(conn.mqtt_id, "offline", reason=reason),
-                                      retain=True, kind="status", wait=STOP_WAIT)
+                                      retain=True, kind="status", wait=wait)
         # fără PUBACK-ul lui offline → 0x04: brokerul publică totuşi Will-ul (§8.2)
         code = 0 if rc in (0x00, 0x10) else 4
         conn.close_reason = reason
@@ -1494,7 +1607,8 @@ class Link:
                              "unknown": self.snap["unknown"], "truncated": self.snap["truncated"],
                              "refused": self.snapshot_refused, "broker_limit": self.snapshot_limit,
                              "families": mqttevents.coverage()},
-                "handoff_blocked": self.handoff_blocked, "handoff_blocked_reason": self.handoff_blocked_reason}
+                "handoff_blocked": self.handoff_blocked, "handoff_blocked_reason": self.handoff_blocked_reason,
+                "events": mqttqueue.Q.status()}
 
 
 async def pending_handoff():
