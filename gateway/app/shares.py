@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 
-from . import authz, core, db, txhub
+from . import authz, core, db, security, txhub
 
 # INV-05 (docs/design/INVARIANTS.md): accesul derivat moare odată cu cel care l-a dat (logout, parolă, rol pierdut).
 async def revoke_all_shares(owner_email: str | None = None,
@@ -158,9 +158,27 @@ async def live_share_issuer_ok(row) -> bool:
     uid = row["share_by_id"] if "share_by_id" in row.keys() else None
     if uid is None or row["host_id"] is None:
         return False
+    # INV-05: linkul moare cu dispozitivul de pe care a fost dat (scos din „Dispozitive", expirat,
+    # idle). Rândurile dinainte de 3.9.1 n-au coloana completată: rămâne doar dreptul emitentului.
+    ws_hash = row["share_by_session"] if "share_by_session" in row.keys() else None
+    if ws_hash and not await security.web_session_hash_valid(ws_hash):
+        return False
     g = await authz.grants_for_user(uid)
     have = await authz.perms_on(g, row["host_id"])
     return "share.live" in have and (not row["share_writable"] or "share.live_write" in have)
+
+
+async def revoke_shares_of_web_sessions(token_hashes) -> None:
+    """Linkurile live date de pe aceste sesiuni web (dispozitive scoase) mor acum, cu invitaţii lor."""
+    for h in {x for x in token_hashes if x}:
+        rows = await db.fetchall("SELECT id FROM sessions WHERE share_token IS NOT NULL AND share_by_session=?", h)
+        for r in rows:
+            async with txhub.revoking(r["id"]):
+                await db.execute("UPDATE sessions SET share_token=NULL, share_expires=NULL,"
+                                 " share_writable=0 WHERE id=?", r["id"])
+            hub = core.hubs.get(r["id"])
+            if hub:
+                await hub.revoke_shares()
 
 
 async def revoke_derived_on_host(host_id: int) -> None:

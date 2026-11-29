@@ -1999,6 +1999,8 @@ async def revoke_web_session(rid: int, request: Request,
     if not row:
         raise ApiError(404, "websession.missing", "no such session")
     await db.execute("DELETE FROM web_sessions WHERE rowid=? AND user_id=?", rid, user["id"])
+    # INV-05: linkurile live date de pe dispozitivul scos mor odată cu el (audit 2026-11-29)
+    await shares.revoke_shares_of_web_sessions([row["token_hash"]])
     # Ca la revoke-others (M3): ferestrele de step-up sunt per (cont, host), nu per dispozitiv,
     # iar biletele de forward supravieţuiesc scoaterii unui singur dispozitiv. Scoţi un dispozitiv
     # suspect → „sudo-ul" lui şi tunelurile lui trebuie să moară şi ele, altfel trăiesc pe al tău.
@@ -2016,8 +2018,11 @@ async def revoke_other_web_sessions(request: Request, user=Depends(security.requ
     n = await db.fetchone(
         "SELECT COUNT(*) c FROM web_sessions WHERE user_id=? AND token_hash!=?",
         user["id"], cur)
+    gone = [r["token_hash"] for r in await db.fetchall(
+        "SELECT token_hash FROM web_sessions WHERE user_id=? AND token_hash!=?", user["id"], cur)]
     await db.execute("DELETE FROM web_sessions WHERE user_id=? AND token_hash!=?",
                      user["id"], cur)
+    await shares.revoke_shares_of_web_sessions(gone)      # INV-05, ca la scoaterea unui dispozitiv
     # Ferestrele de step-up sunt per (cont, host), nu per dispozitiv: dacă scoţi un dispozitiv
     # suspect, „sudo-ul" lui ar supravieţui pe al tău. Le închidem pe toate — costul e o
     # re-verificare cu passkey, exact lucrul pe care oricum îl vrei după aşa o acţiune.

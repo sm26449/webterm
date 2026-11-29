@@ -143,7 +143,9 @@ whoever answers first receives it.
   (`share.live_write` for a writable link). The issuer's right is re-checked at every open and
   every revalidation of a guest's socket, and moving a host to another folder or tags re-evaluates
   every link on it at once (`shares.live_share_issuer_ok`, `revoke_derived_on_host`). A link
-  with no recorded issuer is refused.
+  with no recorded issuer is refused. A link also dies with the device (web session) it was created
+  from: removed under *Devices*, signed out elsewhere, expired or idle (`share_by_session`,
+  `revoke_shares_of_web_sessions`).
 - **Replay links** show a finished recording. They survive logout, but die on a password change,
   account deletion or loss of `share.replay`. Every public open re-checks the issuer's current
   `share.replay` on the recording's host (disabled account, expired role, narrowed scope), so a

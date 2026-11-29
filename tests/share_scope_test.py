@@ -86,6 +86,32 @@ async def main():
     check("live_share_issuer_ok: Operator fără share.live_write pe link cu scriere → False",
           not await shares.live_share_issuer_ok({**dict(row), "share_by_id": op, "share_writable": 1}))
 
+    # ── audit 2026-11-29 (Low): linkul moare cu dispozitivul de pe care a fost dat ──
+    c1, c2 = await U.login("op@x.co"), await U.login("op@x.co")
+    h1 = security.sha256_hex(c1.cookies.get(security.COOKIE_NAME))
+    h2 = security.sha256_hex(c2.cookies.get(security.COOKIE_NAME))
+    tok3 = await _share(sid, op)
+    await db.execute("UPDATE sessions SET share_by_session=? WHERE id=?", h1, sid)
+    r = await anon.get(f"/api/shared/{tok3}")
+    check("link dat de pe dispozitivul 1 → 200", r.status_code == 200, r.text[:120])
+    hub = FakeHub()
+    core.hubs[sid] = hub
+    devs = (await c2.get("/api/account/sessions")).json()
+    other = [d["id"] for d in devs if not d["current"]]
+    r = await c2.delete(f"/api/account/sessions/{other[0]}")
+    check("scoaterea dispozitivului 1 (din dispozitivul 2) → 200", r.status_code == 200, r.text[:120])
+    row = await db.fetchone("SELECT share_token FROM sessions WHERE id=?", sid)
+    check("…linkul dat de pe el e şters şi invitaţii scoşi", row["share_token"] is None and hub.revoked == 1,
+          (dict(row), hub.revoked))
+    tok4 = await _share(sid, op)
+    await db.execute("UPDATE sessions SET share_by_session=? WHERE id=?", h2, sid)
+    await db.execute("UPDATE web_sessions SET expires=? WHERE token_hash=?", time.time() - 1, h2)
+    r = await anon.get(f"/api/shared/{tok4}")
+    check("dispozitivul emitentului expirat → /api/shared 404", r.status_code == 404, r.status_code)
+    core.hubs.pop(sid, None)
+    for cl in (c1, c2):
+        await cl.aclose()
+
     await owner.aclose()
     await anon.aclose()
     return check.summary()

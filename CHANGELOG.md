@@ -10,6 +10,9 @@ back.
 ## [Unreleased]
 
 ### Security
+- **A live share link now ends with the device it was created from.** Removing a device under
+  *Devices*, signing out the other devices, or that device's sign-in expiring left its live links
+  working; they now stop at once, and their guests are disconnected.
 - **A terminal session with no known owner is no longer anyone's to control.** Sessions adopted
   from a running agent (for example after a restore) or opened before 3.6 have no recorded
   creator, and anyone allowed to open terminals on that host could type into, rename or kill

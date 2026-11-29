@@ -620,6 +620,18 @@ async def user_for_token(token: Optional[str]):
     return user
 
 
+async def web_session_hash_valid(token_hash: str) -> bool:
+    """`session_valid`, dar după hash-ul tokenului (ce păstrăm despre o sesiune web): există,
+    n-a expirat absolut şi nici la inactivitate. Fără glisare de `last_seen`."""
+    now = time.time()
+    ws = await db.fetchone("SELECT last_seen FROM web_sessions WHERE token_hash=? AND expires > ?",
+                           token_hash, now)
+    if not ws:
+        return False
+    last = ws["last_seen"]
+    return last is None or now - last <= WEB_SESSION_IDLE
+
+
 async def session_valid(token: Optional[str]) -> bool:
     """Revalidare pentru WS-uri de lungă durată: sesiunea încă există, nu e expirată şi nu e
     idle-expired — FĂRĂ a aluneca `last_seen` (altfel un WS deschis ar ţine sesiunea vie la

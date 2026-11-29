@@ -69,10 +69,10 @@ async def create_share(sid: str, request: Request, body: ShareIn = ShareIn(),
     # necriptat nu mai expune URL-uri de terminal live. URL-ul întors conține token-ul în clar.
     await db.execute(
         "UPDATE sessions SET share_token=?, share_expires=?, share_writable=?,"
-        " share_by=?, share_by_id=?"
+        " share_by=?, share_by_id=?, share_by_session=?"
         " WHERE id=?",
         security.sha256_hex(token), expires, 1 if body.writable else 0,
-        user["email"], user["id"], sid)
+        user["email"], user["id"], security.sha256_hex(request.cookies.get(security.COOKIE_NAME) or ""), sid)
     return {"url": f"{config.PUBLIC_URL}/#/shared/{token}",
             "expires": expires, "writable": bool(body.writable)}
 

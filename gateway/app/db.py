@@ -837,6 +837,9 @@ MIGRATIONS = [
     # 3.7.1 final: doar notificare — `idle_close_after` / `idle_close_gen` rămân (DB-urile rc le au deja,
     # migraţiile sunt doar aditive), dar nimic nu le mai citeşte sau scrie; rezervate pentru 3.8.
     "ALTER TABLE sessions ADD COLUMN idle_close_gen INTEGER",
+    # 3.9.1 (audit 2026-11-29, INV-05): sesiunea WEB (hash-ul cookie-ului) din care s-a creat linkul
+    # live — scoaterea dispozitivului sau expirarea lui omoară şi linkurile date de pe el
+    "ALTER TABLE sessions ADD COLUMN share_by_session TEXT",
 ]
 
 # tabele adăugate ulterior (executeScript de mai sus le creează pe DB-uri noi;
