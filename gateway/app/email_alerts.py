@@ -13,7 +13,7 @@ import ssl
 import time
 from email.message import EmailMessage
 
-from . import alert_history, config, db
+from . import alert_history, config, db, mqttqueue
 
 log = logging.getLogger("webterm")
 
@@ -184,7 +184,7 @@ async def send_account_code(to_email: str, code: str, what: str) -> None:
 
 
 def _fire(subject: str, body: str, kind: str = "system", severity: str = "info",
-          host_id=None, user_id=None, user_email=None, key=None, params=None) -> None:
+          host_id=None, user_id=None, user_email=None, key=None, params=None, mqtt=None) -> None:
     """Send without blocking the handler; swallow any error (best-effort).
 
     3.5.11: înainte de canalul extern, evenimentul se înregistrează în istoricul din aplicaţie
@@ -193,7 +193,22 @@ def _fire(subject: str, body: str, kind: str = "system", severity: str = "info",
 
     3.5.15: `key`/`params` = cheia stabilă a mesajului + parametrii lui, pentru panoul din
     aplicaţie (tradus în limba UI-ului, cheile `alertmsg.<key>.title|details`). Emailul şi
-    webhook-ul rămân pe textul englezesc `subject`/`body`."""
+    webhook-ul rămân pe textul englezesc `subject`/`body`.
+
+    3.9 (EVENT-PUBLISHING.md §5.3, §6.2): `mqtt` = argumentele TIPATE ale evenimentului (niciodată
+    textul emailului sau `params`). Captura în coada MQTT se face AICI, înaintea istoricului şi
+    independent de reuşita lui şi de preferinţele per cont: brokerul e un canal al organizaţiei."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return                              # fără event loop (ex. în teste sincrone) — ignoră
+    # INV-15 (docs/design/INVARIANTS.md): pe fir pleacă doar argumentele tipate, nu subject/body/params.
+    # Doar pe bucla de evenimente (coada nu e thread-safe), ca celelalte canale.
+    try:
+        mqttqueue.capture(kind, key, severity, mqtt)
+    except Exception:                       # noqa: BLE001 — captura nu rupe alerta
+        pass
+
     async def _run():
         try:
             if not await alert_history.record(kind, severity, subject, body, host_id=host_id,
@@ -204,10 +219,7 @@ def _fire(subject: str, body: str, kind: str = "system", severity: str = "info",
             log.warning("in-app alert not recorded (%s): %s", kind, e)
         await _send_external(subject, body)
 
-    try:
-        asyncio.get_running_loop().create_task(_run())
-    except RuntimeError:
-        pass  # fără event loop (ex. în teste sincrone) — ignoră
+    loop.create_task(_run())
 
 
 async def _send_external(subject: str, body: str) -> None:
@@ -281,6 +293,18 @@ def _throttled(key: str, min_interval: float) -> bool:
     return True
 
 
+def _who(user_id, email, ip) -> dict:
+    """Argumentele tipate comune (§6.2): cine şi de unde; porţile §5.3 le aplică mqttqueue la randare."""
+    return {"user_id": user_id if isinstance(user_id, int) and not isinstance(user_id, bool) else 0,
+            "email": email or "", "ip": ip or ""}
+
+
+def _ua(user_agent) -> dict:
+    """Doar enumerările clasificatorului local, niciodată User-Agent-ul brut (§5.2)."""
+    b, o = mqttqueue.ua_class(user_agent)
+    return {"browser": b, "os": o}
+
+
 def notify_lockout(ip: str, fails: int) -> None:
     """An IP was just blocked. At most one alert per IP every 15 min."""
     if not _throttled(f"lock:{ip}", 900):
@@ -289,7 +313,7 @@ def notify_lockout(ip: str, fails: int) -> None:
           f"IP {ip} was temporarily blocked after {fails} failed authentication "
           f"attempts.\n\nIf this was not you, someone is trying to guess your "
           f"password — but access is blocked.", kind="lockout", severity="warning",
-          key="lockout", params={"ip": ip, "fails": fails})
+          key="lockout", params={"ip": ip, "fails": fails}, mqtt={"fails": fails, "ip": ip})
 
 
 def notify_agent_relocation(host_name: str, instance_short: str, host_id=None) -> None:
@@ -304,7 +328,9 @@ def notify_agent_relocation(host_name: str, instance_short: str, host_id=None) -
           f"If you are NOT reinstalling the host: someone has the agent's token and is trying "
           f"to use it elsewhere. Check the host; revoke or reinstall the agent if needed.",
           kind="agent_relocation", severity="critical", host_id=host_id,
-          key="agent_relocation", params={"host": host_name, "instance": instance_short})
+          key="agent_relocation", params={"host": host_name, "instance": instance_short},
+          mqtt={"host_id": host_id, "host": host_name,
+                "agent_instance": "" if str(instance_short).startswith("<") else instance_short})
 
 
 def notify_agent_ip_change(host_name: str, old_ip: str, new_ip: str, host_id=None) -> None:
@@ -317,7 +343,8 @@ def notify_agent_ip_change(host_name: str, old_ip: str, new_ip: str, host_id=Non
           f"New: {new_ip}\nPrevious: {old_ip}\n\n"
           f"Normal after a reboot or a network change. If the host has a fixed IP you did not touch, "
           f"it is worth a look.", kind="agent_ip_change", severity="info", host_id=host_id,
-          key="agent_ip_change", params={"host": host_name, "new_ip": new_ip, "old_ip": old_ip})
+          key="agent_ip_change", params={"host": host_name, "new_ip": new_ip, "old_ip": old_ip},
+          mqtt={"host_id": host_id, "host": host_name, "old_ip": old_ip, "new_ip": new_ip})
 
 
 def notify_new_login(ip: str, user_agent: str, email: str, user_id=None) -> None:
@@ -328,10 +355,12 @@ def notify_new_login(ip: str, user_agent: str, email: str, user_id=None) -> None
           f"If this was not you, change the password immediately and review the active "
           f"sessions in settings.", kind="new_login", severity="warning",
           user_id=user_id, user_email=email,
-          key="new_login", params={"email": email, "ip": ip, "browser": user_agent or ""})
+          key="new_login", params={"email": email, "ip": ip, "browser": user_agent or ""},
+          mqtt=dict(_who(user_id, email, ip), **_ua(user_agent)))
 
 
-def notify_session_attach(title: str, ip: str, user_agent: str, email: str, user_id=None) -> None:
+def notify_session_attach(title: str, ip: str, user_agent: str, email: str, user_id=None,
+                          host_id=None, host_name: str = "") -> None:
     """Cineva s-a ataşat la o sesiune VIE de pe un IP nemaivăzut la un login al contului.
     Throttled per IP: dacă deschizi cinci taburi de pe acelaşi loc nou, primeşti un mesaj, nu
     cinci. Ataşările de pe locuri cunoscute nu trimit nimic — altfel alerta devine zgomot şi
@@ -346,7 +375,8 @@ def notify_session_attach(title: str, ip: str, user_agent: str, email: str, user
           f"the password — the browser session behind it stays valid until you do.",
           kind="session_attach", severity="warning", user_id=user_id, user_email=email,
           key="session_attach",
-          params={"email": email, "session": title or "", "ip": ip, "browser": user_agent or ""})
+          params={"email": email, "session": title or "", "ip": ip, "browser": user_agent or ""},
+          mqtt=dict(_who(user_id, email, ip), host_id=host_id, host=host_name, **_ua(user_agent)))
 
 
 def notify_security_change(what: str, ip: str, email: str, fleet: bool = False,
@@ -374,10 +404,11 @@ def notify_security_change(what: str, ip: str, email: str, fleet: bool = False,
           f"{frame}\nIP: {ip}\n\n{tail}",
           kind="admin_change" if fleet else "account_change", severity=severity,
           host_id=host_id, user_id=None if fleet else user_id, user_email=None if fleet else email,
-          key="security_change", params=params)
+          key="security_change", params=params,
+          mqtt=dict(_who(user_id, "" if no_account else email, ip), what_key=what_key))
 
 
-def notify_host_key_changed(host_name: str, detail: str, host_id=None) -> None:
+def notify_host_key_changed(host_name: str, detail: str, host_id=None, fingerprint: str = "") -> None:
     """Host-key-ul unei ţinte SSH (direct sau jump) NU se potriveşte cu cel pinat — ori s-a
     re-provizionat legitim, ori e un MITM activ. Conexiunea a fost REFUZATĂ. Semnal puternic,
     throttle per host (15 min) ca un atacator care reîncearcă să nu inunde."""
@@ -388,11 +419,12 @@ def notify_host_key_changed(host_name: str, detail: str, host_id=None) -> None:
           f"was REFUSED.\n{detail}\n\nIf you did not re-provision this host, this is a possible "
           f"man-in-the-middle. Verify out-of-band before clearing the pinned key.",
           kind="host_key_changed", severity="critical", host_id=host_id,
-          key="host_key_changed", params={"host": host_name, "detail": detail})
+          key="host_key_changed", params={"host": host_name, "detail": detail},
+          mqtt={"host_id": host_id, "host": host_name, "fingerprint": fingerprint})
 
 
 def notify_ssh_key_action(action: str, source: str, target: str, fingerprint: str,
-                          ip: str, email: str, host_id=None) -> None:
+                          ip: str, email: str, host_id=None, source_id=None, user_id=None) -> None:
     """O cheie de deploy a fost pusă/scoasă din authorized_keys pe o ţintă — adică s-a acordat
     sau retras acces SSH DURABIL, care supravieţuieşte revocării cookie-urilor şi chiar opririi
     WebTerm. Fiecare muchie nouă trebuie să fie un eveniment văzut, nu o descoperire la audit.
@@ -405,10 +437,13 @@ def notify_ssh_key_action(action: str, source: str, target: str, fingerprint: st
           kind="ssh_key", severity="warning", host_id=host_id,
           key="ssh_key_revoked" if action.upper() == "REVOKED" else "ssh_key_deployed",
           params={"source": source, "target": target, "fingerprint": fingerprint,
-                  "email": email, "ip": ip})
+                  "email": email, "ip": ip},
+          mqtt={"action": "revoked" if action.upper() == "REVOKED" else "deployed", "source_id": source_id,
+                "source": source, "target_id": host_id, "target": target, "fingerprint": fingerprint,
+                "user_id": user_id, "email": email})
 
 
-def notify_host_enrolled(group_name: str, ip: str, host_id=None) -> None:
+def notify_host_enrolled(group_name: str, source_ip: str, host_id=None) -> None:
     """Un host nou s-a auto-înmatriculat în flotă printr-un token de grup. Înrolarea era un act
     deliberat, per-host, dintr-un browser autentificat; un token de grup o face din afară, deci
     fiecare maşină nouă merită o urmă vizibilă. Throttle per grup (10 min): un rollout de zeci de
@@ -417,11 +452,13 @@ def notify_host_enrolled(group_name: str, ip: str, host_id=None) -> None:
         return
     _fire("A host auto-enrolled into the fleet",
           f"A new host registered itself using the group enrollment token '{group_name}'.\n"
-          f"IP: {ip}\n\n"
+          f"IP: {source_ip}\n\n"
           f"If you are rolling out machines, this is expected (one alert per group per 10 min). "
           f"If not, revoke the token in Settings → the host got its own agent credential and can "
           f"reach the gateway until you remove it.", kind="host_enrolled", severity="warning",
-          host_id=host_id, key="host_enrolled", params={"group": group_name, "ip": ip})
+          host_id=host_id, key="host_enrolled", params={"group": group_name, "ip": source_ip},
+          # §5.3: adresa de la care a venit cererea de înrolare, separată de IP-ul agentului
+          mqtt={"host_id": host_id, "group": group_name, "ip": source_ip})
 
 
 def notify_host_unlocked(host_name: str, ip: str, email: str, host_id=None, user_id=None) -> None:
@@ -437,7 +474,8 @@ def notify_host_unlocked(host_name: str, ip: str, email: str, host_id=None, user
           f"requiring 2FA — is now accessible for a short window. If this was not you, change "
           f"your password and review the active sessions in settings.",
           kind="host_unlocked", severity="info", host_id=host_id, user_id=user_id, user_email=email,
-          key="host_unlocked", params={"email": email, "host": host_name, "ip": ip})
+          key="host_unlocked", params={"email": email, "host": host_name, "ip": ip},
+          mqtt=dict(_who(user_id, email, ip), host_id=host_id, host=host_name))
 
 
 def notify_replay_created(title: str, label: str, hours: int, redact: bool, ip: str,
@@ -455,7 +493,8 @@ def notify_replay_created(title: str, label: str, hours: int, redact: bool, ip: 
           kind="replay_link", severity="warning", user_id=user_id, user_email=email,
           key="replay_created_label" if label else "replay_created",
           params={"email": email, "session": title or "", "label": label or "", "hours": int(hours),
-                  "masking": bool(redact), "ip": ip})
+                  "masking": bool(redact), "ip": ip},
+          mqtt=dict(_who(user_id, email, ip), hours=int(hours), redact=bool(redact)))
 
 
 async def notify_session_idle(user_ids, title: str, host_name: str, host_id, sid: str, days: int,
@@ -499,7 +538,8 @@ def notify_replay_opened(link_id: int, title: str, label: str, ip: str, user_age
           kind="replay_opened", severity="info", user_id=user_id, user_email=email,
           key="replay_opened",
           params={"session": title or "", "link": label or "#%d" % link_id, "ip": ip,
-                  "browser": user_agent or ""})
+                  "browser": user_agent or ""},
+          mqtt={"link_id": link_id, "ip": ip})
 
 
 # ---------------------------------------------------------------------------
@@ -702,10 +742,10 @@ def notify_signing_locked(behind: int) -> None:
           f"Unlock it: Settings → Access & automation → Agent signing key.\n"
           f"Agent updates are signed, and without the key the gateway refuses (correctly) to "
           f"push unsigned code to the hosts.", kind="signing_locked", severity="warning",
-          key="signing_locked", params={"behind": int(behind)})
+          key="signing_locked", params={"behind": int(behind)}, mqtt={"behind": int(behind)})
 
 
-def notify_update_refused(host_id: int, code: str, hint: str) -> None:
+def notify_update_refused(host_id: int, code: str, hint: str, host_name: str = "") -> None:
     """An agent refused a signed update. At most one alert per host every 6h."""
     if not _throttled(f"update_refused:{host_id}", 6 * 3600):
         return
@@ -714,7 +754,8 @@ def notify_update_refused(host_id: int, code: str, hint: str) -> None:
           f"Until this is fixed the host stays on the old agent version — including without the "
           f"security fixes shipped since.", kind="update_refused", severity="warning",
           host_id=host_id, key="update_refused",
-          params={"host_id": host_id, "code": code, "hint": hint})
+          params={"host_id": host_id, "code": code, "hint": hint},
+          mqtt={"host_id": host_id, "host": host_name, "code": mqttqueue.update_code(code)})
 
 
 def notify_backup_failed(provider: str, fails: int, last_ok_ts: float, error: str) -> None:

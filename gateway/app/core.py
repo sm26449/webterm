@@ -3076,6 +3076,15 @@ def _refusal_hint(code: str) -> str:
     return _REFUSAL_HINTS.get(code, "see ~/.webterm/ptyd.log on the host")
 
 
+async def _update_host_name(host_id) -> str:
+    """3.9 (§6.2): `update_refused` poartă numele hostului ca argument tipat; "" dacă nu se poate citi."""
+    try:
+        r = await db.fetchone("SELECT name FROM hosts WHERE id=?", host_id)
+        return (r["name"] or "") if r else ""
+    except Exception:                       # noqa: BLE001
+        return ""
+
+
 # INV-09 (docs/design/INVARIANTS.md): agentul are versiune proprie, semnată; orice edit în ptyd.py = bump + re-semnare + flota.
 async def maybe_upgrade_agent(conn: AgentConnection) -> None:
     expected = agent_expected()
@@ -3123,7 +3132,8 @@ async def maybe_upgrade_agent(conn: AgentConnection) -> None:
             email_alerts.notify_update_refused(
                 conn.host_id, "signature missing",
                 "the image has no agent/ptyd.py.sig — the gateway refuses (correctly) to push "
-                "unsigned code; use an official image or sign it with scripts/sign-agent.py")
+                "unsigned code; use an official image or sign it with scripts/sign-agent.py",
+                host_name=await _update_host_name(conn.host_id))
         return
     content_b64, sig_b64 = payload
     log.info("host %s: agent v%s < v%s, pushing signed update",
@@ -3142,7 +3152,8 @@ async def maybe_upgrade_agent(conn: AgentConnection) -> None:
             await db.execute("UPDATE hosts SET update_blocked=? WHERE id=?", code, conn.host_id)
             log.error("host %s: the agent REFUSED the update (%s)", conn.host_id, code)
             await record_agent_event(conn.host_id, "update_refused", reason=code, detail=hint)
-            email_alerts.notify_update_refused(conn.host_id, code, hint)
+            email_alerts.notify_update_refused(conn.host_id, code, hint,
+                                               host_name=await _update_host_name(conn.host_id))
             return
         # NECONDIŢIONAT, nu gardat de dict-ul din memorie: orice upgrade reporneşte
         # gateway-ul, deci dict-ul e garantat gol exact când fix-ul ajunge la agent. Gardat,
@@ -4892,7 +4903,7 @@ async def _hostkey_mismatch(host_row, holder, err) -> "HostKeyMismatch":
     try:
         email_alerts.notify_host_key_changed(
             host_row["name"], "pinned: %s\noffered: %s\n%s" % (old_fp or "?", new_fp or "?", str(err)[:200]),
-            host_id=host_row["id"])
+            host_id=host_row["id"], fingerprint=new_fp or "")
     except Exception:       # noqa: BLE001 — alerta nu rupe calea
         pass
     return HostKeyMismatch(str(err), old_fp, new_fp)

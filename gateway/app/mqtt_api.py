@@ -253,7 +253,7 @@ async def save_mqtt(body: MqttIn, request: Request, user=Depends(authz.perm('set
         "; the old destination is retired (%s)" % moved if moved else "")
     audit.detail(request, detail)
     email_alerts.notify_security_change("the event publishing (MQTT) settings were changed",
-                                        security.client_ip(request), user["email"], fleet=True,
+                                        security.client_ip(request), user["email"], fleet=True, user_id=user["id"],
                                         what_key="mqtt_changed")
     mqttlink.LINK.kick()
     return await _route_json()
@@ -282,7 +282,7 @@ async def reconnect_mqtt(body: ReconnectIn, request: Request, user=Depends(authz
         raise ApiError(409, "settings.mqttStale", "the settings changed since the page was loaded; reload")
     audit.detail(request, "mqtt: collision latch cleared (route rev %d)" % body.rev)
     email_alerts.notify_security_change("event publishing (MQTT) was reconnected after a client-id collision",
-                                        security.client_ip(request), user["email"], fleet=True,
+                                        security.client_ip(request), user["email"], fleet=True, user_id=user["id"],
                                         what_key="mqtt_reconnect")
     return await _route_json()
 
@@ -311,7 +311,7 @@ async def decide_hold(body: HoldIn, request: Request, user=Depends(authz.perm('s
         body.decision, " (original incarnation given)" if inc else ""))
     email_alerts.notify_security_change("a restored instance was declared %s for event publishing (MQTT)" % (
         "the replacement of the original" if body.decision == "replaces" else "a separate copy"),
-        security.client_ip(request), user["email"], fleet=True, what_key="mqtt_hold_decided",
+        security.client_ip(request), user["email"], fleet=True, user_id=user["id"], what_key="mqtt_hold_decided",
         what_params={"decision": body.decision})
     out = await _route_json()
     out["decision"] = res

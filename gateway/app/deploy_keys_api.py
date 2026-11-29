@@ -316,7 +316,8 @@ async def _dk_deploy_one(key, target_id: int, from_ip: str, confirmed: bool,
             key["id"], target_id, options, line, now, user["email"])
     email_alerts.notify_ssh_key_action("DEPLOYED", source["name"] if source else "?",
                                        target["name"], key["fingerprint"],
-                                       security.client_ip(request), user["email"], host_id=target_id)
+                                       security.client_ip(request), user["email"], host_id=target_id,
+                                       source_id=key["host_id"], user_id=user["id"])
     if request is not None:
         audit.detail(request, "deploy-key %s -> %s" % (key["fingerprint"], target["name"]))
     return {"ok": True, "line": line, "target_user": target["agent_user"] or ""}
@@ -453,7 +454,8 @@ async def deploy_key_revoke(host_id: int, body: DeployKeyIn, request: Request,
         time.time(), key["id"], host_id)
     email_alerts.notify_ssh_key_action("REVOKED", source["name"] if source else "?",
                                        target["name"], key["fingerprint"],
-                                       security.client_ip(request), user["email"], host_id=host_id)
+                                       security.client_ip(request), user["email"], host_id=host_id,
+                                       source_id=key["host_id"], user_id=user["id"])
     return {"ok": True, "removed": "WT_REMOVED" in out}
 
 

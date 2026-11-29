@@ -893,7 +893,7 @@ async def create_user(body: UserIn, request: Request, user=Depends(authz.perm('u
     # un cont nou: cel mai valoros eveniment de securitate. Ajunge pe email ŞI webhook (via
     # _fire) şi în istoricul celor cu security.view, ca oricare schimbare de credenţiale.
     email_alerts.notify_security_change("a new WebTerm account was created (%s)" % email,
-                                        security.client_ip(request), user["email"], fleet=True,
+                                        security.client_ip(request), user["email"], fleet=True, user_id=user["id"],
                                         what_key="account_created", what_params={"account": email})
     return await _users_json(user, grants)
 
@@ -1049,6 +1049,8 @@ async def add_binding(uid: int, body: BindingIn, request: Request,
             except sqlite3.IntegrityError:
                 raise ApiError(409, "authz.bindingExists", "that account already has this role here")
         await _after_access_change(uid)
+    # 3.9: un rol de nivel Owner acordat e semnalul cel mai puternic al grupului (critic, cheie proprie)
+    owner_grant = role.key == "owner" or bool(role.perms & authz.OWNER_ONLY_PERMS)
     role = _role_label(role)
     what = "%s granted %s @ %s%s" % (target["email"], role, authz.scope_label(kind, value),
                                      _expiry_label(expires))
@@ -1056,7 +1058,9 @@ async def add_binding(uid: int, body: BindingIn, request: Request,
     log.warning("role binding added: %s (by %s)", what, user["email"])
     ip = security.client_ip(request)
     email_alerts.notify_security_change("role granted: " + what, ip, user["email"], fleet=True,
-                                        what_key="role_granted",
+                                        user_id=user["id"],
+                                        severity="critical" if owner_grant else "warning",
+                                        what_key="owner_granted" if owner_grant else "role_granted",
                                         what_params={"account": target["email"], "role": role,
                                                      "scope": authz.scope_label(kind, value)})
     email_alerts.notify_security_change("your access changed: " + what, ip, target["email"],
@@ -1121,7 +1125,7 @@ async def remove_binding(uid: int, bid: int, body: ReauthOnly, request: Request,
     log.warning("role binding removed: %s (by %s)", what, user["email"])
     ip = security.client_ip(request)
     scope = authz.scope_label(row["scope_kind"], row["scope_value"])
-    email_alerts.notify_security_change("role removed: " + what, ip, user["email"], fleet=True,
+    email_alerts.notify_security_change("role removed: " + what, ip, user["email"], fleet=True, user_id=user["id"],
                                         what_key="role_removed",
                                         what_params={"account": row["email"],
                                                      "role": rlabel, "scope": scope})
@@ -1373,7 +1377,7 @@ async def create_role(body: RoleIn, request: Request, user=Depends(authz.perm('r
     audit.detail(request, what + (" (shell-equivalent: %s)" % ", ".join(shell) if shell else ""))
     log.warning("%s (by %s)", what, user["email"])
     email_alerts.notify_security_change(what, security.client_ip(request), user["email"],
-                                        fleet=True, what_key="role_created",
+                                        fleet=True, user_id=user["id"], what_key="role_created",
                                         what_params={"role": name, "perms": ", ".join(sorted(perms))})
     out = await authz.roles_json(g)
     out["id"] = rid
@@ -1451,7 +1455,7 @@ async def edit_role(rid: int, body: RoleIn, request: Request,
                               "'%s' (%s) — update .env before the next restart"
                      % (what, len(uids), role.name, ", ".join(cfg_maps)))
     ip = security.client_ip(request)
-    email_alerts.notify_security_change(what, ip, user["email"], fleet=True, what_key="role_changed",
+    email_alerts.notify_security_change(what, ip, user["email"], fleet=True, user_id=user["id"], what_key="role_changed",
                                         what_params={"role": name, "added": ", ".join(added) or "—",
                                                      "removed": ", ".join(removed) or "—",
                                                      "n": len(uids)})
@@ -1491,7 +1495,7 @@ async def delete_role(rid: int, body: ReauthOnly, request: Request,
     audit.detail(request, what)
     log.warning("%s (by %s)", what, user["email"])
     email_alerts.notify_security_change(what, security.client_ip(request), user["email"],
-                                        fleet=True, what_key="role_deleted",
+                                        fleet=True, user_id=user["id"], what_key="role_deleted",
                                         what_params={"role": role.name})
     return await authz.roles_json(g)
 
@@ -1612,7 +1616,7 @@ async def add_oidc_role(body: OidcRoleIn, request: Request,
     log.warning("%s (by %s)", what, user["email"])
     # `*` = FIECARE cont SSO: întotdeauna alertă critică, oricât de mic e rolul
     email_alerts.notify_security_change(what, security.client_ip(request), user["email"],
-                                        fleet=True, what_key="sso_mapping_added",
+                                        fleet=True, user_id=user["id"], what_key="sso_mapping_added",
                                         severity="critical" if grp == ssomap.WILDCARD else "warning",
                                         what_params={"group": grp, "role": _role_label(fresh),
                                                      "scope": authz.scope_label(kind, value)})
@@ -1664,7 +1668,7 @@ async def delete_oidc_role(mid: int, body: ReauthOnly, request: Request,
     audit.detail(request, "%s; %d SSO binding(s) removed" % (what, removed))
     log.warning("%s (by %s; %d SSO binding(s) removed)", what, user["email"], removed)
     ip = security.client_ip(request)
-    email_alerts.notify_security_change(what, ip, user["email"], fleet=True,
+    email_alerts.notify_security_change(what, ip, user["email"], fleet=True, user_id=user["id"],
                                         what_key="sso_mapping_removed",
                                         what_params={"group": row["grp"], "role": _role_label(info),
                                                      "scope": authz.scope_label(row["scope_kind"],
@@ -1715,7 +1719,7 @@ async def scim_token(body: ReauthOnly, request: Request, user=Depends(authz.perm
     audit.detail(request, what)
     log.warning("%s by %s", what, user["email"])
     email_alerts.notify_security_change(what, security.client_ip(request), user["email"],
-                                        fleet=True, severity="critical",
+                                        fleet=True, user_id=user["id"], severity="critical",
                                         what_key="scim_token_rotated" if rotated
                                         else "scim_token_created")
     return dict(await scim.status_json(), token=raw)
@@ -1731,7 +1735,7 @@ async def scim_revoke(body: ReauthOnly, request: Request, user=Depends(authz.per
     audit.detail(request, "SCIM provisioning token revoked")
     log.warning("SCIM provisioning token revoked by %s", user["email"])
     email_alerts.notify_security_change("SCIM provisioning token revoked",
-                                        security.client_ip(request), user["email"], fleet=True,
+                                        security.client_ip(request), user["email"], fleet=True, user_id=user["id"],
                                         what_key="scim_token_revoked")
     return await scim.status_json()
 
@@ -1751,7 +1755,7 @@ async def scim_enabled(body: ScimEnabledIn, request: Request,
     audit.detail(request, what)
     log.warning("%s by %s", what, user["email"])
     email_alerts.notify_security_change(what, security.client_ip(request), user["email"],
-                                        fleet=True, what_key="scim_enabled" if body.enabled
+                                        fleet=True, user_id=user["id"], what_key="scim_enabled" if body.enabled
                                         else "scim_disabled")
     return await scim.status_json()
 
@@ -2004,7 +2008,7 @@ async def create_token(body: TokenIn, request: Request, user=Depends(authz.perm(
     # (email + webhook), la fel ca un passkey nou sau un cont nou.
     email_alerts.notify_security_change(
         "an automation token was created (%s, scopes: %s)" % (name, ",".join(scopes)),
-        security.client_ip(request), user["email"], fleet=True,
+        security.client_ip(request), user["email"], fleet=True, user_id=user["id"],
         what_key="api_token_created", what_params={"name": name, "scopes": ",".join(scopes)})
     # valoarea în clar se întoarce O SINGURĂ DATĂ; în DB stă doar hash-ul
     return {"token": raw, "tokens": await _tokens_json(user, grants)}
@@ -2058,7 +2062,7 @@ async def create_enroll_group(body: EnrollGroupIn, request: Request,
              name, max_uses, days, bool(body.require_2fa), bool(pw), user["email"])
     # un token de grup = o cheie care poate înmatricula hosturi noi în flotă: eveniment de securitate
     email_alerts.notify_security_change("a group enrollment token was created (%s)" % name,
-                                        security.client_ip(request), user["email"], fleet=True,
+                                        security.client_ip(request), user["email"], fleet=True, user_id=user["id"],
                                         what_key="enroll_token_created", what_params={"name": name})
     # valoarea în clar se întoarce O SINGURĂ DATĂ; în DB stă doar hash-ul
     return {"token": raw, "install_command": hostmodel.install_command(raw, pw, group=True),
@@ -6307,6 +6311,16 @@ async def _send_osc133(client, hub, span: Optional[dict]) -> None:
 
 # ── [ws] /ws/shared/{token} — share-link guest websocket ──────────────────────────────────────────
 
+
+async def _host_name(host_id) -> str:
+    """Numele hostului pentru argumentele tipate ale unei alerte (3.9, §6.2); "" dacă nu se poate citi."""
+    try:
+        r = await db.fetchone("SELECT name FROM hosts WHERE id=?", host_id)
+        return (r["name"] or "") if r else ""
+    except Exception:                       # noqa: BLE001 — o alertă nu cade pentru un nume
+        return ""
+
+
 # 4410: sesiunea e închisă chiar acum pentru inactivitate. În 3.7.1 nimic nu se închide automat
 # (`hub.idle_closing` e mereu False), deci refuzul nu apare; rămâne pregătit pentru 3.8.
 IDLE_CLOSING_REASON = "session is being closed for inactivity; reload"
@@ -6470,7 +6484,8 @@ async def shared_ws(ws: WebSocket, token: str):
                            "share attach sid=%s writable=%s agent=%s"
                            % (row["id"], writable, client.user_agent[:60]))
         email_alerts.notify_session_attach(
-            row["title"], client.remote_addr, client.user_agent, row["share_by"] or "")
+            row["title"], client.remote_addr, client.user_agent, row["share_by"] or "",
+            host_id=row["host_id"], host_name=await _host_name(row["host_id"]))
         if start_locked:
             # invitatul NU poate debloca (n-are passkey) — doar aşteaptă re-auth-ul owner-ului.
             # Nu forţăm hub.lock() dintr-un invitat; sweep-ul de idle blochează hub-ul la nivel global.
@@ -6782,7 +6797,7 @@ async def browser_ws(ws: WebSocket, sid: str):
             if not client.known:
                 email_alerts.notify_session_attach(
                     row["title"], client.remote_addr, client.user_agent, user["email"],
-                    user_id=user["id"])
+                    user_id=user["id"], host_id=row["host_id"], host_name=await _host_name(row["host_id"]))
             if start_locked:
                 # alt cont lucrează deja DEBLOCAT pe terminal → blocăm doar acest client (OPEN1): un al
                 # doilea cont fără fereastră nu are voie să închidă terminalul celui care lucrează

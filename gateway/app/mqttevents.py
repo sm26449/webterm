@@ -85,6 +85,7 @@ CERT_STATES = ("expiring", "expiring_soon", "expired", "default", "mismatch")
 CERT_SCOPES = ("main", "forward", "authentik")
 HOST_REASONS = ("silent", "uninstalled")
 _NAME_DROP = re.compile(r"[^A-Za-z0-9 ._:@/+-]")
+_EVKIND_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 
 PROCESS_START = time.monotonic()      # §7.2: perioada de graţie a hosturilor numără de aici
 PROCESS_START_WALL = time.time()
@@ -121,7 +122,7 @@ class _Family:
 
 FAM: dict = {}
 PROVIDERS_FN: dict = {}
-SWITCHES: dict = {"families": {}, "names": True, "emails": False, "ips": False}
+SWITCHES: dict = {"families": {}, "events": {}, "names": True, "emails": False, "ips": False}
 STATE: dict = {"dirty": True, "changed_at": 0.0, "next_age": 0.0}
 _VER = [0]
 _RCACHE: dict = {}                    # family → {subject: ((ver, names, PUBLIC_URL), rendered)}
@@ -133,7 +134,7 @@ def reset_for_tests() -> None:
     FAM.clear()
     for f in FAMILIES:
         FAM[f] = _Family(f)
-    SWITCHES.update(families={}, names=True, emails=False, ips=False)
+    SWITCHES.update(families={}, events={}, names=True, emails=False, ips=False)
     STATE.update(dirty=True, changed_at=0.0, next_age=0.0)
     _RCACHE.clear()
     INC.update(inc=None, seq=0, lineage=[], failed=False)
@@ -275,14 +276,17 @@ async def refresh(family: str) -> bool:
 async def load_switches() -> None:
     """`app_settings.mqtt_kinds` ({family: false} = off) and `mqtt_meta` ({names, emails, ips}).
     An unreadable metadata value fails closed (every name off)."""
-    fam = {}
+    fam, ev = {}, {}
     try:
         raw = await db.get_setting("mqtt_kinds")
         doc = json.loads(raw) if raw else {}
         if isinstance(doc, dict):
             fam = {k: bool(v) for k, v in doc.items() if k in FAMILIES}
+            # faza 3: comutatoarele pe tip de eveniment (§6.2 „Default"); doar valori booleene
+            ev = {k: v for k, v in doc.items()
+                  if k not in FAMILIES and isinstance(v, bool) and isinstance(k, str) and _EVKIND_RE.match(k)}
     except (ValueError, TypeError):
-        fam = {}
+        fam, ev = {}, {}
     meta = {"names": True, "emails": False, "ips": False}
     try:
         raw = await db.get_setting("mqtt_meta")
@@ -296,7 +300,7 @@ async def load_switches() -> None:
         meta = {"names": False, "emails": False, "ips": False}
     if fam != SWITCHES["families"] or any(SWITCHES[k] != v for k, v in meta.items()):
         _mark_dirty()
-    SWITCHES.update(families=fam, **meta)
+    SWITCHES.update(families=fam, events=ev, **meta)
 
 
 async def refresh_all() -> None:
@@ -495,6 +499,11 @@ def _base_link(path: str) -> str:
         return ""
     link = origin + "/#/" + path
     return link if len(link) <= LINK_MAX else ""
+
+
+def base_link(path: str) -> str:
+    """The `link` of a payload: `PUBLIC_URL/#/<path>` while host names are on, else "" (§5.3)."""
+    return _base_link(path)
 
 
 def _render_host(subject: str, o: Obs) -> tuple:

@@ -211,7 +211,7 @@ async def revoke_all_shares(body: RevokeAllSharesIn, request: Request,
     audit.detail(request, "revoked all share links (%d active)" % n)
     log.warning("all share links revoked (%d active) by %s", n, user["email"])
     email_alerts.notify_security_change("all share links were revoked (%d active)" % n,
-                                        security.client_ip(request), user["email"], fleet=True,
+                                        security.client_ip(request), user["email"], fleet=True, user_id=user["id"],
                                         what_key="shares_revoked", what_params={"n": n})
     return {"ok": True, "revoked": n}
 
@@ -1175,7 +1175,8 @@ async def erase_recording(sid: str, body: EraseIn, request: Request,
     audit.detail(request, "recording erased (journal n=%d, %s, attested=%s)" % (res["n"], res["state"], res["attested"]))
     email_alerts.notify_security_change("a recording was erased (session %s)" % sid[:8],
                                         security.client_ip(request), user["email"], fleet=True,
-                                        user_id=user["id"])
+                                        user_id=user["id"], what_key="recording_erased",
+                                        what_params={"session": sid[:8]})
     return res
 
 
@@ -1268,7 +1269,8 @@ async def recover_recording(sid: str, body: RecoveryIn, request: Request,
                  % (sid[:8], date))
     email_alerts.notify_security_change("a recording was recovered without erasure proof (session %s)"
                                         % sid[:8], security.client_ip(request), user["email"],
-                                        fleet=True, user_id=user["id"])
+                                        fleet=True, user_id=user["id"], what_key="recording_recovered",
+                                        what_params={"session": sid[:8]})
     return {"ok": True, "status": "recovery", "kinds": kinds}
 
 
@@ -1295,7 +1297,9 @@ async def _recover_journal(st, sid, reasons, body, request, user):
                  % (sid[:8], diag))
     email_alerts.notify_security_change("a recording was recovered from a damaged erasure journal "
                                         "(session %s, %s)" % (sid[:8], diag), security.client_ip(request),
-                                        user["email"], fleet=True, user_id=user["id"])
+                                        user["email"], fleet=True, user_id=user["id"],
+                                        what_key="recording_recovered_journal",
+                                        what_params={"session": sid[:8], "diag": diag})
     return {"ok": True, "status": "recovery", "kinds": kinds, "reason": "journal:" + diag}
 
 
@@ -1314,7 +1318,8 @@ async def release_recording(sid: str, body: RecoveryIn, request: Request,
     audit.detail(request, "owner recovery: recording %s released to normal access" % sid[:8])
     email_alerts.notify_security_change("a recovered recording was released to normal access (session %s)"
                                         % sid[:8], security.client_ip(request), user["email"],
-                                        fleet=True, user_id=user["id"])
+                                        fleet=True, user_id=user["id"], what_key="recording_released",
+                                        what_params={"session": sid[:8]})
     return {"ok": True, "status": "ok", "kinds": kinds}
 
 
@@ -1372,7 +1377,8 @@ async def retire_continuity_destination(dest_id: str, body: RetireIn, request: R
                                                      "lifted" if lifted else "kept"))
     email_alerts.notify_security_change("an erasure destination was retired from the continuity proof (%s)"
                                         % dest_id[:120], security.client_ip(request), user["email"],
-                                        fleet=True, user_id=user["id"])
+                                        fleet=True, user_id=user["id"], what_key="erasure_dest_retired",
+                                        what_params={"dest": dest_id[:120]})
     return {"ok": True, "required": res["required"], "lifted": bool(lifted)}
 
 
@@ -1417,7 +1423,8 @@ async def resolve_continuity_conflict(body: ResolveIn, request: Request,
                  "rejected; quarantine %s)" % (res["n"], res["rejected"], "lifted" if lifted else "kept"))
     email_alerts.notify_security_change("an erasure-journal conflict was resolved by an Owner (journal n=%d)"
                                         % res["n"], security.client_ip(request), user["email"],
-                                        fleet=True, user_id=user["id"])
+                                        fleet=True, user_id=user["id"], what_key="erasure_conflict_resolved",
+                                        what_params={"n": res["n"]})
     return {"ok": True, "n": res["n"], "rejected": res["rejected"], "lifted": bool(lifted)}
 
 
@@ -1540,5 +1547,6 @@ async def discard_failed_migration(sid: str, body: EraseIn, request: Request,
         sid[:8], res["n"], res["state"], ", ".join("%s=%s" % kv for kv in sorted(res["plaintext"].items()))))
     email_alerts.notify_security_change("a recording's unmigrated plaintext was discarded (session %s)" % sid[:8],
                                         security.client_ip(request), user["email"], fleet=True,
-                                        user_id=user["id"])
+                                        user_id=user["id"], what_key="plaintext_discarded",
+                                        what_params={"session": sid[:8]})
     return res

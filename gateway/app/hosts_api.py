@@ -240,7 +240,7 @@ async def host_hostkey_accept(host_id: int, body: HostKeyAcceptIn, request: Requ
                                   detail="%s → %s by %s" % (old_fp, new_fp, user["email"]))
     email_alerts.notify_security_change(
         "SSH host key re-pinned for host '%s' (%s → %s)" % (row["name"], old_fp, new_fp),
-        security.client_ip(request), user["email"], fleet=True, host_id=host_id,
+        security.client_ip(request), user["email"], fleet=True, user_id=user["id"], host_id=host_id,
         what_key="host_key_repinned", what_params={"host": row["name"], "old_fp": old_fp, "new_fp": new_fp})
     return {"ok": True, "fingerprint": new_fp if new_key else None, "pinned": bool(new_key)}
 
@@ -685,7 +685,7 @@ async def set_crown_jewel(host_id: int, body: CrownJewelIn, request: Request,
                                   if exposure else ""))
     log.warning("%s (by %s)", what, user["email"])
     email_alerts.notify_security_change(what, security.client_ip(request), user["email"],
-                                        fleet=True, what_key="crown_jewel_changed",
+                                        fleet=True, user_id=user["id"], what_key="crown_jewel_changed",
                                         what_params={"host": row["name"] or "",
                                                      "state": "on" if want else "off"})
     return {"ok": True, "crown_jewel": want, "changed": True, "exposure": exposure}
