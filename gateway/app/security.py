@@ -812,6 +812,7 @@ _HARD_WINDOW = 3600.0
 
 _ip_fails: dict = {}       # ip -> [timestamps]
 _ip_locked: dict = {}      # ip -> unlock_epoch
+_ip_fail_accts: dict = {}  # ip -> {cheia contului încercat} (audit 2026-11-29 #2)
 _global_fails: list = []
 
 
@@ -833,11 +834,13 @@ def _prune(now: float) -> None:
     for ip, unlock in list(_ip_locked.items()):
         if unlock <= now:
             _ip_locked.pop(ip, None)
+    for ip in [k for k in _ip_fail_accts if k not in _ip_fails]:
+        _ip_fail_accts.pop(ip, None)
 
 
 def _limits_for(key: str) -> tuple:
-    """(plafon, fereastră) pentru o cheie. Cheile `reauth-hard:` au bugetul lor larg."""
-    if key.startswith("reauth-hard:"):
+    """(plafon, fereastră) pentru o cheie. Cheile `reauth-hard:` / `login-hard:` au bugetul lor larg."""
+    if key.startswith(("reauth-hard:", "login-hard:")):
         return _HARD_MAX_FAILS, _HARD_WINDOW
     return _IP_MAX_FAILS, _FAIL_WINDOW
 
@@ -879,10 +882,14 @@ def _is_real_ip(key: str) -> bool:
         return False
 
 
-def record_login_failure(ip: str) -> tuple:
+def record_login_failure(ip: str, account: Optional[str] = None) -> tuple:
     """Înregistrează un eșec. Returnează (locked_now, fails) — locked_now e True
-    doar la tranziția care declanșează lockout-ul, ca apelantul să poată alerta."""
+    doar la tranziția care declanșează lockout-ul, ca apelantul să poată alerta.
+    `account`: cheia contului încercat (login de pe acest IP), ca un succes pe ALT cont să nu
+    şteargă eşecurile (`record_login_success`)."""
     now = time.time()
+    if account:
+        _ip_fail_accts.setdefault(ip, set()).add(account)
     cap, window = _limits_for(ip)
     fails = [t for t in _ip_fails.get(ip, []) if now - t < window]
     fails.append(now)
@@ -914,7 +921,15 @@ async def apply_global_tarpit(retry: int) -> None:
         await asyncio.sleep(_GLOBAL_TARPIT)
 
 
-def record_login_success(ip: str) -> None:
+def record_login_success(ip: str, account: Optional[str] = None) -> None:
+    """Un login reuşit şterge eşecurile IP-ului DOAR dacă toate erau pe acelaşi cont (omul care
+    a greşit parola şi apoi a nimerit-o). Altfel un cont valid oarecare — chiar fără rol — reseta
+    plafonul per IP după fiecare 4 încercări pe contul VICTIMEI: ghicire nelimitată (audit
+    2026-11-29 #2). `account=None` (apelanţii vechi, chei interne) = comportamentul de dinainte."""
+    tried = _ip_fail_accts.get(ip)
+    if account is not None and tried and not tried <= {account}:
+        return                     # nici scutirea de frâna globală: IP-ul a încercat şi alte conturi
+    _ip_fail_accts.pop(ip, None)
     if _is_real_ip(ip):
         _recent_success[ip] = time.time()
         if len(_recent_success) > 512:

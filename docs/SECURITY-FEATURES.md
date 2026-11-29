@@ -9,7 +9,9 @@ in [THREAT-MODEL.md](THREAT-MODEL.md); reporting a vulnerability: [SECURITY.md](
 Hardened for public exposure: argon2 passwords + passkeys, single-use setup token
 (anti-hijack on first start), brute-force lockout on the real client IP (since 3.5.1,
 X-Forwarded-For is believed only from the proxy named in `WEBTERM_TRUSTED_PROXY_HOSTS` /
-`WEBTERM_TRUSTED_PROXY_CIDRS` — see [CONFIGURATION.md](CONFIGURATION.md)), constant-time login (no account enumeration), `__Host-` HttpOnly/Secure cookie,
+`WEBTERM_TRUSTED_PROXY_CIDRS` — see [CONFIGURATION.md](CONFIGURATION.md); since 3.9.1 also per account,
+from any number of IPs, for both the password and the 2FA code, and a sign-in to another account
+no longer clears an IP's failures), constant-time login (no account enumeration), `__Host-` HttpOnly/Secure cookie,
 Origin check on the WebSocket (anti-CSWSH), CSP + HSTS + anti-clickjacking,
 path-traversal blocked. Since 3.7.0, **agents authenticate with a client certificate** as well as
 their token (mTLS, checked by Traefik in the TLS handshake; per-installation CA; a host that has used

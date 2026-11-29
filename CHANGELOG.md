@@ -10,6 +10,12 @@ back.
 ## [Unreleased]
 
 ### Security
+- **Password guessing is now limited per account, not only per IP.** Any successful sign-in from an
+  IP cleared that IP's failed attempts, so someone with any account (even one without a role) could
+  sign in to it after every few wrong passwords for another account and keep guessing. Failed
+  attempts are now also counted per account, from any number of IPs, for the password and for the
+  2FA code; a success on a different account no longer clears them. The correct password still
+  works during the short lockout, so knowing someone's email is not enough to lock them out.
 - **A compromised agent can no longer run commands on another host through deploy keys.** The
   hostname and user an agent reports were stored as given and later placed in the `ssh` command
   (*Test connection*) and the `~/.ssh/config` block written on the deploy key's source host, so a

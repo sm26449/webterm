@@ -353,6 +353,19 @@ async def login(request: Request, response: Response):
     # auditul se scrie din middleware, DUPĂ răspuns — un login eșuat n-are cookie, deci
     # marcăm aici emailul încercat (altfel jurnalul ar arăta doar „cineva, de la IP-ul X")
     audit.actor(request, creds.email.strip().lower())
+    # Audit 2026-11-29 #2: plafon şi PE CONT, nu doar pe IP. Cheia e hash-ul emailului (existent sau
+    # nu), deci un cont inexistent se comportă identic — fără oracol de existenţă. În lockout-ul
+    # moale parola CORECTĂ încă trece (altfel oricine ştie emailul victimei o ţine afară cu 5
+    # parole greşite); eşecurile de atunci se numără pe plafonul dur (`login-hard:`), iar abia acela
+    # refuză tot. Ca la re-auth (`stepup.verify_reauth_password`).
+    acct = "login:" + security.sha256_hex(creds.email.strip().lower())[:40]
+    acct_hard = "login-hard:" + acct[6:]
+    acct_ok, acct_retry = security.login_allowed(acct)
+    if not acct_ok:
+        hard_ok, hard_retry = security.login_allowed(acct_hard)
+        if not hard_ok:
+            edgeguard.note_web_refusal("login_locked", ip)
+            raise rate_limited(hard_retry)
     await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
     user = await db.fetchone("SELECT * FROM users WHERE email=?",
                              creds.email.strip().lower())
@@ -367,7 +380,8 @@ async def login(request: Request, response: Response):
     if ok and "local_password" in user.keys() and user["local_password"] == 0:
         ok = False      # 3.6.2: contul n-are parolă locală (SSO-only) — nicio parolă nu-l deschide
     if not ok:
-        security.record_login_failure(ip)
+        security.record_login_failure(ip, acct)
+        security.record_login_failure(acct if acct_ok else acct_hard)
         edgeguard.note_web_refusal("login_failed", ip)
         raise ApiError(401, "auth.badCredentials", "wrong email or password")
     # 3.6.11: contul dezactivat (SCIM) — spus DOAR după parola corectă (altfel ar fi un oracol
@@ -381,11 +395,21 @@ async def login(request: Request, response: Response):
         if not creds.totp_code:
             # nu e un eșec (parola era bună): semnalăm clientului să ceară codul
             return {"ok": False, "totp_required": True}
+        # plafonul codului e pe CONT (cine ajunge aici ştie deja parola): IP-uri multe sau un
+        # succes pe alt cont nu-i mai dau încercări în plus la cele 10^6 coduri
+        tkey = "login-totp:%d" % user["id"]
+        t_ok, t_retry = security.login_allowed(tkey)
+        if not t_ok:
+            raise rate_limited(t_retry)
         if not await security.verify_second_factor(user, creds.totp_code):
-            security.record_login_failure(ip)
+            security.record_login_failure(ip, acct)
+            security.record_login_failure(tkey)
             edgeguard.note_web_refusal("login_failed", ip)
             raise ApiError(401, "auth.bad2fa", "wrong 2FA code")
-    security.record_login_success(ip)
+        security.record_login_success(tkey)
+    security.record_login_success(ip, acct)
+    security.record_login_success(acct)
+    security.record_login_success(acct_hard)
     new_device = await security.note_new_login(user, ip, request.headers.get("user-agent", ""))
     await _issue_cookie(response, user["id"], request, new_device,
                         method="password_2fa" if user["totp_enabled"] else "password")
