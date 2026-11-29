@@ -636,8 +636,10 @@ async def ownership_tests():
       all(v in ("health", "cert", "backup", None) for v in fams.values())
       and all(fams[i] == "cert" for i in fams if i.startswith("certs."))
       and all(fams[i] == "backup" for i in fams if i.startswith("backup.")), fams)
-    C("signing.state, agents.update_blocked, update.available and alerts.mqtt are published by no family",
-      all(fams[i] is None for i in ("signing.state", "agents.update_blocked", "update.available", "alerts.mqtt")))
+    C("signing.state, agents.update_blocked, update.available, alerts.mqtt and the agent version checks "
+      "(agents.outdated, agents.python) are published by no family",
+      all(fams[i] is None for i in ("signing.state", "agents.update_blocked", "update.available", "alerts.mqtt",
+                                    "agents.outdated", "agents.python")))
     C("alerts.delivery IS published (health)", fams["alerts.delivery"] == "health")
     kinds = {c.kind for c in syshealth.CHECKS if fams[c.id] == "health"}
     C("health kinds are those Klopot accepts", kinds <= set(ME.KINDS["health"]), kinds)
@@ -750,6 +752,8 @@ async def snapshot_tests():
         b2, d2 = snap(wall=1795862461.0 - 86400, seq=7)
         C("no volatile field (ts, rev, valid_until) changes the digest; a clock stepped back has no effect",
           b1.digest == b2.digest and d2["valid_until"] == d2["ts"] // 1000 + 180, (d1["ts"], d2["ts"]))
+        C("M3: the assembled payload is exactly the canonical encoding of the document", b1.payload == ME.canon(d1)
+          and b1.size == ME.packet_size(TOPIC, len(b1.payload), True))
         C("lease_s 180, retired false, keys sorted, conditions sorted by key",
           d1["lease_s"] == 180 and d1["retired"] is False and b1.payload == ME.canon(d1)
           and [c["key"] for c in d1["conditions"]] == sorted(c["key"] for c in d1["conditions"]))
@@ -767,6 +771,75 @@ async def snapshot_tests():
         ME.SWITCHES["names"] = True
     finally:
         ME.MAX_CONDITIONS, ME.MAX_UNKNOWN = old
+        ME.PROVIDERS_FN.clear()
+        ME.PROVIDERS_FN.update(saved)
+
+
+async def scale_tests():
+    print("── scale and cache (review M3), refresh robustness (L1, L9), certmon mapping (L8)")
+    saved = dict(ME.PROVIDERS_FN)
+    try:
+        hosts = [str(i) for i in range(1, 3001)]
+        await fresh({"host_offline": hosts})
+        for i in range(1, 3001):
+            ME.observe("host_offline", i, "bad", "warning", since=1795860000 + i,
+                       args={"host_id": i, "host": "host-%d" % i, "reason": "silent"})
+        ME.pass_done("host_offline")
+        t0 = time.perf_counter()
+        b, d = snap()
+        cold = time.perf_counter() - t0
+        times = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            b, d = snap()
+            times.append(time.perf_counter() - t0)
+        warm = min(times)
+        C("3000 bad hosts: a warm-cache build takes < 50 ms (cold %.0f ms, warm %.1f ms)" % (cold * 1000, warm * 1000),
+          warm < 0.05, warm)
+        C("…rendering stops at the cap: 1000 conditions at most, bad counts the true total, truncated",
+          len(d["conditions"]) <= 1000 and d["families"]["host_offline"]["bad"] == 3000 and d["truncated"]
+          and not d["families"]["host_offline"]["complete"], (len(d["conditions"]), d["families"]["host_offline"]))
+        C("…the whole packet stays ≤ 256 KiB", b.size <= 256 * 1024, b.size)
+        rendered = len(ME._RCACHE.get("host_offline", {}))
+        C("…only the kept-order prefix was rendered (not all 3000)", rendered <= 1001, rendered)
+        ME.observe("host_offline", 1, "bad", "critical", since=1795860001, args={"host_id": 1, "host": "x"})
+        b2, d2 = snap()
+        C("…a changed observation is re-rendered (no stale cache)", [c for c in d2["conditions"]
+                                                                       if c["key"] == "host_offline/1"][0]["severity"] == "critical")
+        C("next_age = when the next observation ages out (no rebuild needed before)",
+          ME.STATE["next_age"] < float("inf") and ME.STATE["next_age"] > time.monotonic())
+
+        # L1: comutatoarele ilizibile invalidează toate familiile; o familie căzută nu le opreşte pe celelalte
+        await fresh({"host_offline": ["1"], "cert": []})
+        real = ME.load_switches
+
+        async def broken():
+            raise RuntimeError("db locked")
+        ME.load_switches = broken
+        try:
+            await ME.refresh_all()
+        finally:
+            ME.load_switches = real
+        C("L1: switches unreadable → every family's authority invalidated",
+          all(f.auth is None for f in ME.FAM.values()))
+        ME.PROVIDERS_FN["host_offline"] = provider(RuntimeError("x"))
+        await ME.refresh_all()
+        C("L1: one failing provider does not stop the others", ME.FAM["host_offline"].auth is None
+          and ME.FAM["cert"].auth is not None)
+        # L9: o observaţie cu autoritatea invalidată cere o reîmprospătare
+        ME._RUN["wanted"].clear()
+        ME.observe("host_offline", 1, "good")
+        C("L9: an observation while the cache is invalid asks for a refresh", "host_offline" in ME._RUN["wanted"])
+        # L8: certmon — `ok` bine, eroare / stare neprevăzută unknown
+        from app import certmon
+        await fresh({"cert": []})
+        got = {}
+        for st_ in ("ok", "error", "expired", "weird"):
+            certmon.mqtt_observe_item({"name": "%s.example.org" % st_, "state": st_, "role": "main", "days_left": 1})
+            got[st_] = ME.FAM["cert"].obs[ME.cert_subject("%s.example.org" % st_)].state
+        C("L8: certmon maps ok → good, error → unknown, expired → bad, anything unexpected → unknown",
+          got == {"ok": "good", "error": "unknown", "expired": "bad", "weird": "unknown"}, got)
+    finally:
         ME.PROVIDERS_FN.clear()
         ME.PROVIDERS_FN.update(saved)
 
@@ -1060,7 +1133,35 @@ async def peer_phase2_tests(owner):
         C("…alerts.mqtt says so", res is not None and res.key == "mqtt_handoff_blocked", res)
         await lk.stop()
         lk = None
+        g = await get(owner)
+        C("GET marks it blocked", any(x["op_id"] == "d" * 32 and x["blocked"] for x in g["handoffs"]))
+        r = await owner.post("/api/settings/mqtt/retired", json={"op_id": "d" * 32, "current_password": U.OWNER_PW})
+        row = await db.fetchone("SELECT state, old_password_encrypted FROM mqtt_handoff WHERE op_id=?", "d" * 32)
+        C("L3: the Owner discards a foreign pending handoff (re-auth, audited) → dismissed, nothing to run",
+          r.status_code == 200 and row["state"] == "dismissed" and row["old_password_encrypted"] is None, r.text[:200])
         await db.execute("DELETE FROM mqtt_handoff WHERE op_id=?", "d" * 32)
+
+        # L2: sub zăvorul de coliziune nici retragerea nu se conectează
+        await db.execute("INSERT INTO mqtt_handoff(op_id, mqtt_id, from_rev, to_rev, old_url, old_prefix, state, "
+                         "code, created_at) VALUES(?,?,?,?,?,?,'pending','',?)", "7" * 32, mqtt_id, 1, 2,
+                         "mqtts://a.test:%d" % pa.port, "evershell", time.time())
+        await db.execute("UPDATE mqtt_broker SET collision_rev=rev WHERE id=1")
+        acc_a = pa.tcp_accepts
+        lk2 = mqttlink.Link()
+        lk2._wake = asyncio.Event()
+        await lk2._step()
+        C("L2: a collision-latched route → the retirement does not connect either (blocked: collision)",
+          lk2.state == "handoff_blocked" and lk2.handoff_blocked_reason == "collision" and pa.tcp_accepts == acc_a,
+          (lk2.state, lk2.handoff_blocked_reason))
+        await db.execute("UPDATE mqtt_broker SET collision_rev=NULL WHERE id=1")
+        # L4: o retragere eşuată nu suprascrie starea rutei active
+        lk2.last_error, lk2.cert_not_after = "keep-me", 4102444800
+        h7 = dict(await db.fetchone("SELECT * FROM mqtt_handoff WHERE op_id=?", "7" * 32))
+        h7["old_url"] = "mqtts://nowhere.test:1"
+        res7 = await lk2._retire(h7)
+        C("L4: the retirement's failure is its own; the active route's last_error / broker cert stay",
+          res7[0] == "failed" and lk2.last_error == "keep-me" and lk2.cert_not_after == 4102444800, (res7, lk2.last_error))
+        await db.execute("DELETE FROM mqtt_handoff WHERE op_id=?", "7" * 32)
 
         # cel mult 20 de rânduri terminale
         for i in range(25):
@@ -1205,6 +1306,7 @@ async def amain():
     await coverage_tests()
     await backup_record_tests()
     await snapshot_tests()
+    await scale_tests()
     await lineage_tests()
     await peer_phase2_tests(owner)
     await broker_limit_tests()
