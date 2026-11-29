@@ -76,14 +76,14 @@ async def consume_factor(host_id: int, user, grant: str, password: str,
     has_passkey = await db.fetchone(
         "SELECT 1 FROM webauthn_credentials WHERE user_id=? LIMIT 1", user["id"])
     if webauthn_api.available() and has_passkey:
-        raise ApiError(403, "stepup.passkey", ("2FA verification (passkey) required" + what))
+        raise ApiError(403, "stepup.passkey", ("2FA verification (passkey) required" + what), vars={"host_id": host_id})
     # User SSO: parola locală e blocată (nu o ştie) → re-auth PROASPĂT la IdP deschide fereastra.
     if user["sso_subject"] and config.OIDC_ENABLED:
-        raise ApiError(403, "host.needs2faSso", ("re-authenticate with SSO (2FA)" + what))
+        raise ApiError(403, "host.needs2faSso", ("re-authenticate with SSO (2FA)" + what), vars={"host_id": host_id})
     if user["totp_enabled"]:
         # Al doilea factor REAL: codul TOTP (sau recovery). Fără el, parola singură NU mai trece.
         if not totp:
-            raise ApiError(403, "stepup.totp", ("enter your 2FA code" + what))
+            raise ApiError(403, "stepup.totp", ("enter your 2FA code" + what), vars={"host_id": host_id})
         # Contor de lockout dedicat (ca la login/passkey2fa), pe cont — un cookie furat cu parola
         # ştiută nu poate brute-forţa codul din 6 cifre fără plafon. Replay-ul e oprit oricum de
         # anti-replay-ul atomic din verify_second_factor (counter-ul nu mai avansează).
@@ -96,7 +96,7 @@ async def consume_factor(host_id: int, user, grant: str, password: str,
             await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
             if not await security.verify_second_factor(user, totp):
                 security.record_login_failure(key)
-                raise ApiError(403, "stepup.totp", "wrong or already-used 2FA code")
+                raise ApiError(403, "stepup.totp", "wrong or already-used 2FA code", vars={"host_id": host_id})
             security.record_login_success(key)
         security.open_stepup_window(user["id"], host_id)
         return
@@ -104,7 +104,7 @@ async def consume_factor(host_id: int, user, grant: str, password: str,
         # Niciun factor real (fără passkey, fără TOTP, fără SSO): refuz, ORICE parolă ar veni.
         # Nu verificăm parola deloc — n-ar schimba decizia, iar o verificare ar face din acest
         # endpoint un oracol de parolă fără niciun câştig.
-        raise ApiError(403, "stepup.needsFactor", _NEEDS_FACTOR_MSG)
+        raise ApiError(403, "stepup.needsFactor", _NEEDS_FACTOR_MSG, vars={"host_id": host_id})
     if password and await verify_reauth_password(user, password):
         # review 3.9.1 (L3): `host_2fa` a fost citit înainte de verificarea parolei (argon2 durează);
         # dacă între timp hostul a trecut pe require_2fa, o fereastră deschisă acum cu parola ar fi
@@ -113,11 +113,11 @@ async def consume_factor(host_id: int, user, grant: str, password: str,
         async with REQUIRE_2FA_LOCK:
             row = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", host_id)
             if row is not None and row["require_2fa"]:
-                raise ApiError(403, "stepup.needsFactor", _NEEDS_FACTOR_MSG)
+                raise ApiError(403, "stepup.needsFactor", _NEEDS_FACTOR_MSG, vars={"host_id": host_id})
             security.open_stepup_window(user["id"], host_id)
             _mark_password_window(user["id"], host_id)
         return
-    raise ApiError(403, "stepup.password", ("re-enter your account password" + what))
+    raise ApiError(403, "stepup.password", ("re-enter your account password" + what), vars={"host_id": host_id})
 
 
 # OP-01: which step-up windows the PASSWORD alone opened ((user_id, host_id) → opened_at of
@@ -160,7 +160,8 @@ async def require_host_stepup(host_id: int, user, grant: str = "", password: str
     # verificăm TIPUL, nu doar cheia. Fără isinstance, orice acţiune pe un host cu 2FA dintr-un
     # browser crăpa cu AttributeError → 500. Prins de `stepup_test` în CI, nu în producţie.
     if isinstance(user, dict) and user.get("is_token"):
-        raise ApiError(403, "host.needs2faNoToken", "the host requires 2FA — not reachable with an automation token")
+        raise ApiError(403, "host.needs2faNoToken", "the host requires 2FA — not reachable with an automation token",
+                       vars={"host_id": host_id})
     # Un grant passkey VALID e acceptat întotdeauna — e cel mai tare factor pe care îl avem —
     # şi se verifică ÎNAINTEA ferestrei deschise: prezentarea unui factor proaspăt trebuie să
     # REÎMPROSPĂTEZE `opened_at`, nu să fie scurtcircuitată de o fereastră veche încă validă.
@@ -341,7 +342,7 @@ async def require_fresh_factor(host_id: int, user, grant: str = "", password: st
     if real_factor:
         if not await user_has_factor(user):
             # said before any password is looked at (no oracle), with the way out
-            raise ApiError(403, "stepup.needsFactor", _NEEDS_FACTOR_GATEWAY_MSG)
+            raise ApiError(403, "stepup.needsFactor", _NEEDS_FACTOR_GATEWAY_MSG, vars={"host_id": host_id})
         await consume_factor(host_id, user, grant, password, totp, host_2fa=True)
         return
     hrow = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", host_id)

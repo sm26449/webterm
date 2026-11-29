@@ -41,6 +41,13 @@ def _code(r):
         return ""
 
 
+def _hid(r):
+    try:
+        return (r.json().get("vars") or {}).get("host_id")
+    except ValueError:
+        return None
+
+
 async def main():
     config.ensure_dirs()
     security.init_crypto(config.load_secret())
@@ -63,16 +70,39 @@ async def main():
         r = await c.post("/api/hosts", json=jump(via2))
         check("creare ssh-jump prin via 2FA, fără fereastră → 403 stepup.*",
               r.status_code == 403 and _code(r).startswith("stepup."), r.text[:160])
+        check("M7: …refuzul poartă hostul care cere factorul (vars.host_id = via)", _hid(r) == via2, r.text[:200])
         r = await c.post("/api/hosts/test", json={"connection_type": "ssh-jump", "hostname": "10.0.0.9",
                                                   "ssh_port": 22, "via_host_id": via2, "ssh_username": "u"})
         check("test de conexiune jump prin via 2FA, fără fereastră → 403 stepup.*",
               r.status_code == 403 and _code(r).startswith("stepup."), r.text[:160])
+        check("M7: …testul: vars.host_id = via", _hid(r) == via2, r.text[:200])
         r = await c.post("/api/hosts", json=jump(via1, "t1"))
         check("creare ssh-jump prin via FĂRĂ 2FA → 200 (neschimbat)", r.status_code == 200, r.text[:160])
         t1 = r.json().get("id")
         r = await c.patch(f"/api/hosts/{t1}", json={"via_host_id": via2})
         check("PATCH via → host 2FA, fără fereastră → 403 stepup.*",
               r.status_code == 403 and _code(r).startswith("stepup."), r.text[:160])
+        check("M7: …PATCH pe ţintă: vars.host_id = via, nu ţinta din URL", _hid(r) == via2 and t1 != via2,
+              r.text[:200])
+        # ţinta însăşi cere 2FA, via nu: refuzul numeşte ŢINTA
+        await db.execute("UPDATE hosts SET require_2fa=1 WHERE id=?", t1)
+        r = await c.post("/api/hosts/test", json={"connection_type": "ssh-jump", "hostname": "10.0.0.9",
+                                                  "ssh_port": 22, "via_host_id": via1, "ssh_username": "u",
+                                                  "host_id": t1})
+        check("M7: test pe o ţintă 2FA printr-un via fără 2FA → vars.host_id = ţinta",
+              r.status_code == 403 and _hid(r) == t1, r.text[:200])
+        await db.execute("UPDATE hosts SET require_2fa=0 WHERE id=?", t1)
+        # SSO: acelaşi refuz, cu codul SSO şi hostul corect (clientul redirecţionează pentru el)
+        old_oidc = config.OIDC_ENABLED
+        config.OIDC_ENABLED = True
+        await db.execute("UPDATE users SET sso_subject='sub-1', totp_enabled=0 WHERE id=?", uid)
+        try:
+            r = await c.post("/api/hosts", json=jump(via2, "t-sso"))
+            check("M7: cont SSO, creare prin via 2FA → host.needs2faSso cu vars.host_id = via",
+                  r.status_code == 403 and _code(r) == "host.needs2faSso" and _hid(r) == via2, r.text[:200])
+        finally:
+            config.OIDC_ENABLED = old_oidc
+            await db.execute("UPDATE users SET sso_subject=NULL, totp_enabled=1 WHERE id=?", uid)
         r = await c.post(f"/api/hosts/{via2}/stepup", json={"stepup_totp": totp_mod.generate(secret)})
         check("POST /stepup cu TOTP pe via → 200", r.status_code == 200, r.text[:160])
         r = await c.post("/api/hosts", json=jump(via2, "t2"))

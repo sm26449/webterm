@@ -490,6 +490,14 @@ function hostIdFromPath(path: string): number | null {
   return m ? Number(m[1]) : null
 }
 
+/** M7 (audit 3.9.1): hostul pentru care serverul cere factorul (`vars.host_id` din refuz) are
+    prioritate faţă de ghicitul din URL sau din apelant: o ţintă jump editată (PATCH /api/hosts/{ţintă})
+    poate fi refuzată pentru VIA, iar crearea / testul n-au niciun host în URL. Doar un id > 0. */
+export function stepupHostOf(vars: Record<string, string | number> | undefined, fallback: number | null): number | null {
+  const h = vars?.host_id
+  return typeof h === 'number' && Number.isInteger(h) && h > 0 ? h : fallback
+}
+
 // Pentru call-site-uri unde host_id NU e în URL (raw fetch de fișiere; /api/forwards/{fid}/telnet;
 // /api/sessions/{sid}/reconnect) — deschide manual fereastra de step-up pentru host și spune dacă a
 // reușit, ca apelantul să reîncerce. Întoarce false dacă nu e niciun handler sau userul anulează.
@@ -512,7 +520,8 @@ export async function withStepup<T>(hostId: number, fn: () => Promise<T>): Promi
   } catch (e) {
     // trecem codul refuzului (`stepup.totp` vs `stepup.password`) ca handler-ul să ştie ce să ceară
     const code = e instanceof ApiError ? e.code : ''
-    if (isStepupError(e) && (await ensureStepup(hostId, code))) return fn()
+    const target = e instanceof ApiError ? stepupHostOf(e.vars, hostId) ?? hostId : hostId
+    if (isStepupError(e) && (await ensureStepup(target, code))) return fn()
     throw e
   }
 }
@@ -554,16 +563,17 @@ export async function withFreshFactor<T>(hostId: number, send: (cred: StepupCred
     return await send({})
   } catch (e) {
     if (!isFactorRefusal(e)) throw e
-    if (e.code === 'host.needs2faSso') { redirect(hostId); return null }
+    const target = stepupHostOf(e.vars, hostId) ?? hostId
+    if (e.code === 'host.needs2faSso') { redirect(target); return null }
     const provider = opts.credential ?? credentialProvider
     if (!provider) throw e
-    const cred = await provider(hostId, e.code)
+    const cred = await provider(target, e.code)
     if (cred === null) return null
     try {
       return await send(cred)
     } catch (e2) {
       // planul s-a dovedit SSO abia la reîncercare (ceremonia SSO întoarce un credenţial gol)
-      if (isFactorRefusal(e2) && e2.code === 'host.needs2faSso') { redirect(hostId); return null }
+      if (isFactorRefusal(e2) && e2.code === 'host.needs2faSso') { redirect(stepupHostOf(e2.vars, hostId) ?? hostId); return null }
       throw e2
     }
   }
@@ -747,7 +757,7 @@ export async function api<T>(path: string, options: RequestInit = {}, _retried =
     // ceremonie inline — cerem re-auth PROASPĂT la IdP printr-un redirect de pagină întreagă.
     // Păstrăm tab-ul curent (location.hash) ca să revenim exact acolo după callback.
     if (res.status === 403 && code === 'host.needs2faSso') {
-      const hostId = hostIdFromPath(path)
+      const hostId = stepupHostOf(errVars, hostIdFromPath(path))
       if (hostId != null) {
         try { sessionStorage.setItem('wt_stepup_return', window.location.hash) } catch { /* */ }
         window.location.href = '/api/oidc/login?intent=stepup&host_id=' + hostId
@@ -765,7 +775,7 @@ export async function api<T>(path: string, options: RequestInit = {}, _retried =
     const isStepup = code ? code.startsWith('stepup.') : /2FA|passkey/i.test(detail)
     if (res.status === 403 && !_retried && stepupHandler
         && !path.endsWith('/stepup') && isStepup) {
-      const hostId = hostIdFromPath(path)
+      const hostId = stepupHostOf(errVars, hostIdFromPath(path))
       if (hostId != null && (await stepupHandler(hostId, code))) {
         return api<T>(path, options, true)
       }
