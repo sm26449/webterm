@@ -2058,7 +2058,7 @@ streaming WTX check without scratch, single-file export of an index, keyed objec
 | L2 text, health | 3.9.x labels, seq not clock, UTC, separate outcomes, layout reported | Host health |
 | Release acceptance | Phase 5 and its review gate | Implementation plan |
 
-#### Decisions for Stefan (taken here fail-closed; confirm or change)
+#### Decisions for Stefan (confirmed by Stefan, 2026-11-29: all four as written)
 
 1. A backup directory holding another installation's set is **refused** in set mode (rather than
    partitioned per installation).
