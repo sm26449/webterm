@@ -1601,7 +1601,8 @@ restores unchanged.
 ### 12.10.2 Incremental host backups: backup sets `WTBS1` (3.9.x)
 
 Normative design, revision 3 (after the independent review of 2026-11-29 and its re-review of
-`6bd07dd`; dispositions at the end). **No code yet: planned for 3.9.x.** 3.9.0 ships the single-file
+`6bd07dd`; dispositions at the end). **Phase 1 (codec) implemented** (`gateway/app/backupset.py`, the chunk
+primitive in `wtbk.py`; notes at the end); phases 2–5 planned for 3.9.x. 3.9.0 ships the single-file
 host archive of §12.10.1, a full copy of the volume every night. Host path only (`scripts/backup.sh`,
 `scripts/restore.sh`, `hostops`). The in-app routes (download, scheduled `.wts`, cloud / SFTP / FTPS
 upload, pre-restore safety copy) and the single-file host archive stay byte for byte as they are.
@@ -2100,6 +2101,50 @@ the next. New suite `tests/backupset_test.py` (`CI_TESTS` + the CONTRIBUTING cou
 **Later:** off-host set mirror (rsync / rclone, delete sequencing), the gateway hash cache, a
 streaming WTX check without scratch, deduplicated whole-set reads, single-file export of an index,
 keyed object names.
+
+#### Implementation notes (phase 1, codec)
+
+`gateway/app/backupset.py` (WTBS1 / WTBO1 / WTBM1, index and bundle framing, names, caps) over
+`wtbk.ChunkWriter` / `ChunkReader`, the one chunk layer WTBK2 and WTBO1 share (`wtbk.Writer` /
+`Reader` are now thin subclasses; the v1 `WTBK2` vector and every existing suite unchanged). The
+appendix v3 vectors are reproduced byte for byte by `tests/backupset_test.py`. Points the text left
+open, resolved strictly:
+
+- **Allow-list API.** `wtbk.Reader(…, contents=(1,))` and `parse_header(head, contents=(1,))`: the
+  default is content 1, so every existing caller (in-app `backup.decrypt`, `hostops`) refuses 2 and 3
+  at the header with `bad-content-type`, before the KDF. After the MAC, `Reader.content` is the
+  authenticated byte the bundle route dispatches on. `IndexReader` passes `(2,)`; the bundle route
+  passes `(1, 3)` and `BundleReader` refuses anything but 3. An empty or unknown allow-list is refused.
+- **Cap for content 1.** The shared cap `L < 2^52` applies to content 2 and 3 and to WTBO1. Content 1
+  keeps its earlier bound (`plain_len ≤ 2^52`), so the single-file format is unchanged byte for byte
+  and in what it accepts.
+- **`file_len`.** Optional on `wtbk.Reader` (checked after the header parse, before the KDF), required
+  by `IndexReader` and `ObjectReader` (the caller's `fstat` of the pinned fd).
+- **Object check order:** structure (magic, version, chunk size, reserved, `plain_len < 2^52`) →
+  `file_len` = 128 + L + 16·n → header MAC with K_obj from the **SET's** set_id → header set_id = the
+  SET's → `expect` (name and directory entry) → chunks → plaintext SHA-256 at `finish()`. A
+  foreign-set object therefore fails at the header MAC, as the appendix lists.
+- **Writers check before the final chunk.** `ChunkWriter.close(check=…)` runs a check after the length
+  check and before the chunk with `final = 1`: `ObjectWriter` (plaintext SHA-256 = the declared one),
+  `IndexWriter` (WTS1 SHA-256 = `wts_sha256`, a required argument: step 8 "the last chunk only after
+  the SHA-256 matched"), `BundleWriter` (each part's SHA-256 at its boundary). A failed check leaves
+  a broken writer and a file without a final chunk.
+- **seq.** `1 ≤ seq < 10^12` in names and directories (the first index of a set is 1; seq 0 refused).
+- **Directory read.** After the 68-byte head, `68 + 56·count + wts_len > plain_len` is refused before
+  the entries are decrypted; the exact formula (index, or bundle with Σ) after them, before any WTS1
+  byte. The 56·count entries are read whole (≤ 56 MiB at the 2^20 cap), as the passphrase-only reader
+  needs them anyway.
+- **Bundle set_id.** `BundleReader(r, set_id=None)`: the restore route has no `SET`, so the directory's
+  set_id is taken as read and compared with the MK-authenticated manifest at materialization (phase 4).
+- **Ids.** `make_set` takes `set_id` from the caller (`backupset.new_id()`, `secrets` only) and draws
+  the salt itself; it applies the reader's scrypt limits to its own parameters.
+- **Refusal codes** (`WtbkError.reason`; `SetError` is a subclass): `bad-set-length`, `bad-magic`,
+  `bad-version`, `bad-kdf`, `bad-kdf-params`, `bad-reserved`, `bad-chunk-size`, `bad-content-type`,
+  `bad-header-mac` (a SET whose MAC fails = inactive), `bad-file-length`, `too-large`, `truncated`,
+  `trailing-bytes`, `bad-chunk`, `bad-set-id`, `entry-mismatch`, `object-digest`, `wts-digest`,
+  `truncated-directory`, `bad-dir-magic`, `bad-dir-version`, `bad-dir-reserved`, `bad-seq`,
+  `too-many-entries`, `unsorted-directory`, `duplicate-gen`, `bad-plain-len`, `name-mismatch`,
+  `bundle-order`, `bundle-incomplete`, `unconsumed-plaintext`, `bad-name`.
 
 #### Review dispositions
 
