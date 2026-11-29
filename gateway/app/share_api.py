@@ -399,6 +399,11 @@ async def shared_meta(token: str, request: Request):
     if row["state"] not in ("creating", "live"):
         # ca /ws/shared: un link live nu mai arată nimic dintr-o sesiune încheiată (nici titlul)
         raise ApiError(404, "link.invalid", "invalid or expired link")
+    if not await shares.live_share_issuer_ok(row):     # INV-05: emitentul încă are dreptul
+        if row["share_by_id"] is not None:
+            await shares.revoke_unauthorized_derived(row["share_by_id"])
+        replay.SHARE_LIMIT.record_miss(ip)
+        raise ApiError(404, "link.invalid", "invalid or expired link")
     # watermark pe link-ul partajat = trasabilitatea celei mai riscante suprafețe
     # (sesiune vizibilă unui terț). Rezolvăm ${email}/${host} SERVER-SIDE, ca să nu
     # expunem emailul dacă template-ul nu-l folosește; ${time}/${date} le lasă clientul.

@@ -76,10 +76,16 @@ async def main():
     hid = 1          # sesiune live (un link live pe una încheiată e refuzat — share_presence_test)
     good = security.new_token()
     sid = "a" * 32
+    # 3.9.1 (INV-05): un link live are emitent cu `share.live` — aici un Owner
+    uid = await db.execute("INSERT INTO users(email, password_hash, created) VALUES(?,?,?)",
+                           "o@x.co", security.hash_password("parolabuna1"), time.time())
+    rid = (await db.fetchone("SELECT id FROM roles WHERE key='owner'"))["id"]
+    await db.execute("INSERT INTO role_bindings(user_id, role_id, scope_kind, scope_value, source, created)"
+                     " VALUES(?,?,'all','','manual',?)", uid, rid, time.time())
     await db.execute(
-        "INSERT INTO sessions(id,host_id,title,state,created,rows,cols,share_token,share_expires)"
-        " VALUES(?,?,?,?,?,?,?,?,?)", sid, hid, "demo", "live", time.time(), 24, 80,
-        security.sha256_hex(good), time.time() + 3600)
+        "INSERT INTO sessions(id,host_id,title,state,created,rows,cols,share_token,share_expires,share_by_id)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)", sid, hid, "demo", "live", time.time(), 24, 80,
+        security.sha256_hex(good), time.time() + 3600, uid)
 
     def client(ip):
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(ip, 1234)),

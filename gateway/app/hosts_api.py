@@ -18,7 +18,7 @@ from typing import Optional
 
 from .errors import ApiError
 from . import (audit, authz, certmon, core,
-               db, email_alerts, security, conntypes, ssomap, stepup)
+               db, email_alerts, security, conntypes, shares, ssomap, stepup)
 from . import hostmodel
 
 log = logging.getLogger("webterm")
@@ -580,6 +580,8 @@ async def update_host(host_id: int, host: HostPatch, request: Request,
             (row["name"] or "")[:80], given["name"].strip()[:80]))
     if scope_moved or "via_host_id" in given or "connection_type" in given:
         authz.bump_epoch()          # cine vede hostul s-a putut schimba: socket-urile re-verifică
+        # INV-05 (docs/design/INVARIANTS.md): linkurile live / de replay ale celor care au pierdut dreptul pe host mor acum
+        await shares.revoke_derived_on_host(host_id)
     if crown_moved:
         what = "crown-jewel host %s moved (folder/tags) — CONFIRMED: now also reachable with a " \
                "shell through %s" % (row["name"], "; ".join(

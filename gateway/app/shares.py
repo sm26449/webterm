@@ -149,6 +149,33 @@ async def revoke_unauthorized_derived(uid: int) -> None:
             await delete_replay_links(" WHERE id=?", ln["id"])
 
 
+async def live_share_issuer_ok(row) -> bool:
+    """INV-05 (docs/design/INVARIANTS.md): un link live trăieşte doar cât emitentul încă are `share.live` (şi `share.live_write`
+    pentru unul cu scriere) pe hostul sesiunii — re-verificat la fiecare deschidere şi la fiecare
+    revalidare, ca la replay (`share_api._replay_issuer_ok`). Înainte se verifica doar tokenul şi
+    expirarea: mutarea hostului din aria emitentului lăsa invitatul conectat până la 24 h (audit
+    2026-11-29 #4). Fără emitent cunoscut (rânduri vechi) = refuz."""
+    uid = row["share_by_id"] if "share_by_id" in row.keys() else None
+    if uid is None or row["host_id"] is None:
+        return False
+    g = await authz.grants_for_user(uid)
+    have = await authz.perms_on(g, row["host_id"])
+    return "share.live" in have and (not row["share_writable"] or "share.live_write" in have)
+
+
+async def revoke_derived_on_host(host_id: int) -> None:
+    """Hostul şi-a schimbat aria (folder / etichete / via): accesul derivat (linkuri live, replay)
+    al fiecărui emitent cu linkuri pe el se re-evaluează ACUM, nu la următoarea schimbare de rol."""
+    uids = {r["u"] for r in await db.fetchall(
+        "SELECT share_by_id AS u FROM sessions WHERE host_id=? AND share_token IS NOT NULL"
+        " AND share_by_id IS NOT NULL", host_id)}
+    uids |= {r["u"] for r in await db.fetchall(
+        "SELECT l.user_id AS u FROM replay_links l JOIN sessions s ON s.id=l.sid WHERE s.host_id=?"
+        " AND l.user_id IS NOT NULL", host_id)}
+    for uid in sorted(uids):
+        await revoke_unauthorized_derived(uid)
+
+
 def may_publish_recording(have: frozenset, created_by_id, issuer_id) -> bool:
     """Înregistrarea ALTCUIVA rămâne publicată doar cât emitentul are `session.manage` pe host —
     aceeaşi regulă ca la creare (`sessctl.require_session_control`: sesiunile pre-3.6, fără

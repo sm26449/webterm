@@ -1,0 +1,104 @@
+"""Audit 2026-11-29 #4 — un link live moare când emitentul pierde dreptul pe host (INV-05).
+
+Înainte, `update_host` (folder / etichete) făcea doar `bump_epoch`, iar `_revalidate_share` şi
+`/api/shared/{token}` verificau doar tokenul şi expirarea: un invitat vedea (şi scria) până la 24 h
+după ce hostul ieşea din aria celui care a dat linkul.
+  · mutarea hostului din aria emitentului → linkul şters + `hub.revoke_shares` (invitatul scos);
+  · emitentul fără drept (rol retras pe altă cale) → /api/shared/{token} 404 şi linkul şters;
+  · o mutare care păstrează dreptul → linkul rămâne;
+  · `shares.live_share_issuer_ok`: `share.live_write` cerut pentru un link cu scriere.
+"""
+import asyncio
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rbac_util as U  # noqa: E402
+from app import authz, core, db, security, shares  # noqa: E402
+
+check = U.Checker()
+
+
+class FakeHub:
+    def __init__(self):
+        self.revoked = 0
+
+    async def revoke_shares(self):
+        self.revoked += 1
+
+
+async def _share(sid, uid, writable=0):
+    tok = security.new_token()
+    await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_by_id=?, share_writable=?"
+                     " WHERE id=?", security.sha256_hex(tok), time.time() + 3600, uid, writable, sid)
+    return tok
+
+
+async def main():
+    await U.boot()
+    owner = await U.owner_client()
+    hid = await U.add_host(owner, "web", folder="prod")
+    op = await U.add_user("op@x.co", bindings=[("operator", "folder", "prod")])
+    anon = U.client()
+
+    sid = await U.add_session(hid, created_by=op)
+    tok = await _share(sid, op)
+    r = await anon.get(f"/api/shared/{tok}")
+    check("link live al Operatorului din folderul prod → 200", r.status_code == 200, r.text[:120])
+
+    # mutare care PĂSTREAZĂ dreptul (etichetă nouă, acelaşi folder)
+    hub = FakeHub()
+    core.hubs[sid] = hub
+    r = await owner.patch(f"/api/hosts/{hid}", json={"tags": "web"})
+    check("PATCH tags (acelaşi folder) → 200", r.status_code == 200, r.text[:120])
+    row = await db.fetchone("SELECT share_token FROM sessions WHERE id=?", sid)
+    check("…linkul rămâne, invitatul nu e scos", row["share_token"] is not None and hub.revoked == 0)
+
+    # mutare a hostului ÎN AFARA ariei emitentului → linkul moare acum
+    r = await owner.patch(f"/api/hosts/{hid}", json={"folder": "lab"})
+    check("PATCH folder prod → lab → 200", r.status_code == 200, r.text[:120])
+    row = await db.fetchone("SELECT share_token FROM sessions WHERE id=?", sid)
+    check("…linkul live e şters imediat", row["share_token"] is None, dict(row))
+    check("…şi invitaţii conectaţi sunt scoşi (hub.revoke_shares)", hub.revoked == 1, hub.revoked)
+    r = await anon.get(f"/api/shared/{tok}")
+    check("…/api/shared/{token} → 404", r.status_code == 404, r.status_code)
+    core.hubs.pop(sid, None)
+
+    # dreptul pierdut pe altă cale (legătura ştearsă direct, fără revoke_unauthorized_derived)
+    await owner.patch(f"/api/hosts/{hid}", json={"folder": "prod"})
+    tok2 = await _share(sid, op)
+    await db.execute("DELETE FROM role_bindings WHERE user_id=?", op)
+    authz.bump_epoch()
+    r = await anon.get(f"/api/shared/{tok2}")
+    check("emitentul fără drept → /api/shared/{token} 404 (re-verificat la deschidere)",
+          r.status_code == 404, r.status_code)
+    row = await db.fetchone("SELECT share_token FROM sessions WHERE id=?", sid)
+    check("…şi linkul e şters", row["share_token"] is None)
+
+    # link cu scriere: cere share.live_write
+    await U.bind(op, "operator", "folder", "prod")
+    row = await db.fetchone("SELECT * FROM sessions WHERE id=?", sid)
+    check("live_share_issuer_ok fără emitent (rând vechi) → False",
+          not await shares.live_share_issuer_ok({**dict(row), "share_by_id": None, "share_writable": 0}))
+    check("live_share_issuer_ok: Operator (share.live) pe link doar-citire → True",
+          await shares.live_share_issuer_ok({**dict(row), "share_by_id": op, "share_writable": 0}))
+    check("live_share_issuer_ok: Operator fără share.live_write pe link cu scriere → False",
+          not await shares.live_share_issuer_ok({**dict(row), "share_by_id": op, "share_writable": 1}))
+
+    await owner.aclose()
+    await anon.aclose()
+    return check.summary()
+
+
+async def run():
+    try:
+        return await main()
+    finally:
+        await db.close()
+
+
+if __name__ == "__main__":
+    res = asyncio.run(run())
+    sys.stdout.flush()
+    os._exit(0 if res else 1)

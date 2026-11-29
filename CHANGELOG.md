@@ -10,6 +10,12 @@ back.
 ## [Unreleased]
 
 ### Security
+- **A live share link stops working as soon as the person who shared loses access to the host.**
+  The link was checked only for its token and expiry, so after a host was moved to another folder
+  or tags out of the sharer's reach, a guest kept watching (and typing, on a writable link) for up
+  to 24 hours. The sharer's right is now re-checked whenever the link is opened and every minute
+  while a guest is connected, and moving a host ends the links of everyone who no longer has
+  access there. Links without a recorded sharer (created before 3.6) are no longer accepted.
 - **Turning on *Require 2FA* now takes effect at once.** A step-up window opened with the account
   password while the host did not need 2FA stayed valid for up to an hour after the host was
   marked, so a stolen cookie and password kept access exactly when the admin hardened the host.

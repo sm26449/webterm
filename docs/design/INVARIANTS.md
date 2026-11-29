@@ -138,7 +138,11 @@ whoever answers first receives it.
   `require_2fa` host the link works only while a verified operator is attached. When the operator
   leaves, guests lock (`SessionHub.has_operator` / `sync_guests`).
 - A link to a session that has ended is refused, and cleared.
-- Live links die when their creator logs out, changes password or loses `share.live` on that host.
+- Live links die when their creator logs out, changes password or loses `share.live` on that host
+  (`share.live_write` for a writable link). The issuer's right is re-checked at every open and
+  every revalidation of a guest's socket, and moving a host to another folder or tags re-evaluates
+  every link on it at once (`shares.live_share_issuer_ok`, `revoke_derived_on_host`). A link
+  with no recorded issuer is refused.
 - **Replay links** show a finished recording. They survive logout, but die on a password change,
   account deletion or loss of `share.replay`. Every public open re-checks the issuer's current
   `share.replay` on the recording's host (disabled account, expired role, narrowed scope), so a
@@ -152,7 +156,7 @@ same review.
 
 **Enforced in**: `core.py` `[hub]`: `has_operator`, `sync_guests`; `share_api.py` `[share]` + `_replay_issuer_ok`, the
 `shared_ws` / `browser_ws` websockets (`api.py` `[ws]`); `sessctl.py`; `shares.py`.
-**Tests**: `share_presence`, `replay_links`, `share_ratelimit`.
+**Tests**: `share_presence`, `replay_links`, `share_ratelimit`, `share_scope`.
 
 <a id="inv-06"></a>
 ## INV-06: roles limit what WebTerm lets you reach, not what a shell can do

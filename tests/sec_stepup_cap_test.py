@@ -163,7 +163,7 @@ async def main():
         # ── 2. invitat prin share (writable), owner prezent → deblocat ──
         share_tok = security.new_token()
         await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_writable=1,"
-                         " share_by=? WHERE id=?",
+                         " share_by=?, share_by_id=(SELECT id FROM users WHERE email='a@b.co') WHERE id=?",
                          security.sha256_hex(share_tok), time.time() + 3600, "a@b.co", sid)
         guest = FakeWS(None)
         t_guest = asyncio.create_task(api.shared_ws(guest, share_tok))

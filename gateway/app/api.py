@@ -6419,6 +6419,13 @@ async def shared_ws(ws: WebSocket, token: str):
     if row["state"] not in ("creating", "live"):
         await ws.close(code=4404)
         return
+    if not await shares.live_share_issuer_ok(row):
+        # emitentul a pierdut dreptul (rol, folder/etichete): linkul moare, nu doar refuzul de acum
+        if row["share_by_id"] is not None:
+            await shares.revoke_unauthorized_derived(row["share_by_id"])
+        replay.SHARE_LIMIT.record_miss(ip)
+        await ws.close(code=4404)
+        return
     await ws.accept()
     writable = bool(row["share_writable"])
     hub = core.get_or_create_hub(row)
@@ -6547,8 +6554,13 @@ async def shared_ws(ws: WebSocket, token: str):
         while True:
             await asyncio.sleep(security.WS_REVALIDATE_SECS)
             r = await db.fetchone(
-                "SELECT 1 FROM sessions WHERE share_token=? AND share_expires > ?",
+                "SELECT * FROM sessions WHERE share_token=? AND share_expires > ?",
                 security.sha256_hex(token), time.time())
+            if r is not None and not await shares.live_share_issuer_ok(r):
+                # INV-05: dreptul emitentului se re-verifică la fiecare revalidare, ca la replay
+                if r["share_by_id"] is not None:
+                    await shares.revoke_unauthorized_derived(r["share_by_id"])
+                r = None
             if not r:
                 try:
                     if client:

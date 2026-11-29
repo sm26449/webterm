@@ -138,7 +138,7 @@ async def main():
         async def share(sid, writable=1):
             t = security.new_token()
             await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_writable=?,"
-                             " share_by=? WHERE id=?",
+                             " share_by=?, share_by_id=(SELECT id FROM users WHERE email='a@b.co') WHERE id=?",
                              security.sha256_hex(t), time.time() + 3600, writable, "a@b.co", sid)
             return t
 
