@@ -102,6 +102,7 @@ class Obs:
     muted: bool = False
     since: int = 0
     args: dict = field(default_factory=dict)
+    ver: int = 0                      # identitatea observaţiei (cheia cache-ului de randare, M3)
 
 
 class _Family:
@@ -121,7 +122,9 @@ class _Family:
 FAM: dict = {}
 PROVIDERS_FN: dict = {}
 SWITCHES: dict = {"families": {}, "names": True, "emails": False, "ips": False}
-STATE: dict = {"dirty": True, "changed_at": 0.0}
+STATE: dict = {"dirty": True, "changed_at": 0.0, "next_age": 0.0}
+_VER = [0]
+_RCACHE: dict = {}                    # family → {subject: ((ver, names, PUBLIC_URL), rendered)}
 INC: dict = {"inc": None, "seq": 0, "lineage": [], "failed": False}
 _RUN: dict = {"task": None, "wake": None, "wanted": set()}
 
@@ -131,7 +134,8 @@ def reset_for_tests() -> None:
     for f in FAMILIES:
         FAM[f] = _Family(f)
     SWITCHES.update(families={}, names=True, emails=False, ips=False)
-    STATE.update(dirty=True, changed_at=0.0)
+    STATE.update(dirty=True, changed_at=0.0, next_age=0.0)
+    _RCACHE.clear()
     INC.update(inc=None, seq=0, lineage=[], failed=False)
     for k in COUNTERS:
         COUNTERS[k] = 0
@@ -176,12 +180,14 @@ def observe(family: str, subject, state: str, severity: str = "", args=None, mut
         elif state in ("good", "gone"):
             f.since.pop(subject, None)
         kinds = KINDS[family]
+        _VER[0] += 1
         f.obs[subject] = Obs(state=state, at=now, window=float(window or WINDOW[family]), severity=severity,
                              kind=kind if kind in kinds else kinds[0], muted=bool(muted),
-                             since=f.since.get(subject, 0), args=dict(args or {}))
-        if state == "gone" or (f.auth is not None and subject not in f.auth):
-            # nelistat (sau dispărut): păstrat, familia incompletă, o reîmprospătare imediată (§7.2)
-            if state != "gone":
+                             since=f.since.get(subject, 0), args=dict(args or {}), ver=_VER[0])
+        if state == "gone" or f.auth is None or subject not in f.auth:
+            # nelistat (sau dispărut, sau autoritatea invalidată — L9): păstrat, familia incompletă,
+            # o reîmprospătare imediată (§7.2)
+            if state != "gone" and f.auth is not None:
                 COUNTERS["unlisted"] += 1
             request_refresh(family)
         _mark_dirty()
@@ -259,6 +265,9 @@ async def refresh(family: str) -> bool:
         if s not in members and o.at < t0:
             del f.obs[s]
             f.since.pop(s, None)
+    fc = _RCACHE.get(family) or {}
+    for s in [x for x in fc if x not in f.obs]:
+        del fc[s]
     _mark_dirty()
     return True
 
@@ -291,9 +300,23 @@ async def load_switches() -> None:
 
 
 async def refresh_all() -> None:
-    await load_switches()
+    """L1: each family on its own; comutatoarele care nu se pot citi invalidează TOATE familiile
+    (fără ele nu ştim ce e `off` şi ce nume are voie să plece)."""
+    try:
+        await load_switches()
+    except Exception as e:                    # noqa: BLE001
+        log.warning("mqtt: the publishing switches could not be read (%s); every family is unknown",
+                    type(e).__name__)
+        for f in FAM.values():
+            f.auth, f.refresh_error = None, "switches"
+        _mark_dirty()
+        return
     for fam in FAMILIES:
-        await refresh(fam)
+        try:
+            await refresh(fam)
+        except Exception as e:                # noqa: BLE001
+            FAM[fam].auth, FAM[fam].refresh_error = None, type(e).__name__
+            _mark_dirty()
 
 
 async def _refresh_loop() -> None:
@@ -529,7 +552,8 @@ _RENDER = {"host_offline": _render_host, "health": _render_health, "backup": _re
 
 
 def _render(family: str, subject: str, o: Obs):
-    """One condition, or None when it fails encoding (scrub hit, too large, internal error)."""
+    """One condition as (dict, its canonical bytes), or None when it fails encoding (scrub hit, too
+    large, internal error)."""
     try:
         title, link, fields = _RENDER[family](subject, o)
         cond = {"key": "%s/%s" % (family, subject), "family": family, "subject": subject, "kind": o.kind,
@@ -544,10 +568,26 @@ def _render(family: str, subject: str, o: Obs):
         if alert_history.scrub(txt, limit=10 ** 6) != txt:
             COUNTERS["scrub_hit"] += 1
             return None
-        return cond
+        return cond, enc
     except Exception:                         # noqa: BLE001
         COUNTERS["too_large"] += 1
         return None
+
+
+# M3 (review faza 2): o condiţie randată + verificată de scrub e păstrată per (subiect, observaţie,
+# comutatoare, PUBLIC_URL): construcţia la 1 s / la îmbătrânire nu mai randează şi nu mai rulează
+# regex-urile de scrub pe mii de condiţii neschimbate, pe bucla de evenimente (_RCACHE, sus).
+
+
+def _render_cached(family: str, subject: str, o: Obs):
+    key = (o.ver, SWITCHES["names"], config.PUBLIC_URL)
+    fc = _RCACHE.setdefault(family, {})
+    hit = fc.get(subject)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    r = _render(family, subject, o)
+    fc[subject] = (key, r)
+    return r
 
 
 # ── the sweep (§7.2, §7.3) ──────────────────────────────────────────────────────
@@ -568,35 +608,41 @@ def _pass_ok(f: _Family, now: float) -> bool:
 
 
 def _sweep(now: float) -> dict:
-    """{family: {"state", "base_complete", "conds": [...], "unknown": [...]}} (no truncation yet)."""
+    """{family: {"state", "base_complete", "bad": [(sort key, key, subject, obs)], "unknown": [...]}}.
+    Nothing is rendered here (build renders in keep order and stops at the cap). Also records in
+    STATE["next_age"] when the next observation or pass ages out, so nothing needs rebuilding before."""
     out = {}
+    next_age = float("inf")
     for name in FAMILIES:
         f = FAM[name]
         if SWITCHES["families"].get(name) is False:
-            out[name] = {"state": "off", "base_complete": False, "conds": [], "unknown": []}
+            out[name] = {"state": "off", "base_complete": False, "bad": [], "unknown": []}
             continue
         auth_ok = f.auth is not None
-        subjects = set(f.auth) if auth_ok else set()
-        unlisted = {s for s, o in f.obs.items() if s not in subjects and o.state != "gone"}
-        conds, unknown, enc_fail = [], [], False
-        for s in sorted(subjects | unlisted):
+        subjects = f.auth if auth_ok else frozenset()
+        unlisted = [s for s, o in f.obs.items() if s not in subjects and o.state != "gone"]
+        bad, unknown = [], []
+        for s in list(subjects) + unlisted:
             o = f.obs.get(s)
-            if not _fresh(o, now) or o.state == "unknown":
-                unknown.append("%s/%s" % (name, s))
-            elif o.state == "bad":
-                c = _render(name, s, o)
-                if c is None:
+            if o is not None and now - o.at <= o.window:
+                next_age = min(next_age, o.at + o.window)
+                if o.state == "unknown":
                     unknown.append("%s/%s" % (name, s))
-                    enc_fail = True
-                else:
-                    conds.append(c)
+                elif o.state == "bad":
+                    k = "%s/%s" % (name, s)
+                    bad.append(((-_SEV_RANK.get(o.severity, 1), int(o.since or 0), k), k, s, o))
+            else:
+                unknown.append("%s/%s" % (name, s))
         if f.overflow_at is not None and auth_ok and len(f.obs) < MAP_CAP and all(
                 s in f.obs and f.obs[s].at > f.overflow_at for s in subjects):
             # §7.3-3: libertate doar după o rescanare completă, niciodată pentru că s-a eliberat un loc
             f.overflow_at = None
+        if f.last_pass is not None and name != "health":
+            next_age = min(next_age, f.last_pass + 3 * PASS_INTERVAL[name])
         state = "observed" if (auth_ok and _pass_ok(f, now)) else "unknown"
-        base = (state == "observed" and f.overflow_at is None and not enc_fail and not unlisted)
-        out[name] = {"state": state, "base_complete": base, "conds": conds, "unknown": unknown}
+        base = (state == "observed" and f.overflow_at is None and not unlisted)
+        out[name] = {"state": state, "base_complete": base, "bad": bad, "unknown": unknown}
+    STATE["next_age"] = next_age
     return out
 
 
@@ -644,47 +690,78 @@ def digest_of(doc: dict) -> str:
 def build(src: str, inc: str, seq: int, sup: list, topic: str, limit: int, now: float | None = None,
           wall: float | None = None) -> Built | None:
     """The snapshot of this instant, bounded (§4.4). None when even a snapshot with no condition and
-    no unknown key does not fit the broker's limit (then nothing is published, §4.4)."""
+    no unknown key does not fit the broker's limit (then nothing is published, §4.4).
+
+    Bad subjects are rendered (cached) in keep order — critical first, oldest `since`, key — and
+    rendering stops at MAX_CONDITIONS: the rest count as bad and are dropped (truncated). A condition
+    that fails encoding becomes an unknown key and its family is not complete (§7.3-4). The size is
+    computed from the cached encodings; the payload is encoded once."""
     now = time.monotonic() if now is None else now
     wall = time.time() if wall is None else wall
     limit = min(int(limit), SNAPSHOT_MAX)
     sw = _sweep(now)
-    sev = lambda c: -_SEV_RANK.get(c["severity"], 1)       # noqa: E731
-    all_c = sorted((c for v in sw.values() for c in v["conds"]), key=lambda c: (sev(c), c["since"], c["key"]))
-    all_u = sorted(k for v in sw.values() for k in v["unknown"])
-    keep_c, keep_u = all_c[:MAX_CONDITIONS], all_u[:MAX_UNKNOWN]
+    cands = sorted((e for v in sw.values() for e in v["bad"]), key=lambda e: e[0])
+    keep_c, enc_fail, extra_u = [], set(), []
+    rendered = 0
+    for _sk, k, subj, o in cands:
+        if len(keep_c) >= MAX_CONDITIONS:
+            break
+        fam = k.split("/", 1)[0]
+        r = _render_cached(fam, subj, o)
+        rendered += 1
+        if r is None:
+            enc_fail.add(fam)
+            extra_u.append(k)
+        else:
+            keep_c.append((k, fam, r[1]))
+    n_bad = {n: len(sw[n]["bad"]) - sum(1 for k in extra_u if k.startswith(n + "/")) for n in FAMILIES}
+    n_unk = {n: len(sw[n]["unknown"]) + sum(1 for k in extra_u if k.startswith(n + "/")) for n in FAMILIES}
+    keep_u = sorted([k for v in sw.values() for k in v["unknown"]] + extra_u)[:MAX_UNKNOWN]
     ts_ms, valid_until = int(wall * 1000), int(wall) + LEASE_S
     while True:
-        kc = {c["key"] for c in keep_c}
-        ku = set(keep_u)
+        cnt_c = dict.fromkeys(FAMILIES, 0)
+        for _k, fam, _e in keep_c:
+            cnt_c[fam] += 1
+        cnt_u = dict.fromkeys(FAMILIES, 0)
+        for k in keep_u:
+            cnt_u[k.split("/", 1)[0]] += 1
         fams, truncated = {}, False
         for name in FAMILIES:
             v = sw[name]
-            nc = sum(1 for c in keep_c if c["family"] == name)
-            nu = sum(1 for k in keep_u if k.startswith(name + "/"))
-            lost = (len(v["conds"]) - nc) + (len(v["unknown"]) - nu)
+            lost = (n_bad[name] - cnt_c[name]) + (n_unk[name] - cnt_u[name])
             if lost:
                 truncated = True
             if v["state"] == "off":
                 fams[name] = {"state": "off", "complete": False, "bad": 0, "unknown": 0, "included": 0}
             else:
-                fams[name] = {"state": v["state"], "complete": bool(v["base_complete"] and not lost),
-                              "bad": len(v["conds"]), "unknown": len(v["unknown"]), "included": nc + nu}
-        doc = _doc(src, inc, seq, sup, ts_ms, valid_until, fams, truncated, sorted(ku),
-                   sorted((c for c in keep_c if c["key"] in kc), key=lambda c: c["key"]))
-        payload = canon(doc)
-        size = packet_size(topic, len(payload), True)
+                fams[name] = {"state": v["state"], "complete": bool(v["base_complete"] and not lost
+                                                                    and name not in enc_fail),
+                              "bad": n_bad[name], "unknown": n_unk[name], "included": cnt_c[name] + cnt_u[name]}
+        base = canon(_doc(src, inc, seq, sup, ts_ms, valid_until, fams, truncated, [], []))
+        enc_u = [canon(k) for k in keep_u]
+        len_c = sum(len(e) for _k, _f, e in keep_c) + max(0, len(keep_c) - 1)
+        len_u = sum(len(e) for e in enc_u) + max(0, len(enc_u) - 1)
+        size = packet_size(topic, len(base) + len_c + len_u, True)
         if size <= limit:
-            return Built(payload, size, digest_of(doc), fams, len(keep_c), len(keep_u), truncated)
+            conds = sorted(keep_c, key=lambda x: x[0])
+            body_c = b",".join(e for _k, _f, e in conds)
+            body_u = b",".join(enc_u)
+            # cheile sunt sortate: "conditions" e prima, "unknown" are o singură apariţie în schelet
+            payload = base.replace(b'{"conditions":[]', b'{"conditions":[' + body_c + b']', 1)
+            payload = payload.replace(b'"unknown":[]', b'"unknown":[' + body_u + b']', 1)
+            digest = hashlib.sha256(canon(fams) + b"|" + body_c + b"|" + body_u + b"|" +
+                                    (b"t" if truncated else b"f")).hexdigest()
+            return Built(payload, packet_size(topic, len(payload), True), digest, fams, len(keep_c),
+                         len(keep_u), truncated)
         if not keep_c and not keep_u:
             return None
         over = max(size - limit, 1)
         # întâi cheile unknown (o familie incompletă oricum nu închide nimic), apoi condiţiile, de la
         # coada ordinii de păstrare (§4.4)
         while over > 0 and keep_u:
-            over -= len(keep_u.pop().encode()) + 3
+            over -= len(canon(keep_u.pop())) + 1
         while over > 0 and keep_c:
-            over -= len(canon(keep_c.pop())) + 1
+            over -= len(keep_c.pop()[2]) + 1
 
 
 def retired_payload(src: str, inc: str, seq: int, sup: list, wall: float | None = None) -> bytes:

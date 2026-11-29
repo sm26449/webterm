@@ -707,6 +707,7 @@ class Link:
         self.snapshot_refused = False
         self.snapshot_limit = False
         self.handoff_blocked = ""
+        self.handoff_blocked_reason = ""
         self.handoff_last = {}
 
     # ── lifecycle ──
@@ -796,8 +797,8 @@ class Link:
             self._error("config_invalid")
             return 5.0
         if h is not None:
-            return await self._handoff_step(h)
-        self.handoff_blocked = ""
+            return await self._handoff_step(h, route)
+        self.handoff_blocked = self.handoff_blocked_reason = ""
         if route is None or not route.enabled:
             self.state, self.down_since = "disabled", None
             return None
@@ -857,7 +858,7 @@ class Link:
         return True, None
 
     # ── the retirement handoff (§11.3) ──
-    async def _handoff_step(self, h):
+    async def _handoff_step(self, h, route=None):
         # INV-15 (docs/design/INVARIANTS.md): o retragere trece prin aceeaşi poartă; niciuna sub oprire
         # sau sub alt id de deployment; rezultatul + ştergerea credenţialelor se comit FULL înaintea rutei noi
         ok, _why = _may_connect()
@@ -868,7 +869,12 @@ class Link:
         cur_id = await db.get_setting(mqtthold.K_ID) or ""
         if h["mqtt_id"] != cur_id or not mqtthold.valid_mqtt_id(cur_id):
             # T-H3: o retragere creată sub alt id de deployment nu rulează niciodată; nici ruta nouă
-            self.state, self.handoff_blocked = "handoff_blocked", h["op_id"]
+            self.state, self.handoff_blocked, self.handoff_blocked_reason = "handoff_blocked", h["op_id"], "foreign_id"
+            return None
+        if route is not None and (route.latched() or (self._latch_unsaved is not None and self._latch_unsaved == (
+                route.rev, env_digest(route) if route.env else ""))):
+            # L2: sub zăvorul de coliziune nicio conexiune, nici pentru o retragere (acelaşi client id)
+            self.state, self.handoff_blocked, self.handoff_blocked_reason = "handoff_blocked", h["op_id"], "collision"
             return None
         if self.worker.busy:
             self.state = "connect_stuck_wait"
@@ -912,10 +918,16 @@ class Link:
         route = Route(rev=-1, enabled=True, source="stored", url=h["old_url"], host=host, port=port,
                       username=username, password_encrypted=h["old_password_encrypted"], ca_pem=h["old_ca_pem"] or "",
                       prefix=prefix, name="", collision_rev=None)
+        # L4: conexiunea retragerii nu suprascrie starea rutei active (eroare, certificatul brokerului)
+        kept = (self.last_error, self.last_error_at, self.cert_not_after)
         self.last_error = ""
-        conn = await self._connect(route, h["mqtt_id"], path="retirement", op_id=h["op_id"])
+        try:
+            conn = await self._connect(route, h["mqtt_id"], path="retirement", op_id=h["op_id"])
+            err = self.last_error
+        finally:
+            self.last_error, self.last_error_at, self.cert_not_after = kept
         if conn is None:
-            return "failed", self.last_error or "connect"
+            return "failed", err or "connect"
         rc1 = rc2 = -1
         try:
             conn.ready = True
@@ -1311,8 +1323,9 @@ class Link:
             gap = mqttevents.COALESCE_BIG_S if sn["size"] > mqttevents.BIG_PAYLOAD else mqttevents.COALESCE_S
             if since < gap:
                 return
-            # fără o schimbare semnalată, o reconstruire la 5 s prinde observaţiile care au îmbătrânit
-            if not mqttevents.STATE["dirty"] and now - sn["built_at"] < 5.0:
+            # M3: fără o schimbare semnalată, nimic de reconstruit până îmbătrâneşte următoarea
+            # observaţie sau trecere (momentul calculat de sweep-ul anterior)
+            if not mqttevents.STATE["dirty"] and now < mqttevents.STATE.get("next_age", 0.0):
                 return
         mqttevents.STATE["dirty"] = False
         t = topic(conn.route.prefix, conn.mqtt_id, "snapshot")
@@ -1481,7 +1494,7 @@ class Link:
                              "unknown": self.snap["unknown"], "truncated": self.snap["truncated"],
                              "refused": self.snapshot_refused, "broker_limit": self.snapshot_limit,
                              "families": mqttevents.coverage()},
-                "handoff_blocked": self.handoff_blocked}
+                "handoff_blocked": self.handoff_blocked, "handoff_blocked_reason": self.handoff_blocked_reason}
 
 
 async def pending_handoff():
