@@ -1521,7 +1521,9 @@ def _is_muted(row: dict, now: float) -> bool:
 # ── 3.9: the `health` family of the MQTT snapshot (EVENT-PUBLISHING.md §6.1) ─────────────────
 # Un singur proprietar per subiect: certs.* → familia `cert` (certmon), backup.* → `backup` (tick-ul de
 # backup), iar verificările care au propriul canal de alertă sau sunt despre publicare nu se publică.
-MQTT_NOT_HEALTH = frozenset({"signing.state", "agents.update_blocked", "update.available", "alerts.mqtt"})
+# agents.outdated / agents.python sunt verificări de versiune (§6.1 → niciuna, review L7)
+MQTT_NOT_HEALTH = frozenset({"signing.state", "agents.update_blocked", "update.available", "alerts.mqtt",
+                             "agents.outdated", "agents.python"})
 _MQTT_TIER_WINDOW = {"fast": 120.0, "config": 2 * HOURLY, "hourly": 2 * HOURLY, "daily": 2 * DAILY}
 
 

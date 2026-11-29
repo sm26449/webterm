@@ -455,16 +455,7 @@ async def check_all(forward_domain: str = "") -> dict:
         # 3.9 (EVENT-PUBLISHING.md §6.1, §7.1): fiecare nume scanat, ÎNAINTEA dedup-ului de alertă. O
         # sondă eşuată (`error`, inclusiv timeout) e `unknown`: inaccesibil nu înseamnă expirat
         for item in items.values():
-            subj = mqttevents.cert_subject(item["name"])
-            st = item.get("state")
-            if st == "error":
-                mqttevents.observe("cert", subj, "unknown")
-            elif st in ("expiring", "expiring_soon", "expired", "default", "mismatch"):
-                mqttevents.observe("cert", subj, "bad", "warning" if st in ("expiring", "expiring_soon") else "critical",
-                                   args={"name": item["name"], "scope": item.get("role", ""), "cert_state": st,
-                                         "days_left": int(item.get("days_left") or 0)})
-            else:
-                mqttevents.observe("cert", subj, "good")
+            mqtt_observe_item(item)
         mqttevents.pass_done("cert")
         try:
             store = await _load_alerts()
@@ -480,6 +471,22 @@ async def check_all(forward_domain: str = "") -> dict:
         except Exception:                   # noqa: BLE001 — the status must still update
             log.exception("certmon: alerting failed")
         return status()
+
+
+def mqtt_observe_item(item: dict) -> None:
+    """One scanned name → the `cert` family (§6.1): `ok` good; a failed probe (`error`, timeouts
+    included) unknown, since unreachable is not expired; the bad states bad; anything else unknown
+    (L8: fail closed)."""
+    subj = mqttevents.cert_subject(item["name"])
+    st = item.get("state")
+    if st == "ok":
+        mqttevents.observe("cert", subj, "good")
+    elif st in ("expiring", "expiring_soon", "expired", "default", "mismatch"):
+        mqttevents.observe("cert", subj, "bad", "warning" if st in ("expiring", "expiring_soon") else "critical",
+                           args={"name": item["name"], "scope": item.get("role", ""), "cert_state": st,
+                                 "days_left": int(item.get("days_left") or 0)})
+    else:
+        mqttevents.observe("cert", subj, "unknown")
 
 
 async def _mqtt_cert_authority():

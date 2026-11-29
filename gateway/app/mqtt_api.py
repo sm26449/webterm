@@ -123,9 +123,11 @@ async def _handoffs_json() -> list:
     clean-up for an old destination that was not retired (failed / restored)."""
     rows = await db.fetchall("SELECT op_id, mqtt_id, from_rev, to_rev, old_url, old_prefix, state, code, "
                              "created_at, finished_at FROM mqtt_handoff ORDER BY created_at DESC LIMIT 20")
+    cur_id = await db.get_setting(mqtthold.K_ID) or ""
     out = []
     for r in rows:
         d = dict(r)
+        d["blocked"] = r["state"] == "pending" and r["mqtt_id"] != cur_id     # L3: only an Owner may discard it
         d["unresolved"] = r["state"] in ("failed", "restored")
         d["cleanup"] = ("mosquitto_pub -r -n -t %s/%s/status" % (r["old_prefix"], r["mqtt_id"])
                         if d["unresolved"] else "")
@@ -324,15 +326,22 @@ async def dismiss_retired(body: RetiredIn, request: Request, user=Depends(authz.
     op = (body.op_id or "").strip().lower()
     if len(op) != 32 or any(c not in "0123456789abcdef" for c in op):
         raise ApiError(409, "settings.mqttStale", "unknown retirement; reload")
-    row = await db.fetchone("SELECT state, old_url, old_prefix FROM mqtt_handoff WHERE op_id=?", op)
-    if row is None or row["state"] not in ("failed", "restored"):
+    row = await db.fetchone("SELECT state, mqtt_id, old_url, old_prefix FROM mqtt_handoff WHERE op_id=?", op)
+    cur_id = await db.get_setting(mqtthold.K_ID) or ""
+    # L3: o predare în aşteptare creată sub ALT id de deployment nu rulează niciodată; Owner-ul o poate
+    # renunţa (re-auth, audit), ceea ce îi şterge şi credenţialele
+    foreign = row is not None and row["state"] == "pending" and row["mqtt_id"] != cur_id
+    if row is None or (row["state"] not in ("failed", "restored") and not foreign):
         raise ApiError(409, "settings.mqttStale", "the retirement changed since the page was loaded; reload")
+    if foreign and not _owner_level(request):
+        raise ApiError(403, "settings.mqttOwnerOnly", "only an Owner can discard a retirement of another deployment")
     await stepup.reauth_for_access_change(user, request, body, "dismiss an unretired MQTT destination")
     async with mqtthold.WRITER.lock:
         try:
             await mqtthold.WRITER.commit([
-                ("UPDATE mqtt_handoff SET state='dismissed', old_username_encrypted=NULL, old_password_encrypted=NULL "
-                 "WHERE op_id=? AND state IN ('failed','restored')", (op,)),
+                ("UPDATE mqtt_handoff SET state='dismissed', old_username_encrypted=NULL, old_password_encrypted=NULL, "
+                 "finished_at=COALESCE(finished_at, ?) WHERE op_id=? AND (state IN ('failed','restored') OR "
+                 "(state='pending' AND mqtt_id != ?))", (time.time(), op, cur_id)),
                 mqtthold.PRUNE_HANDOFFS_SQL], require=(0,))
         except mqtthold.StaleWrite:
             raise ApiError(409, "settings.mqttStale", "the retirement changed since the page was loaded; reload") from None
@@ -343,6 +352,7 @@ async def dismiss_retired(body: RetiredIn, request: Request, user=Depends(authz.
         host = mqttlink.parse_url(row["old_url"])[0]
     except mqttlink.LinkError:
         host = "-"
-    audit.detail(request, "mqtt: unretired destination dismissed (broker %s, prefix %s, was %s)" % (
+    audit.detail(request, "mqtt: %s (broker %s, prefix %s, was %s)" % (
+        "pending retirement of another deployment id discarded" if foreign else "unretired destination dismissed",
         host, row["old_prefix"], row["state"]))
     return await _route_json()
