@@ -17,11 +17,17 @@ decides when they are required:
 The routes that call it are in api.py (`[stepup]`, `[install]`...) and the `*_api.py` route modules
 (`deploy_keys_api.py`, `hosts_api.py`, `docker_api.py`...); nothing here imports api.py.
 """
+import asyncio
 import time
 
 from . import config, db, security, webauthn_api
 from .errors import ApiError, rate_limited
 
+
+# Serializează scrierea `require_2fa` (+ închiderea ferestrelor) cu deschiderea unei ferestre de
+# step-up cu parola: altfel o cerere /stepup cu parola, pornită înainte de activare, putea deschide
+# fereastra DUPĂ ce activarea le închisese (review 3.9.1, L3).
+REQUIRE_2FA_LOCK = asyncio.Lock()
 
 _NEEDS_FACTOR_MSG = ("set up a passkey or an authenticator code (TOTP) to access hosts "
                      "that require 2FA")
@@ -98,8 +104,16 @@ async def consume_factor(host_id: int, user, grant: str, password: str,
         # endpoint un oracol de parolă fără niciun câştig.
         raise ApiError(403, "stepup.needsFactor", _NEEDS_FACTOR_MSG)
     if password and await verify_reauth_password(user, password):
-        security.open_stepup_window(user["id"], host_id)
-        _mark_password_window(user["id"], host_id)
+        # review 3.9.1 (L3): `host_2fa` a fost citit înainte de verificarea parolei (argon2 durează);
+        # dacă între timp hostul a trecut pe require_2fa, o fereastră deschisă acum cu parola ar fi
+        # exact ce INV-04 interzice. Re-citim SUB acelaşi lock cu care `set_require_2fa` scrie
+        # flagul şi închide ferestrele, deci cele două nu se pot întrepătrunde.
+        async with REQUIRE_2FA_LOCK:
+            row = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", host_id)
+            if row is not None and row["require_2fa"]:
+                raise ApiError(403, "stepup.needsFactor", _NEEDS_FACTOR_MSG)
+            security.open_stepup_window(user["id"], host_id)
+            _mark_password_window(user["id"], host_id)
         return
     raise ApiError(403, "stepup.password", ("re-enter your account password" + what))
 

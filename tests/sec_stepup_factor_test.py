@@ -173,6 +173,23 @@ async def main():
         check("#3: require_host_stepup refuză fereastra deschisă DOAR cu parola pe un host 2FA",
               r.status_code == 403 and (_code(r) or "").startswith("stepup."), "%s %s" % (r.status_code, r.text[:120]))
         security._stepup_windows.clear()
+        # review 3.9.1 (L3): /stepup cu parola în cursă cu activarea require_2fa (activarea cade
+        # între citirea flagului şi deschiderea ferestrei — exact în timpul verificării parolei)
+        p4 = (await c.post("/api/hosts", json={"name": "cursa-2fa"})).json()["id"]
+        real_verify = stepup.verify_reauth_password
+
+        async def racing_verify(u, pw):
+            await db.execute("UPDATE hosts SET require_2fa=1 WHERE id=?", p4)
+            security.clear_stepup_for_host(p4)
+            return await real_verify(u, pw)
+        stepup.verify_reauth_password = racing_verify
+        try:
+            r = await c.post(f"/api/hosts/{p4}/stepup", json={"stepup_password": PW})
+        finally:
+            stepup.verify_reauth_password = real_verify
+        check("L3: hostul a devenit 2FA în timpul verificării parolei → 403, fără fereastră deschisă",
+              r.status_code == 403 and not security.stepup_window_is_open(uid, p4), "%s %s" % (r.status_code, r.text[:120]))
+        security._stepup_windows.clear()
 
         # ── fix 2: avertisment la activarea require_2fa fără factor ──────────
         other = (await c.post("/api/hosts", json={"name": "devine-critic"})).json()["id"]
