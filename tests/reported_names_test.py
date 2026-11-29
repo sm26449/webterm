@@ -13,7 +13,7 @@ import tempfile
 os.environ["WEBTERM_DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gateway"))
 
-from app import config, core, db, netnames, security  # noqa: E402
+from app import config, core, db, deploy_keys_api, netnames, security  # noqa: E402
 
 ok = 0
 total = 0
@@ -53,9 +53,12 @@ def unit():
         check("valid_host(%r)" % h, netnames.valid_host(h))
     for h in bad_h:
         check("NOT valid_host(%r)" % (h if not isinstance(h, str) else h[:30]), not netnames.valid_host(h))
-    for u in ["root", "deploy", "_svc", "a-b_c"]:
+    # L-3 (audit 3.9.1): conturi LDAP / AD cu punct sau majuscule sunt valide
+    for u in ["root", "deploy", "_svc", "a-b_c", "john.doe", "Admin", "J.Doe-2", "x" * 32]:
         check("valid_user(%r)" % u, netnames.valid_user(u))
-    for u in ["-oProxyCommand=x", "Root", "a b", "a\nb", "", "x" * 40, "a@b", None]:
+    for u in ["-oProxyCommand=x", "a b", "a\nb", "", "x" * 40, "a@b", None, ".hidden", "-a.b",
+              "@a", "%h", "a%h", "a$", "a/b", "a:b", "a\tb", "a\x00b", "a\x7fb", "1abc",
+              "a${HOME}", "a;id", "a'b", "j\u00f6rg", " a", "a ", "john\n", "a\r"]:
         check("NOT valid_user(%r)" % u, not netnames.valid_user(u))
 
 
@@ -86,6 +89,24 @@ async def main():
     r = await report(plain, "web01.lan", "ops")
     check("ingestie: valori valide se scriu (rând fără credenţial)",
           r["hostname"] == "web01.lan" and r["agent_user"] == "ops", dict(r))
+    # L-3 (audit 3.9.1): un user LDAP / AD cu punct sau majuscule se păstrează, iar Test-ul cheii de
+    # deploy şi „ssh config" îl folosesc (refuzat cu 400 sshkey.badTarget înainte)
+    r = await report(plain, "web01.lan", "john.doe")
+    check("L-3: ingestie: user cu punct (john.doe) se scrie", r["agent_user"] == "john.doe", dict(r))
+    tgt = await deploy_keys_api._dk_ssh_target(plain)
+    check("L-3: ţinta cheii de deploy foloseşte john.doe", tgt == ("john.doe", "web01.lan"), tgt)
+    r = await report(plain, "web01.lan", "Admin")
+    check("L-3: ingestie: user cu majusculă (Admin) se scrie", r["agent_user"] == "Admin", dict(r))
+    r = await report(plain, "web01.lan", "john\n")
+    check("ingestie: user cu rând nou final ignorat", r["agent_user"] == "Admin", dict(r))
+    await db.execute("UPDATE hosts SET agent_user=? WHERE id=?", "-oX", plain)
+    try:
+        await deploy_keys_api._dk_ssh_target(plain)
+        check("folosire: un user invalid deja în DB → refuz", False)
+    except Exception as e:      # noqa: BLE001
+        check("folosire: un user invalid deja în DB → refuz (sshkey.badTarget)",
+              getattr(e, "code", "") == "sshkey.badTarget", repr(e))
+    await db.execute("UPDATE hosts SET agent_user='ops' WHERE id=?", plain)
     r = await report(cred, "attacker.example", "ops")
     check("INV-01: rândul cu credenţial stocat îşi păstrează hostname-ul (ţinta parolei nu se mută)",
           r["hostname"] == "10.0.0.2" and r["agent_user"] == "ops", dict(r))

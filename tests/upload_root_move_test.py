@@ -144,7 +144,15 @@ def pure_checks():
         except rootmove.MoveError:
             check("staged_paths: refuses agent inbox %r" % inbox, True)
     good = dict(one[0], size=1, sha256="0" * 64)
-    for user in ("", None, "-rf", "#0", "root$", "a b", "a;id", "$(id)", "Web", "x" * 33, "a\nb"):
+    for user in ("webterm\n", "john.doe"):
+        try:
+            rootmove.check_user(user)
+            check("check_user: refuses %r (L-3: fullmatch; no dot for chown)" % user, False)
+        except rootmove.MoveError:
+            check("check_user: refuses %r (L-3: fullmatch; no dot for chown)" % user, True)
+    for user in ("", None, "-rf", "#0", "root$", "a b", "a;id", "$(id)", "Web", "x" * 33, "a\nb",
+                 # L-3 (audit 3.9.1): `\n` final refuzat; punctul rămâne refuzat aici (chown user.grup)
+                 "webterm\n", "john.doe"):
         try:
             rootmove.command(user, INBOX, "/srv", [good])
             check("command: refuses agent user %r" % (user,), False)

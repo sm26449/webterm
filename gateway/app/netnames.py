@@ -12,13 +12,20 @@ import os
 import re
 import socket
 
-# acelaşi tipar ca rootmove._USER_RE (useradd / POSIX portabil); fără liniuţă la început
-USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+# Numele unui user Unix raportat de agent, pus într-o destinaţie `ssh` sau într-un `User` din
+# `~/.ssh/config`. Setul POSIX portabil plus punct şi majuscule: conturile din LDAP / AD (`john.doe`,
+# `Admin`) sunt reale, iar tiparul `useradd` (doar litere mici) le arunca după upgrade-ul 3.9.1 —
+# Test-ul cheii de deploy şi „ssh config" se rupeau (audit 3.9.1, L-3). Rămân refuzate: liniuţa la
+# început (opţiune), `@` (ssh desparte user@host), `%` (token ssh_config), `$`, `/`, `:`, spaţii,
+# control. NU e tiparul din rootmove: acolo userul intră în `chown` ca root, unde `john.doe` se poate
+# citi `user.grup` — rootmove îşi păstrează tiparul strict.
+USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9._-]{0,31}$")
 _LABEL_RE = re.compile(r"^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$")
 
 
 def valid_user(u) -> bool:
-    return isinstance(u, str) and bool(USER_RE.match(u))
+    # fullmatch: `$` din `match` acceptă şi un `\n` final — un rând nou în plus în ssh config
+    return isinstance(u, str) and bool(USER_RE.fullmatch(u))
 
 
 def valid_host(h) -> bool:

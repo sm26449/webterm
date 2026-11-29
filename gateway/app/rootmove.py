@@ -149,7 +149,8 @@ def check_name(n) -> str:
 def check_user(u) -> str:
     """The agent's user (reported by the agent, stored in hosts.agent_user). Unknown or odd → no
     command at all: we would not know as whom to read the staged files."""
-    if not isinstance(u, str) or not _USER_RE.match(u) or shlex.split(shlex.quote(u)) != [u]:
+    # fullmatch: `$` din `match` lasă să treacă un `\n` final (audit 3.9.1, L-3)
+    if not isinstance(u, str) or not _USER_RE.fullmatch(u) or shlex.split(shlex.quote(u)) != [u]:
         raise MoveError("the agent's user is unknown or not a plain user name")
     return u
 
