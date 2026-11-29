@@ -141,6 +141,37 @@ async def main():
               not backup_api._schedule_reduced("off", False, "daily", False)
               and backup_api._schedule_reduced("daily", False, "weekly", False))
 
+        # ── (2b) audit 3.9.1, M4: o cerere decisă pe o configuraţie veche nu reduce programarea ──
+        await db.set_setting("backup_schedule", "off")
+        await db.set_setting("backup_include_tx", "0")
+        real_get = db.get_setting
+        slowed = {"n": 0}
+
+        async def slow_get(key, default=None):
+            v = await real_get(key, default)
+            if key == "backup_schedule" and slowed["n"] == 0:
+                slowed["n"] = 1
+                await asyncio.sleep(0.3)          # „weekly" a citit „off"; „daily" vine între timp
+            return v
+        db.get_setting = slow_get
+        try:
+            async def weekly():
+                return await c.post("/api/backup/schedule", json={"schedule": "weekly"})
+
+            async def daily():
+                await asyncio.sleep(0.05)
+                return await c.post("/api/backup/schedule", json={"schedule": "daily"})
+            rw, rd = await asyncio.gather(weekly(), daily())
+        finally:
+            db.get_setting = real_get
+        final = await db.get_setting("backup_schedule")
+        final_tx = await db.get_setting("backup_include_tx")
+        check("M4: weekly decis pe off nu suprascrie un daily pus între timp (fără re-auth)",
+              final == "daily" and final_tx == "0" and rw.status_code == 200 and rd.status_code == 200,
+              (final, final_tx, rw.status_code, rd.status_code))
+        await db.set_setting("backup_schedule", "off")
+        await db.set_setting("backup_include_tx", "0")
+
         # ── (3) deconectarea / eliminarea destinaţiei off-host ──
         await db.set_setting("cloud_provider", "sftp")
         r = await c.post("/api/backup/cloud/disconnect")

@@ -428,19 +428,33 @@ async def backup_verify_upload(request: Request, user=Depends(authz.perm('backup
     return {"ok": True, **info}
 
 
+# M4 (audit 3.9.1): decizia „e o reducere?" şi scrierea erau separate de await-uri, deci o cerere
+# care citise „off" (creştere, fără re-auth) putea scrie „weekly" PESTE un „daily" pus între timp de
+# altcineva — o reducere fără parolă şi fără alertă. Acum: decizie + scriere sub acelaşi lacăt, pe
+# configuraţia de ACUM, iar cele două câmpuri se scriu într-o singură instrucţiune.
+_SCHEDULE_LOCK = asyncio.Lock()
+
+
 @router.post("/api/backup/schedule")
 async def backup_schedule(body: BackupScheduleIn, request: Request,
                           user=Depends(authz.perm('backups.manage'))):
     if body.schedule not in ("off", "daily", "weekly"):
         raise ApiError(400, "backup.badSchedule", "invalid schedule (off/daily/weekly)")
-    old = await db.get_setting("backup_schedule", "off")
-    old_tx = (await db.get_setting("backup_include_tx", "0")) == "1"
-    reduced = _schedule_reduced(old, old_tx, body.schedule, body.include_transcripts)
-    if reduced:
-        await stepup.require_account_reauth(user, body.current_password, body.stepup_grant,
-                                            "reducing the backup schedule")
-    await db.set_setting("backup_schedule", body.schedule)
-    await db.set_setting("backup_include_tx", "1" if body.include_transcripts else "0")
+    async with _SCHEDULE_LOCK:
+        old = await db.get_setting("backup_schedule", "off")
+        old_tx = (await db.get_setting("backup_include_tx", "0")) == "1"
+        reduced = _schedule_reduced(old, old_tx, body.schedule, body.include_transcripts)
+        if reduced:
+            await stepup.require_account_reauth(user, body.current_password, body.stepup_grant,
+                                                "reducing the backup schedule")
+        # dreptul re-verificat la graniţa scrierii (un rol retras cât aşteptam re-auth-ul)
+        authz.require_global(await authz.grants_for_user(user["id"]) if user["id"] is not None
+                             else request, "backups.manage")
+        await db.execute(
+            "INSERT INTO app_settings(key, value) VALUES(?,?),(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            "backup_schedule", body.schedule,
+            "backup_include_tx", "1" if body.include_transcripts else "0")
     # 3.9: o programare nouă = o altă identitate: rezultatul vechi devine `unknown` acum, nu la tick
     mqttevents.request_refresh("backup")
     await observe_backup_records()
