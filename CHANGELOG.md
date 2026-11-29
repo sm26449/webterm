@@ -201,11 +201,25 @@ This release tightens several rules; read these before upgrading.
   asked for the password, now sends the same alert. Turning backups on or
   making them more frequent needs nothing extra.
 
+- **Final-review fixes.** A live guest no longer receives plaintext scrollback when the link is
+  revoked while the terminal history is being fetched, and a live link whose sharer's SSO sign-in
+  is older than `WEBTERM_OIDC_SESSION_MAX_HOURS` no longer opens. A plaintext replay re-checks
+  the link after reading each piece from disk and after recording the open, so a revoke in between
+  gives a clean 404 instead of a cut-off response. A host-to-host copy keeps only a real second
+  factor as its authorisation (a password window on a host without 2FA no longer carries over when
+  *Require 2FA* is turned on), forgets it when the setting changes, and keeps a renewed factor
+  until that factor's own 60 minutes. Two concurrent backup-schedule changes can no longer reduce
+  the schedule without the password, and the frequency and the transcripts flag are saved together.
+  A pending Google Drive / Dropbox authorisation is tied to the browser that started it and to
+  the destination it was started for; disconnecting or reconfiguring cancels it. Local-use NAT64
+  addresses (`64:ff9b:1::/48`) in the standard layout are no longer refused by mistake. Step-up
+  prompts on jump targets ask for the right host: the server now names the host that needs the
+  factor, and the web UI uses it (it prompted for the target instead of the bastion, or not at all
+  when adding or testing a host).
+
 ### Known issues (for 3.9.2)
-From the final review of this release; none grants access, all are small.
-- Removing the local password, and a sign-in that simply expires, end a writable guest's access at
-  the next check (at most 60 seconds) rather than at once; so do folder and tag changes made
-  outside the host editor.
+From the final reviews of this release. The first needs an agent update and is the one to know
+about; the others grant no access.
 - **Names resolved by an agent are not checked against the blocked addresses.** Port forwards and
   SSH-jump / Telnet-jump targets are checked at the gateway only when written as an address; the
   agent (or the bastion, for SSH direct-tcpip) resolves a name itself, so a DNS name that resolves
@@ -213,6 +227,9 @@ From the final review of this release; none grants access, all are small.
   to manage forwards on that agent. Agent 62 (planned for 3.9.2) refuses it on the agent side.
   Until then, give forwards an IP address, or keep *manage forwards* to people you trust with the
   agent's network.
+- Removing the local password, and a sign-in that simply expires, end a writable guest's access at
+  the next check (at most 60 seconds) rather than at once; so do folder and tag changes made
+  outside the host editor.
 - A guardrail rule whose pattern no longer compiles (only possible with a damaged settings row) is
   skipped; under heavy load a slow rule can block or ask about a harmless command (fail closed,
   audited).
