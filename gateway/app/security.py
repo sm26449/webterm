@@ -621,29 +621,16 @@ async def user_for_token(token: Optional[str]):
 
 
 async def web_session_hash_valid(token_hash: str) -> bool:
-    """`session_valid`, dar după hash-ul tokenului (ce păstrăm despre o sesiune web): există,
-    n-a expirat absolut şi nici la inactivitate. Fără glisare de `last_seen`."""
-    now = time.time()
-    ws = await db.fetchone("SELECT last_seen FROM web_sessions WHERE token_hash=? AND expires > ?",
-                           token_hash, now)
-    if not ws:
-        return False
-    last = ws["last_seen"]
-    return last is None or now - last <= WEB_SESSION_IDLE
-
-
-async def session_valid(token: Optional[str]) -> bool:
-    """Revalidare pentru WS-uri de lungă durată: sesiunea încă există, nu e expirată şi nu e
-    idle-expired — FĂRĂ a aluneca `last_seen` (altfel un WS deschis ar ţine sesiunea vie la
-    nesfârşit). Slide-ul rămâne pe cererile HTTP reale (poll-ul de stare). Prinde logout
-    (rândul e şters de `destroy_web_session`) şi idle-expiry pe un socket deja deschis."""
-    if not token:
-        return False
+    """`session_valid`, dar după hash-ul tokenului (ce păstrăm despre o sesiune web): ACELEAŞI
+    criterii, fără glisare de `last_seen` — există, n-a expirat absolut, nici la inactivitate, contul
+    există şi nu e dezactivat, iar o sesiune SSO nu trece de WEBTERM_OIDC_SESSION_MAX_HOURS. Înainte
+    lipsea regula SSO (audit 3.9.1, L2): un link live dat de pe un dispozitiv SSO prea vechi pentru
+    validatorul normal se deschidea încă."""
     now = time.time()
     ws = await db.fetchone(
         "SELECT w.last_seen, w.created, u.sso_subject, u.id AS uid, u.disabled FROM web_sessions w"
         " LEFT JOIN users u ON u.id = w.user_id WHERE w.token_hash=? AND w.expires > ?",
-        sha256_hex(token), now)
+        token_hash, now)
     if not ws:
         return False
     if ws["uid"] is None or ws["disabled"]:                  # 3.6.11: cont dezactivat / şters
@@ -654,6 +641,17 @@ async def session_valid(token: Optional[str]) -> bool:
     if _sso_session_too_old(ws, ws["created"], now):      # 3.6.5: WEBTERM_OIDC_SESSION_MAX_HOURS
         return False
     return True
+
+
+async def session_valid(token: Optional[str]) -> bool:
+    """Revalidare pentru WS-uri de lungă durată: sesiunea încă există, nu e expirată şi nu e
+    idle-expired — FĂRĂ a aluneca `last_seen` (altfel un WS deschis ar ţine sesiunea vie la
+    nesfârşit). Slide-ul rămâne pe cererile HTTP reale (poll-ul de stare). Prinde logout
+    (rândul e şters de `destroy_web_session`) şi idle-expiry pe un socket deja deschis.
+    Un singur set de criterii cu `web_session_hash_valid` (L2)."""
+    if not token:
+        return False
+    return await web_session_hash_valid(sha256_hex(token))
 
 
 async def require_user(request: Request):

@@ -112,6 +112,29 @@ async def main():
     for cl in (c1, c2):
         await cl.aclose()
 
+    # ── audit 3.9.1, L2: dispozitivul unui emitent SSO, mai vechi decât WEBTERM_OIDC_SESSION_MAX_HOURS ──
+    from app import config
+    hs = await U.add_host(owner, "sso-h", folder="prod")
+    us = await U.add_user("sso@x.co", bindings=[("operator", "folder", "prod")])
+    await db.execute("UPDATE users SET sso_subject='sub-x' WHERE id=?", us)
+    ss = await U.add_session(hs, created_by=us)
+    wtok = await security.create_web_session(us, "dev", False)
+    wh = security.sha256_hex(wtok)
+    await db.execute("UPDATE web_sessions SET created=? WHERE token_hash=?", time.time() - 13 * 3600, wh)
+    tsso = await _share(ss, us)
+    await db.execute("UPDATE sessions SET share_by_session=? WHERE id=?", wh, ss)
+    old_max = config.OIDC_SESSION_MAX_HOURS
+    try:
+        config.OIDC_SESSION_MAX_HOURS = 0
+        r = await anon.get(f"/api/shared/{tsso}")
+        check("L2: control — fără limită SSO, linkul se deschide", r.status_code == 200, r.status_code)
+        config.OIDC_SESSION_MAX_HOURS = 12
+        r = await anon.get(f"/api/shared/{tsso}")
+        check("L2: dispozitivul SSO e mai vechi decât limita → linkul nu se mai deschide (404)",
+              r.status_code == 404, r.status_code)
+    finally:
+        config.OIDC_SESSION_MAX_HOURS = old_max
+
     # ── audit 3.9.1: schimbarea parolei revocă DOAR ce a emis contul (era global) ──
     hp = await U.add_host(owner, "pw", folder="prod")
     ua = await U.add_user("pa@x.co", bindings=[("operator", "folder", "prod")])
