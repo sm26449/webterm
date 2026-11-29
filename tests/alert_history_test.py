@@ -181,7 +181,9 @@ async def main():
         adm = await _rows(u2, "admin_change")   # u1 şi-a pierdut-o la testul de retenţie
         check("3.5.15: schimbare de securitate → cheie stabilă + descriere cu cheie proprie",
               adm and adm[0]["msg_key"] == "security_change"
-              and '"what_key":"account_created"' in (adm[0]["msg_params"] or "")
+              # 3.9 (review MQTT faza 3): un cont creat direct cu rol de Owner = `owner_granted`, critic
+              and '"what_key":"owner_granted"' in (adm[0]["msg_params"] or "")
+              and adm[0]["severity"] == "critical"
               and "doi@x.co" in adm[0]["msg_params"], str(dict(adm[0])) if adm else "")
         mp = alert_history.message_params({"ok": "x", "Bad Key": "y", "n": 3, "flag": True,
                                            "obj": {"a": 1}, "err": "token=sekrit123"})
