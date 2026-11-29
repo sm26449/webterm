@@ -595,6 +595,43 @@ async def main():
         check("…şi nicio deschidere contabilizată pe vreun link revocat",
               (await db.fetchone("SELECT COUNT(*) AS c FROM replay_opens"))["c"] == opens_before)
 
+        # (a2) audit 3.9.1, L3: revocat ÎN TIMPUL auditului deschiderii → tot 404 (nu 200 + corp tăiat)
+        real_opened = share_api._replay_opened
+        for path in ("/api/replay/cast", "/api/replay/text"):
+            t = await _raw_link(S_BIG, u1)
+            lid = await _link_id(t)
+
+            async def opened_then_revoke(request, row, what, _lid=lid):
+                await real_opened(request, row, what)
+                rr = await a.delete(f"/api/replay-links/{_lid}")
+                assert rr.status_code == 200, rr.text
+            share_api._replay_opened = opened_then_revoke
+            try:
+                replay.reset_limits()
+                r = await anon.get(path, headers=_pub(t))
+            finally:
+                share_api._replay_opened = real_opened
+            check(f"L3: {path}: revocat în timpul auditului → 404 link.invalid înainte de antete",
+                  r.status_code == 404 and r.json().get("code") == "link.invalid", "%s %s" % (r.status_code, r.text[:80]))
+        # (a3) L3: revocat în timpul citirii de pe disc → bucata citită nu mai pleacă
+        import tempfile as _tf
+        with _tf.NamedTemporaryFile(delete=False) as fh:
+            fh.write(b"x" * 100)
+        answers = iter([True, False])
+
+        async def flip():
+            return next(answers)
+        gen = share_api._legacy_emit_file(flip, fh.name, 100)
+        try:
+            await gen.__anext__()
+            leaked = True
+        except txstore.Revoked:
+            leaked = False
+        finally:
+            await gen.aclose()
+            os.unlink(fh.name)
+        check("L3: revocare în timpul citirii de pe disc → nicio bucată trimisă", leaked is False)
+
         # (b) revocat ÎN MIJLOCUL fluxului → se opreşte la bucata următoare
         for route, redact in ((share_api.replay_cast, 0), (share_api.replay_cast, 1),
                               (share_api.replay_text, 0)):

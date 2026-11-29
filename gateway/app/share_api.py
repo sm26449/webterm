@@ -954,6 +954,10 @@ async def _legacy_emit_file(still_valid, path, size: int):
             piece = await asyncio.to_thread(f.read, min(_LEGACY_CHUNK, size - sent))
             if not piece:
                 raise OSError("recording shrank while it was being sent")
+            # L3 (audit 3.9.1): citirea de pe disc e un `await` — o revocare din timpul ei se vede
+            # aici, înainte ca bucata să plece (verificarea de dinainte de citire rămâne: opreşte citirea)
+            if not await still_valid():
+                raise txstore.Revoked("revoked", "replay link no longer valid")
             sent += len(piece)
             yield piece
     finally:
@@ -978,8 +982,11 @@ async def replay_cast(request: Request):
     except OSError:
         replay.record_miss(security.client_ip(request))
         raise ApiError(404, "link.invalid", "invalid or expired link", headers=_REPLAY_HEADERS)
-    await _legacy_ready(request, still_valid)
+    await _legacy_ready(request, still_valid)           # revocat înainte: nicio deschidere numărată
+    # L3 (audit 3.9.1): auditul deschiderii are `await`-uri; garda se repetă DUPĂ el, imediat înainte
+    # de antete, ca o revocare din timpul lui să dea 404 curat, nu un 200 urmat de un corp tăiat
     await _replay_opened(request, row, "played")
+    await _legacy_ready(request, still_valid)
     body = _legacy_emit(still_valid, data) if data is not None else \
         _legacy_emit_file(still_valid, cast_path, size)
     return StreamingResponse(body, media_type="application/octet-stream",
@@ -1001,6 +1008,7 @@ async def replay_text(request: Request):
     # conversia şi mascarea au durat: re-verificat înainte de antete, apoi pe fiecare bucată
     await _legacy_ready(request, still_valid)
     await _replay_opened(request, row, "read as text")
+    await _legacy_ready(request, still_valid)           # L3: şi după auditul deschiderii
     return StreamingResponse(_legacy_emit(still_valid, data), media_type="text/plain; charset=utf-8",
                              headers={**_REPLAY_HEADERS, "Content-Length": str(len(data))})
 
