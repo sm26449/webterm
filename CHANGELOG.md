@@ -25,7 +25,9 @@ back.
   on the host, for any session id: another user's session, or their private root terminal
   (certificate renewal, System health fix). Files also accepted a session on another host. The
   session must now be on that host and be yours, or you need *watch sessions* there; a private
-  root terminal stays its owner's alone.
+  root terminal stays its owner's alone. A session with no recorded owner (adopted from a running agent, or opened before 3.6)
+  counts as someone else's, so its directory needs *watch sessions*. Serial and telnet sessions now
+  record who opened them from the first moment, so their owner keeps the directory.
 - **Revoking a replay link now also stops a playback already in progress** on installs without
   encrypted recordings (the default). The link was checked once when the request started and the
   whole recording or text view was then sent, so a request that began just before *Revoke* still

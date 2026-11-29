@@ -184,11 +184,13 @@ async def main():
     # ---- test 2: create_telnet_session (wiring db + hub real) ----
     core.sources[1] = FakeAgent(1)
     fwd = {"host_id": 1, "target_host": "127.0.0.1", "target_port": PORT, "scheme": "telnet"}
-    res = await core.create_telnet_session(fwd, "Switch core", 24, 80)
+    res = await core.create_telnet_session(fwd, "Switch core", 24, 80, created_by_id=7)
     tsid = res["id"]
     check("create_telnet_session → sesiune live", bool(tsid))
     row = await db.fetchone("SELECT * FROM sessions WHERE id=?", tsid)
     check("sesiunea are kind=telnet în db", row["kind"] == "telnet", row["kind"])
+    check("3.9.1: autorul e în rând din INSERT (nu NULL până la stamp), origin web",
+          row["created_by_id"] == 7 and row["origin"] == "web", (row["created_by_id"], row["origin"]))
     check("sursă per-sesiune înregistrată", tsid in core.session_sources)
     await asyncio.sleep(0.25)
     # read_tail citește doar octeții flush-uiți pe disc (fereastră de checkpoint ~2s);

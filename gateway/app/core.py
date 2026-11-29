@@ -3514,6 +3514,9 @@ async def reconcile(conn: AgentConnection, msg: dict) -> None:
         # hello). Nu-l adoptăm — o sesiune nu trece niciodată de la un host la altul — şi mergem
         # mai departe. Locul din plafon se consumă DOAR de o adopţie reală: altfel sid-urile
         # hostului vechi ar fi împins afară sesiunile noi ale acestuia (+ un `adoption_refused` fals).
+        # Autorul unei sesiuni adoptate nu e cunoscut (a pornit-o altcineva / altă instanţă):
+        # created_by_id rămâne NULL (rând „vechi"). Pentru cwd (sessctl.require_cwd_access) NULL nu
+        # e „a ta": cere session.watch — nu inventăm un autor ca să-l deschidem cuiva.
         await db.execute(
             "INSERT OR IGNORE INTO sessions(id, host_id, title, state, created, rows, cols)"
             " VALUES(?,?,?,?,?,?,?)",
@@ -4550,7 +4553,7 @@ async def serial_discover(host_id: int) -> list:
 
 async def create_serial_session(host_id: int, device: str, params: dict, title: str,
                                 rows: int = 24, cols: int = 80,
-                                tz: Optional[str] = None) -> dict:
+                                tz: Optional[str] = None, created_by_id: Optional[int] = None) -> dict:
     """Deschide o sesiune de consolă serială pe host. Ridică AgentGone (offline),
     SessionLimitReached (plafon), RuntimeError (device-ul refuză)."""
     agent = source_for(host_id)
@@ -4565,9 +4568,10 @@ async def create_serial_session(host_id: int, device: str, params: dict, title: 
     cfg = json.dumps({"device": device, **{k: params.get(k) for k in ("baud", "bits", "parity", "stop", "flow")}})
     await db.execute(
         "INSERT INTO sessions(id, host_id, title, state, created, rows, cols,"
-        " agent_epoch, kind, target_host, serial_config) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        " agent_epoch, kind, target_host, serial_config, created_by_id, origin)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         sid, host_id, title, "creating", time.time(), rows, cols, src.epoch, "serial",
-        device, cfg)
+        device, cfg, created_by_id, "web")
     row = await db.fetchone("SELECT * FROM sessions WHERE id=?", sid)
     hub = get_or_create_hub(row)
     resp = await src.create(sid, rows, cols, "xterm-256color", tz)
@@ -4582,7 +4586,8 @@ async def create_serial_session(host_id: int, device: str, params: dict, title: 
 
 
 async def create_telnet_session(forward_row, title: str, rows: int = 24,
-                                cols: int = 80, tz: Optional[str] = None) -> dict:
+                                cols: int = 80, tz: Optional[str] = None,
+                                created_by_id: Optional[int] = None) -> dict:
     """Deschide o sesiune telnet către ținta unui forward (scheme=telnet), tunelată
     prin agentul host-ului. Ridică AgentGone dacă host-ul e offline, SessionLimitReached
     la plafon, RuntimeError dacă ținta refuză conexiunea."""
@@ -4600,9 +4605,10 @@ async def create_telnet_session(forward_row, title: str, rows: int = 24,
     session_sources[sid] = src
     await db.execute(
         "INSERT INTO sessions(id, host_id, title, state, created, rows, cols,"
-        " agent_epoch, kind, target_host, target_port) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        " agent_epoch, kind, target_host, target_port, created_by_id, origin)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         sid, host_id, title, "creating", time.time(), rows, cols, src.epoch, "telnet",
-        thost, int(tport))
+        thost, int(tport), created_by_id, "web")
     # Creăm hub-ul ÎNAINTE de a porni pump-ul: serverul telnet trimite negocierea +
     # promptul instant la connect, iar pump-ul livrează prin `hubs.get(sid)` — dacă
     # hub-ul n-ar exista încă, primul output (ex. „login:") s-ar pierde.
@@ -4637,7 +4643,8 @@ async def _telnet_agent_for(host_id: int):
 
 
 async def create_telnet_jump_session(host_row, title: str, rows: int = 24,
-                                     cols: int = 80, tz: Optional[str] = None) -> dict:
+                                     cols: int = 80, tz: Optional[str] = None,
+                                     created_by_id: Optional[int] = None) -> dict:
     """Ca `create_telnet_session`, dar ţinta vine dintr-un HOST salvat (connection_type
     'telnet-jump') cuibărit sub agentul `via_host_id`: deschide un ForwardStream prin acel
     agent la hostname:port şi vorbeşte telnet peste el (acelaşi ForwardTelnetSource). Sesiunea
@@ -4656,9 +4663,10 @@ async def create_telnet_jump_session(host_row, title: str, rows: int = 24,
     session_sources[sid] = src
     await db.execute(
         "INSERT INTO sessions(id, host_id, title, state, created, rows, cols,"
-        " agent_epoch, kind, target_host, target_port) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        " agent_epoch, kind, target_host, target_port, created_by_id, origin)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         sid, host_row["id"], title, "creating", time.time(), rows, cols, src.epoch, "telnet",
-        thost, int(tport))
+        thost, int(tport), created_by_id, "web")
     # hub ÎNAINTE de pump (primul output „login:" soseşte instant) — ca în create_telnet_session
     row = await db.fetchone("SELECT * FROM sessions WHERE id=?", sid)
     hub = get_or_create_hub(row)
@@ -6505,11 +6513,16 @@ class UploadBusy(FileError):
     pass
 
 
+def actor_id(user) -> Optional[int]:
+    """Contul în numele căruia se face o acţiune: userul cookie-ului, sau creatorul unui token."""
+    return user.get("actor_id") if isinstance(user, dict) else user["id"]
+
+
 async def stamp_session(result, user, origin: str = "web") -> None:
     """Cine a deschis sesiunea (3.6, §A.6.9 / Q5): Operatorii tastează doar în sesiunile LOR.
     Scris imediat după creare; un rând pre-3.6 (NULL) rămâne „al tuturor"."""
     sid = result.get("id") if isinstance(result, dict) else None
-    uid = user.get("actor_id") if isinstance(user, dict) else user["id"]
+    uid = actor_id(user)
     if sid and uid:
         await db.execute("UPDATE sessions SET created_by_id=?, origin=? WHERE id=?",
                          uid, origin, sid)

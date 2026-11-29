@@ -4546,7 +4546,8 @@ async def serial_open(host_id: int, body: SerialOpenIn, user=Depends(authz.perm(
     title = (body.title or "").strip() or device.rsplit("/", 1)[-1]
     try:
         result = await core.create_serial_session(host_id, device, params, title[:60],
-                                                  body.rows, body.cols, body.tz or None)
+                                                  body.rows, body.cols, body.tz or None,
+                                                  created_by_id=core.actor_id(user))
         await core.stamp_session(result, user)
         return result
     except core.AgentGone:
@@ -5202,7 +5203,8 @@ async def create_session(host_id: int, body: SessionIn, request: Request,
     try:
         if ctype == "telnet-jump":
             # telnet-bastion spre o ţintă salvată din LAN-ul agentului `via_host_id`
-            result = await core.create_telnet_jump_session(row, title, body.rows, body.cols, body.tz)
+            result = await core.create_telnet_jump_session(row, title, body.rows, body.cols, body.tz,
+                                                           created_by_id=core.actor_id(user))
         else:
             result = await core.create_session(host_id, title, body.rows, body.cols, body.tz, cmd, db_pw)
     except core.AgentGone:

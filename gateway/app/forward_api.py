@@ -667,7 +667,8 @@ async def open_forward_telnet(fid: int, body: TelnetOpenIn, request: Request,
         raise ApiError(400, "forward.notTelnet", "this forward is not a telnet forward")
     title = body.title.strip() or row["label"] or f'{row["target_host"]}:{row["target_port"]}'
     try:
-        result = await core.create_telnet_session(row, title[:60], body.rows, body.cols, body.tz)
+        result = await core.create_telnet_session(row, title[:60], body.rows, body.cols, body.tz,
+                                                  created_by_id=core.actor_id(user))
         await core.stamp_session(result, user)
         return result
     except core.AgentGone:

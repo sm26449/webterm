@@ -124,10 +124,12 @@ async def main():
 
     # ── happy path: sesiune telnet-jump prin tunel, 'live', banner ajuns la hub ──
     try:
-        res = await core.create_telnet_jump_session(trow, "sw", 24, 80)
+        res = await core.create_telnet_jump_session(trow, "sw", 24, 80, created_by_id=7)
         sid = res["id"]
         check("create_telnet_jump_session întoarce un id", bool(sid))
         srow = await db.fetchone("SELECT * FROM sessions WHERE id=?", sid)
+        check("3.9.1: autorul e în rând din INSERT, origin web",
+              srow["created_by_id"] == 7 and srow["origin"] == "web", (srow["created_by_id"], srow["origin"]))
         check("sesiunea e 'live'", srow["state"] == "live", srow["state"])
         check("kind='telnet' (bastion)", srow["kind"] == "telnet")
         check("host_id = host-ul telnet-jump (nu agentul)", srow["host_id"] == TGT_ID)
