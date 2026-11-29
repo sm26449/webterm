@@ -233,10 +233,13 @@ grant itself must be used within 120 s.
 `POST /api/hosts/{id}/stepup` and the factor in the JSON body (`stepup_grant`, `stepup_totp`),
 then call the host's routes; routes that take a JSON body also accept the factor in that body.
 Read routes (`GET …/sessions`, `GET …/forwards`, `GET …/connections`) and `DELETE` routes pass
-only through an open window. Any `/api/` request that carries `password`, `current_password`,
-`new_password`, `passphrase`, `totp`, `stepup_password`, `stepup_totp` or `stepup_grant` in its
-query string is refused with **400** `auth.credentialsInUrl`, because a URL ends up in proxy
-access logs and browser history.
+only through an open window. Any `/api/` request that carries a credential-named parameter in its
+query string (`password`, `passwd`, `current_password`, `new_password`, `passphrase`, `totp`,
+`otp`, `recovery_code`, `email_code`, `secret`, `client_secret`, `token`, `api_token`,
+`access_token`, `refresh_token`, `stepup_password`, `stepup_totp`, `stepup_grant`; any case,
+percent-encoded names included, `;` counted as a separator like `&`) is refused with **400**
+`auth.credentialsInUrl`, because a URL ends up in proxy access logs and browser history. The
+port-forward ticket (`/__wtfwd/auth?t=`) and SCIM (`/scim/v2`) are outside `/api/` and unaffected.
 
 **Terminals lock when idle.** A terminal on a 2FA host locks after
 `WEBTERM_IDLE_LOCK_SECS` seconds (default 300; `0` turns it off) without input, hides its

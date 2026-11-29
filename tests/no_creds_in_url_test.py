@@ -41,7 +41,7 @@ PW = "parolabuna1"
 ok = 0
 total = 0
 
-CRED_RE = re.compile(r"(password|passwd|totp|grant|secret|token|otp|passphrase|^stepup_)", re.I)
+CRED_RE = re.compile(r"(password|passwd|totp|grant|secret|token|otp|passphrase|recovery_code|email_code|^stepup_)", re.I)
 # Singurele excepţii: `code` nu se potriveşte oricum regex-ului, dar le listăm explicit ca o
 # rută nouă cu `code` în query să fie o decizie, nu o scăpare. E fluxul standard OAuth 2.0
 # „authorization code": IdP-ul redirecţionează browserul cu `?code=&state=`, codul e
@@ -173,6 +173,13 @@ async def main():
     found, n = runtime_scan()
     check("runtime: rutele montate chiar sunt găsite (>150)", n > 150, str(n))
     check("runtime: niciun query param de credenţial pe o rută montată", not found, str(found))
+    fams = ["password", "passwd", "totp", "grant", "secret", "token", "otp", "passphrase",
+            "current_password", "stepup_"]
+    check("fiecare familie din CRED_RE are cel puţin un nume refuzat la runtime",
+          all(any(f in n for n in security.CREDENTIAL_QUERY_PARAMS) for f in fams),
+          [f for f in fams if not any(f in n for n in security.CREDENTIAL_QUERY_PARAMS)])
+    check("fiecare nume refuzat la runtime e prins şi de CRED_RE (aceeaşi definiţie)",
+          all(CRED_RE.search(n) for n in security.CREDENTIAL_QUERY_PARAMS))
     check("lista de nume refuzate le acoperă pe cele din brief",
           {"stepup_password", "stepup_totp", "stepup_grant", "current_password", "password"}
           <= security.CREDENTIAL_QUERY_PARAMS)
@@ -256,6 +263,24 @@ async def main():
             check("POST /api/login?current_password= → 400, fără login",
                   r.status_code == 400 and security.COOKIE_NAME not in r.cookies,
                   "%s %s" % (r.status_code, r.text[:160]))
+            # L4: aceleaşi familii ca CRED_RE, separatorul `;`, nume codate
+            for q in ("token=abc", "api_token=abc", "secret=abc", "otp=123456", "passwd=x",
+                      "client_secret=x", "a=1;stepup_password=" + PW, "pass%77ord=" + PW,
+                      "PASSWORD=" + PW, "x=1&Stepup_Grant=g", "refresh_token=r"):
+                r = await anon.get("/api/state?" + q)
+                check(f"GET /api/state?{q.split('=')[0][:24]}… → 400 auth.credentialsInUrl",
+                      r.status_code == 400 and _code(r) == "auth.credentialsInUrl"
+                      and PW not in r.text, "%s %s" % (r.status_code, r.text[:120]))
+            for q in ("next=/x", "t=", "state=s&code=c", "limit=5;offset=2", "tokens=1"):
+                r = await anon.get("/api/state?" + q)
+                check(f"GET /api/state?{q} (fără credenţiale) → nu e refuzat", r.status_code == 200,
+                      "%s %s" % (r.status_code, r.text[:120]))
+            r = await anon.get("/__wtfwd/auth?t=ticket-abc&next=/")
+            check("biletul de forward `t` pe /__wtfwd/auth nu e atins de poartă",
+                  _code(r) != "auth.credentialsInUrl", "%s %s" % (r.status_code, r.text[:120]))
+            r = await anon.get("/scim/v2/Users?filter=userName%20eq%20%22a%22&token=x")
+            check("SCIM (/scim/v2) nu e sub /api/ → poarta nu se aplică",
+                  _code(r) != "auth.credentialsInUrl", "%s %s" % (r.status_code, r.text[:120]))
             r = await anon.get("/api/state", params={"limit": "5"})
             check("un query fără credenţiale trece neatins", r.status_code == 200, r.text[:120])
             r = await anon.get("/not-api", params={"password": "x"})

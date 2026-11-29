@@ -14,7 +14,7 @@ import socket
 import sys
 import time
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote_plus, urlparse
 
 from argon2 import PasswordHasher
 from argon2.exceptions import Argon2Error, InvalidHashError, VerifyMismatchError
@@ -393,10 +393,27 @@ def client_ip_ws(ws) -> str:
 # care le poartă e un client greşit sau o încercare: refuzăm explicit, ca greşeala să se vadă
 # imediat în loc să „meargă" şi să lase parola prin loguri. Comparaţia e pe nume în litere mici
 # (fail closed: `Password=` e la fel de vizibil în log ca `password=`).
+# Aceleaşi familii ca scanarea de rute din tests/no_creds_in_url_test.py (CRED_RE). Doar sub /api/:
+# biletul de forward `t` (/__wtfwd/auth) şi SCIM (/scim/v2, `filter`) nu trec pe aici, iar
+# `code`-ul OAuth de pe /api/backup/cloud/callback nu e în listă (e fluxul standard, single-use).
 CREDENTIAL_QUERY_PARAMS = frozenset({
-    "password", "current_password", "new_password", "passphrase",
-    "stepup_password", "stepup_totp", "stepup_grant", "totp",
+    "password", "passwd", "current_password", "new_password", "passphrase",
+    "stepup_password", "stepup_totp", "stepup_grant", "totp", "totp_code", "otp",
+    "recovery_code", "email_code", "secret", "client_secret", "token", "api_token",
+    "access_token", "refresh_token",
 })
+
+
+def _query_names(raw: bytes) -> set:
+    """Numele parametrilor din query-ul BRUT, separate şi pe `;`, nu doar pe `&`: unele proxy-uri şi
+    framework-uri le tratează la fel, deci `?a=1;password=x` trebuie prins chiar dacă Starlette îl
+    vede ca o singură valoare. Numele se decodează (`pass%77ord`) şi se compară în litere mici."""
+    names = set()
+    for part in re.split(r"[&;]", raw.decode("latin-1")):
+        name = part.split("=", 1)[0]
+        if name:
+            names.add(unquote_plus(name).strip().lower())
+    return names
 
 
 def refuse_credentials_in_url(request: Request) -> None:
@@ -404,7 +421,7 @@ def refuse_credentials_in_url(request: Request) -> None:
     Mesajul numeşte doar parametrul, NICIODATĂ valoarea (nu o logăm, nu o întoarcem)."""
     if not request.url.path.startswith("/api/"):
         return
-    names = sorted({k.lower() for k in request.query_params.keys()} & CREDENTIAL_QUERY_PARAMS)
+    names = sorted(_query_names(request.scope.get("query_string") or b"") & CREDENTIAL_QUERY_PARAMS)
     if names:
         log.warning("refused credentials in the URL: %s %s param=%s",
                     request.method, request.url.path, ",".join(names))
