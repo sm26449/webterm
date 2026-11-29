@@ -6385,6 +6385,13 @@ async def _guest_admit_ok(snap, sid: str, token_hash: str) -> bool:
     return r is not None and txhub.sid_unchanged(snap, sid)
 
 
+async def _guest_still_valid(sid: str, token_hash: str) -> bool:
+    """Linkul live încă există, n-a expirat şi emitentul încă are dreptul (INV-05)."""
+    r = await db.fetchone("SELECT * FROM sessions WHERE id=? AND share_token=? AND share_expires > ?",
+                          sid, token_hash, time.time())
+    return r is not None and await shares.live_share_issuer_ok(r)
+
+
 @router.websocket("/ws/shared/{token}")
 async def shared_ws(ws: WebSocket, token: str):
     """Vizitator prin link de share. `share_writable` → poate și TASTA (opt-in la
@@ -6496,6 +6503,18 @@ async def shared_ws(ws: WebSocket, token: str):
         # live unui invitat încă nemarcat blocat (review lot 1, F1).
         if start_locked:
             client.lock()
+        # Audit 2026-11-29 #7: fără înregistrări criptate nu există contoare de revocare, deci o
+        # revocare sosită în timpul ataşării (replay, roster, agent) lăsa invitatul în hub până la
+        # revalidarea de 60 s. Re-citim linkul IMEDIAT înainte de `clients.add` (cu dreptul
+        # emitentului); după ultimul await de aici adăugarea e sincronă, iar o revocare care se
+        # comite după ea îl vede pe invitat (`hub.revoke_shares`).
+        if tx_snap is None and not await _guest_still_valid(row["id"], security.sha256_hex(token)):
+            try:
+                await ws.send_text(json.dumps({"type": "revoked"}))
+                await ws.close(code=4403)
+            except Exception:                    # noqa: BLE001
+                pass
+            return
         if tx_snap is not None and not await _guest_admit_ok(tx_snap, row["id"], security.sha256_hex(token)):
             # revocat cât ne ataşam (de ex. „Revocă tot" în curs): niciun octet live
             try:

@@ -327,6 +327,25 @@ async def main():
         check("link live pe sesiune live (host fără 2FA) → 200", r.status_code == 200
               and "/#/shared/" in r.json().get("url", ""), r.text[:160])
 
+        # ── 9. audit 2026-11-29 #7: revocare în timpul ataşării (txhub inactiv) → invitatul nu intră ──
+        rtok = await share(sid2, writable=0)
+        hub2 = core.hubs.get(sid2)
+        before = len([x for x in hub2.clients if not x.is_owner]) if hub2 else 0
+
+        class RevokingWS(FakeWS):
+            async def send_text(self, t):
+                if '"init"' in t:            # după prima verificare, înainte de `clients.add`
+                    await db.execute("UPDATE sessions SET share_token=NULL, share_expires=NULL WHERE id=?", sid2)
+                await super().send_text(t)
+        g9 = RevokingWS(None)
+        t_g9 = start(api.shared_ws(g9, rtok))
+        await settle(lambda: g9.closed is not None)
+        hub2 = core.hubs.get(sid2)
+        after = len([x for x in hub2.clients if not x.is_owner]) if hub2 else 0
+        check("#7: link revocat cât invitatul se ataşa → 4403 + mesaj revoked, nu intră în hub",
+              g9.closed == 4403 and bool(g9.msgs("revoked")) and after == before, (g9.closed, before, after))
+        t_g9.cancel()
+
     for t in TASKS:
         if not t.done():
             t.cancel()

@@ -10,6 +10,10 @@ back.
 ## [Unreleased]
 
 ### Security
+- **Revoking a live share link while a guest is joining keeps the guest out.** Without encrypted
+  recordings, a revocation that arrived during the few moments a guest was attaching left the guest
+  connected until the next check a minute later. The link is now read again right before the guest
+  joins the terminal.
 - **Hosts and port forwards can no longer point at the cloud metadata service.** Only the
   *Test connection* button refused `169.254.169.254` and similar addresses; an account allowed to
   add hosts could save a telnet host or a forward there and get a raw connection to the machine's
