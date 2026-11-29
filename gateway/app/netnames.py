@@ -8,7 +8,9 @@ able to turn them into options or directives, so they are checked when the repor
 the gateway: any layer may use it.
 """
 import ipaddress
+import os
 import re
+import socket
 
 # acelaşi tipar ca rootmove._USER_RE (useradd / POSIX portabil); fără liniuţă la început
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
@@ -36,32 +38,116 @@ def valid_host(h) -> bool:
     return all(_LABEL_RE.match(lbl) for lbl in name.split("."))
 
 
+# ── clasificarea adreselor (un singur loc: hosturi, forward-uri, test, MQTT) ─────────────────────
 # Serviciul de metadate al cloud-ului dă credenţialele maşinii (IAM, tokenuri de cont de serviciu),
 # iar link-local (169.254/16, fe80::/10) e plaja lui şi a altor servicii interne ale hypervisorului.
 # Adresa nespecificată (0.0.0.0, ::) ajunge la serviciile locale ale celui care se conectează.
-# Loopback-ul NU e aici: un forward spre 127.0.0.1 e chiar cazul normal (serviciul de pe hostul
-# agentului), iar hosturile directe pe 127.0.0.1 sunt folosite în medii de test.
+# Loopback-ul e o clasă separată: un forward spre 127.0.0.1 e chiar cazul normal (serviciul de pe
+# hostul agentului); doar dial-urile DIRECTE ale gateway-ului îl refuză (`direct=True`).
 METADATA_NAMES = frozenset({"169.254.169.254", "metadata.google.internal", "metadata", "fd00:ec2::254",
-                            "metadata.azure.com", "instance-data", "instance-data.ec2.internal"})
+                            "metadata.azure.com", "instance-data", "instance-data.ec2.internal",
+                            "100.100.100.200"})          # Alibaba Cloud
+_METADATA_IPS = frozenset(ipaddress.ip_address(x) for x in
+                          ("169.254.169.254", "fd00:ec2::254", "100.100.100.200"))
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_THIS_NET = ipaddress.ip_network("0.0.0.0/8")
+_BROADCAST = ipaddress.ip_address("255.255.255.255")
 
 
-def blocked_ip(ip) -> bool:
-    if ip.version == 6 and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
-    return (ip.is_link_local or ip.is_unspecified or str(ip) in METADATA_NAMES
-            or (ip.version == 4 and ip in ipaddress.ip_network("0.0.0.0/8")))
+def _embedded(ip) -> list:
+    """Adresa însăşi + IPv4-ul ascuns în ea (mapped, 6to4, NAT64, Teredo, IPv4-compatible): un
+    `::ffff:169.254.169.254` sau `64:ff9b::a9fe:a9fe` ajunge exact acolo unde ajunge IPv4-ul."""
+    out = [ip]
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            out.append(ip.ipv4_mapped)
+        if ip.sixtofour:
+            out.append(ip.sixtofour)
+        if ip.teredo:
+            out.extend(ip.teredo)
+        if ip in _NAT64:
+            out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if int(ip) >> 32 == 0 and int(ip) > 1:           # ::a.b.c.d (IPv4-compatible, depreciat)
+            out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return out
 
 
-def blocked_target(host) -> bool:
-    """Numele sau adresa LITERALĂ e una interzisă. Pentru un nume, `blocked_ip` se aplică şi
-    adreselor în care se rezolvă (apelantul care rezolvă: hosts_api test, core la conectare)."""
-    h = (host or "").strip().strip("[]").lower().rstrip(".") if isinstance(host, str) else ""
-    if not h:
-        return False
-    if h in METADATA_NAMES:
-        return True
+def classify_ip(ip) -> str:
+    """'' = o adresă obişnuită; altfel clasa: metadata, link_local, unspecified, multicast,
+    broadcast, loopback. Clasa adresei ascunse contează la fel ca a celei vizibile."""
+    for c in _embedded(ip):
+        if c == _BROADCAST:
+            return "broadcast"
+        if c.is_link_local:                  # inclusiv 169.254.169.254 (clasa istorică din MQTT §10.4)
+            return "link_local"
+        if c in _METADATA_IPS:
+            return "metadata"
+        if c.is_unspecified or (c.version == 4 and c in _THIS_NET):
+            return "unspecified"
+        if c.is_multicast:
+            return "multicast"
+        if c.is_loopback:
+            return "loopback"
+    return ""
+
+
+def parse_ip(text: str):
+    """IP literal ca îl înţelege `getaddrinfo` (glibc), nu doar forma canonică: `inet_aton` acceptă
+    2852039166, 0xa9fea9fe, 0251.0376.0251.0376, 169.254.43518 — toate 169.254.169.254. None = nu e
+    o adresă (deci un nume DNS). `noncanonical=True` când forma nu e cea canonică."""
+    h = text.strip().strip("[]")
     try:
-        ip = ipaddress.ip_address(h.split("%", 1)[0])
+        return ipaddress.ip_address(h), False
     except ValueError:
-        return False
-    return blocked_ip(ip)
+        pass
+    if h and all(c in "0123456789abcdefxABCDEFX." for c in h) and any(c.isdigit() for c in h):
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(h)), True
+        except (OSError, ValueError):
+            return None, False
+    return None, False
+
+
+# clase refuzate pentru orice ţintă salvată / deschisă (host, forward, jump, test)
+_ALWAYS = frozenset({"metadata", "link_local", "unspecified", "multicast", "broadcast"})
+
+
+def target_refused(host, direct: bool = False) -> str:
+    """'' = permis; altfel motivul. `direct=True`: dial făcut chiar de gateway (ssh/telnet direct,
+    testul de conexiune fără via) — refuză şi loopback-ul (serviciile gateway-ului însuşi), cu
+    excepţia explicită `WEBTERM_ALLOW_LOOPBACK_TARGETS=1` (medii de test). O formă numerică
+    necanonică (`0xa9fea9fe`) e refuzată oricum: nimic legitim nu se scrie aşa, iar un agent /
+    server SSH care o rezolvă ar ajunge exact unde forma canonică e blocată."""
+    h = (host or "").strip().lower().rstrip(".") if isinstance(host, str) else ""
+    if not h:
+        return ""
+    if h.strip("[]") in METADATA_NAMES:
+        return "metadata"
+    if "%" in h:
+        return "scoped"
+    ip, noncanonical = parse_ip(h)
+    if ip is None:
+        return ""
+    if noncanonical:
+        return "noncanonical"
+    cls = classify_ip(ip)
+    if cls in _ALWAYS:
+        return cls
+    if cls == "loopback" and direct and os.environ.get("WEBTERM_ALLOW_LOOPBACK_TARGETS", "") != "1":
+        return cls
+    return ""
+
+
+def blocked_ip(ip, direct: bool = False) -> bool:
+    cls = classify_ip(ip)
+    if cls in _ALWAYS:
+        return True
+    return cls == "loopback" and direct and os.environ.get("WEBTERM_ALLOW_LOOPBACK_TARGETS", "") != "1"
+
+
+def blocked_target(host, direct: bool = False) -> bool:
+    """Numele sau adresa LITERALĂ e una interzisă. Pentru un nume, `blocked_ip` se aplică şi
+    adreselor în care se rezolvă (apelantul care rezolvă: hosts_api test, core la conectare).
+    Rezidual cunoscut: ţintele rezolvate de AGENT (forward, *-jump) cu un NUME care rezolvă intern
+    la metadate nu pot fi verificate aici — cere ca agentul să refuze la `fwd_open` (agent nou)."""
+    return bool(target_refused(host, direct))

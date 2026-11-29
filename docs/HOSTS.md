@@ -95,11 +95,22 @@ What you need to know:
 - **Limits.** The test can reach any address the gateway can, so it is browser-only (automation
   tokens are refused) and limited to 10 tests per minute per account.
 - **Addresses EverShell never connects to** (since 3.9.1 also when a host or forward is saved and
-  at every connection, not only in the test): the cloud metadata service (`169.254.169.254`,
-  `metadata.google.internal`, `fd00:ec2::254`…), link-local addresses (`169.254.0.0/16`,
-  `fe80::/10`) and the unspecified address (`0.0.0.0`, `::`). Saving one is refused with
-  *host.blockedTarget*; a direct connection whose name resolves to one is refused too. Private
-  networks and loopback stay allowed (a forward to `127.0.0.1` is the service on the agent's host). Every test is in the audit log as *connection test to host:port →
+  at every connection, not only in the test): the cloud metadata services (`169.254.169.254`,
+  `metadata.google.internal`, `fd00:ec2::254`, Alibaba's `100.100.100.200`…), link-local addresses
+  (`169.254.0.0/16`, `fe80::/10`), broadcast, multicast and the unspecified address (`0.0.0.0`,
+  `::`), also when written in a non-standard form (`0xa9fea9fe`, `2852039166`, octal) or hidden
+  inside an IPv6 address (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4, Teredo), and
+  IPv6 addresses with a zone (`%eth0`). Saving one is refused with *host.blockedTarget*.
+- **Direct connections** (SSH and Telnet hosts the EverShell server dials itself, and the test
+  without a jump host) also refuse loopback (`127.0.0.0/8`, `::1`): that is the EverShell server's
+  own services. A name that resolves to a refused address is refused at connect time.
+  `WEBTERM_ALLOW_LOOPBACK_TARGETS=1` lifts the loopback rule; it exists for test environments.
+- **Private networks stay allowed**, and so does loopback on the far side of an agent: a forward to
+  `127.0.0.1` is the service on the agent's host.
+- **Known limit:** for forwards and jump targets the *agent* resolves the name, so a DNS name that
+  resolves to a metadata address in the agent's network is not caught by the gateway (literal
+  addresses are). Closing that needs the agent to refuse it itself, planned with a future agent
+  update. Every test is in the audit log as *connection test to host:port →
   result*; the credential is never logged or stored.
 
 **Generate a key for this host.** With SSH or SSH-jump and *SSH key* authentication, the form

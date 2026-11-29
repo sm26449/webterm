@@ -5151,6 +5151,8 @@ async def dial_ssh(host_row, credential: dict) -> SshSource:
         host = host_row["hostname"]
         port = host_row["ssh_port"] or 22
         stored = host_row["known_hosts"]
+        # ÎNAINTE de orice conectare, inclusiv citirea cheii de host la primul contact (review 3.9.1)
+        await check_dial_target(host, port)
         if _needs_first_contact(host_row, credential):
             _pending_first_contact(host_row)
             key = await peek_host_key(dict(host=host, port=port,
@@ -5161,7 +5163,6 @@ async def dial_ssh(host_row, credential: dict) -> SshSource:
         pin_kwargs, holder = _hostkey_kwargs(host_row)
         kwargs.update(pin_kwargs)
 
-        await check_dial_target(host, port)
         try:
             conn = await asyncssh.connect(**kwargs)
         except asyncssh.HostKeyNotVerifiable as e:
@@ -5510,8 +5511,9 @@ async def check_dial_target(hostname: str, port: int) -> None:
     conectare, deci aceeaşi cale de eroare ca un port închis). Un nume care nu se rezolvă trece:
     conectarea însăşi eşuează imediat după, cu eroarea ei. Fereastra dintre cele două rezolvări
     (DNS rebinding) rămâne — e o plasă, nu singura barieră (validarea la salvare e pe literal)."""
-    if netnames.blocked_target(hostname):
-        raise ConnectionRefusedError("refused: %s is the cloud metadata service or a link-local address"
+    # dial DIRECT al gateway-ului: şi loopback-ul (serviciile gateway-ului însuşi) e refuzat
+    if netnames.blocked_target(hostname, direct=True):
+        raise ConnectionRefusedError("refused: %s is a blocked address (metadata, link-local, loopback…)"
                                      % (hostname or "")[:80])
     try:
         resolved = await resolve_target(hostname, int(port or 0))
@@ -5522,7 +5524,7 @@ async def check_dial_target(hostname: str, port: int) -> None:
             ip = ipaddress.ip_address(str(sa[0]).split("%", 1)[0])
         except ValueError:
             continue
-        if netnames.blocked_ip(ip):
+        if netnames.blocked_ip(ip, direct=True):
             raise ConnectionRefusedError("refused: %s resolves to a blocked address" % (hostname or "")[:80])
 
 

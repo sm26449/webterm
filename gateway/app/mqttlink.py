@@ -58,7 +58,7 @@ from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 from paho.mqtt.reasoncodes import ReasonCode
 
-from . import config, db, mqttevents, mqtthold, mqttqueue, security
+from . import config, db, mqttevents, mqtthold, mqttqueue, netnames, security
 
 log = logging.getLogger("webterm")
 
@@ -96,9 +96,6 @@ CA_MAX = 64 * 1024
 CA_BLOCKS_MAX = 16
 URL_MAX = 255
 USERNAME_MAX = 128
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
-_THIS_NET = ipaddress.ip_network("0.0.0.0/8")
-_EXPLICIT_REFUSED = frozenset({ipaddress.ip_address("fd00:ec2::254"), ipaddress.ip_address("255.255.255.255")})
 
 
 class LinkError(Exception):
@@ -198,37 +195,16 @@ def tls_context(ca_pem: str = "") -> ssl.SSLContext:
 def address_refused(addr: str, scope_id: int = 0) -> str:
     """'' when the broker may be dialled at `addr`, else the refused class (§10.4). Embedded IPv4
     (mapped, 6to4, NAT64, Teredo, compatible) is classified too; the dialled address is never
-    rewritten, so a valid NAT64 endpoint stays usable."""
+    rewritten, so a valid NAT64 endpoint stays usable. The classes come from ONE classifier
+    (`netnames.classify_ip`), shared with hosts, forwards and the connection test; a broker
+    additionally may not be loopback."""
     if scope_id or "%" in (addr or ""):
         return "scoped"
     try:
         ip = ipaddress.ip_address(addr)
     except ValueError:
         return "invalid"
-    cands = [ip]
-    if ip.version == 6:
-        if ip.ipv4_mapped:
-            cands.append(ip.ipv4_mapped)
-        if ip.sixtofour:
-            cands.append(ip.sixtofour)
-        if ip.teredo:
-            cands.extend(ip.teredo)
-        if ip in _NAT64:
-            cands.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-        if int(ip) >> 32 == 0 and int(ip) > 1:          # ::a.b.c.d (IPv4-compatible, depreciat)
-            cands.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
-    for c in cands:
-        if c in _EXPLICIT_REFUSED:
-            return "metadata" if c.version == 6 else "broadcast"
-        if c.is_loopback:
-            return "loopback"
-        if c.is_link_local:
-            return "link_local"
-        if c.is_unspecified or (c.version == 4 and c in _THIS_NET):
-            return "unspecified"
-        if c.is_multicast:
-            return "multicast"
-    return ""
+    return netnames.classify_ip(ip)
 
 
 async def check_resolves_allowed(host: str, port: int) -> None:

@@ -55,6 +55,25 @@ async def main():
         check("blocked_target(%r)" % h, netnames.blocked_target(h))
     for h in ("10.0.0.5", "192.168.1.1", "127.0.0.1", "::1", "web01.lan", "8.8.8.8", ""):
         check("NOT blocked_target(%r)" % h, not netnames.blocked_target(h))
+    # review 3.9.1 (M1): forme pe care getaddrinfo (glibc) le acceptă, plus IPv4 ascuns în IPv6
+    for h in ("2852039166", "0xa9fea9fe", "0251.0376.0251.0376", "169.254.43518", "0xa9.0xfe.0xa9.0xfe",
+              "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "::169.254.169.254", "::ffff:a9fe:a9fe",
+              "2001:0:4136:e378:8000:63bf:5601:5601", "100.100.100.200", "255.255.255.255", "224.0.0.1",
+              "::1%lo", "1234"):
+        check("blocked_target(%r) — formă necanonică / ascunsă" % h, netnames.blocked_target(h))
+    check("direct: loopback refuzat (dial al gateway-ului)", netnames.blocked_target("127.0.0.1", direct=True)
+          and netnames.blocked_target("::ffff:127.0.0.1", direct=True) and netnames.blocked_target("127.1", direct=True))
+    os.environ["WEBTERM_ALLOW_LOOPBACK_TARGETS"] = "1"
+    check("…cu WEBTERM_ALLOW_LOOPBACK_TARGETS=1 (doar teste) → permis",
+          not netnames.blocked_target("127.0.0.1", direct=True))
+    os.environ.pop("WEBTERM_ALLOW_LOOPBACK_TARGETS")
+    check("…dar nu şi metadatele", netnames.blocked_target("169.254.169.254", direct=True))
+    from app import mqttlink
+    check("MQTT foloseşte acelaşi clasificator (metadata, loopback, NAT64)",
+          mqttlink.address_refused("100.100.100.200") == "metadata"
+          and mqttlink.address_refused("127.0.0.1") == "loopback"
+          and mqttlink.address_refused("64:ff9b::a9fe:a9fe") == "link_local"
+          and mqttlink.address_refused("10.0.0.5") == "")
 
     config.ensure_dirs()
     security.init_crypto(config.load_secret())
@@ -109,6 +128,22 @@ async def main():
               not await _raises(core.check_dial_target("db.lan", 22), OSError))
     finally:
         core.resolve_target = real
+    # dial_ssh: verificarea ţintei rulează ÎNAINTE de citirea cheii de host la primul contact
+    peeked = []
+    real_peek = core.peek_host_key
+
+    async def spy_peek(kw):
+        peeked.append(kw)
+        raise RuntimeError("should not be reached")
+    core.peek_host_key = spy_peek
+    try:
+        row = {"id": 987, "hostname": "0xa9fea9fe", "ssh_port": 22, "known_hosts": None,
+               "ssh_username": "u", "connection_type": "ssh", "auth_method": "password",
+               "credential_policy": "ask", "credential_encrypted": None}
+        check("dial_ssh spre 0xa9fea9fe (primul contact) → refuz, fără peek_host_key",
+              await _raises(core.dial_ssh(row, {"password": "x"}), OSError) and peeked == [], peeked)
+    finally:
+        core.peek_host_key = real_peek
     ac = core.AgentConnection.__new__(core.AgentConnection)
     check("AgentConnection.open_forward(169.254.169.254) → ForwardError, fără cerere la agent",
           await _raises(ac.open_forward("169.254.169.254", 80), core.ForwardError))

@@ -965,10 +965,9 @@ async def host_autostart(host_id: int, body: AutostartIn, request: Request,
 # refuzate: metadatele cloud, link-local, adresa nespecificată (`netnames`).
 
 
-def _is_metadata_target(host: str) -> bool:
-    """Numele sau adresa (inclusiv IPv4-mapată) e una interzisă: metadate cloud, link-local,
-    nespecificată — o singură listă, `netnames.blocked_target`, folosită şi la salvare/conectare."""
-    return netnames.blocked_target(host)
+def _resolved_blocked(addr: str, direct: bool) -> bool:
+    ip, _ = netnames.parse_ip(str(addr).split("%", 1)[0])
+    return ip is not None and netnames.blocked_ip(ip, direct=direct)
 
 
 HOSTTEST_RATE = 10              # teste per user …
@@ -1143,9 +1142,10 @@ async def test_host_connection(body: HostTestIn, request: Request, user=Depends(
         # audit 2026-11-29 #9: testul deschide TCP DIN hostul via — pe un via 2FA, factor acolo
         await stepup.require_host_stepup(body.via_host_id, user)
     _hosttest_rate(user["id"])
-    if _is_metadata_target(hostname):
-        raise ApiError(400, "hosttest.blocked", "that address is the cloud metadata service")
     via = body.via_host_id if ctype in conntypes.JUMP else 0
+    # fără via, testul e un dial DIRECT al gateway-ului: şi loopback-ul e refuzat (review 3.9.1)
+    if netnames.blocked_target(hostname, direct=not via):
+        raise ApiError(400, "hosttest.blocked", "that address is blocked (metadata, link-local, or the gateway itself)")
     if via:
         vrow = await db.fetchone("SELECT connection_type FROM hosts WHERE id=?", via)
         if not vrow or not conntypes.is_agent(vrow):
@@ -1214,7 +1214,7 @@ async def test_host_connection(body: HostTestIn, request: Request, user=Depends(
         resolved = []
         if not via:
             pre = pf
-    if any(_is_metadata_target(sa[0]) for _f, sa in resolved):
+    if any(_resolved_blocked(sa[0], direct=not via) for _f, sa in resolved):
         raise ApiError(400, "hosttest.blocked", "that address is the cloud metadata service")
     if not via:
         addrs = resolved

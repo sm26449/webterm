@@ -25,6 +25,8 @@ import time
 import uuid
 
 os.environ["WEBTERM_DATA_DIR"] = tempfile.mkdtemp()
+# 3.9.1: testul dialează DIRECT servere locale (127.0.0.1); în producţie loopback-ul e refuzat (netnames)
+os.environ.setdefault("WEBTERM_ALLOW_LOOPBACK_TARGETS", "1")
 os.environ["WEBTERM_SETUP_TOKEN"] = "test-setup"
 os.environ["WEBTERM_PUBLIC_URL"] = "http://localhost:8000"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gateway"))
