@@ -1332,6 +1332,14 @@ Where the code differs from the text above, or settles what it left open (each p
 | Rate (§9) | a per-kind bucket (burst 20, 20/min) then the global one (burst 120, 60/min), before enqueue; sending ≤ 2/s per connection; a freed slot wakes the session loop, which serves a due snapshot before the queue | `Queue.capture`, `Link._events_tick`, `Link._event_done` |
 | Throttles | the producers' own throttles (per IP / host / link) run before `_fire`, so a throttled alert is not captured either (the other channels' rules are unchanged, §5.3) | `email_alerts._throttled` |
 | `test` | stays outside the queue (the route waits for its PUBACK) | `Link.test_publish` |
+| Review M (Owner grants) | every grant of an Owner-level role (the Owner role, or one carrying an Owner-only permission) is `owner_granted`, critical: a binding (`add_binding`), an account created already holding one (`create_user`, instead of `account_created`), and permissions added to a held role that make it Owner-level (`edit_role`: one alert naming the role and the number of holders, instead of `role_changed`) | `authz.role_owner_level`, `perms_owner_level`, `api.py` |
+| Review L1 | the deployment id appearing keeps the queue only on the same host, port and prefix; any other difference is a move | `Queue.bind` |
+| Review L2 | drop-oldest never evicts the `events_lost` report at the head; the oldest ordinary entry goes | `Queue._push` |
+| Review L3 | in `alerts.mqtt` the event-loss warning comes last (after the receipt, the broker certificate and the unclean stop), and the deliberate `disabled` reason is not counted there | `syshealth.c_mqtt` |
+| Review L4 | a scrub hit caused by a name field (host, group, source, target) re-renders the event with the names blanked (counted `field_rejected`) instead of losing it; only a hit that remains is `scrub_hit`. **Host names are published verbatim while the names switch is on** (a name shaped like an email or an address leaves as it is); the Settings card (phase 4) says so next to the switch | `mqttqueue.render` |
+| Review L5 | the saved shutdown losses are tied to the deployment id and a `copy` decision deletes them (in its commit) and clears the in-memory counts | `mqtthold.decide`, `mqtt_api.decide_hold` |
+| Review L6 | an unreadable `mqtt_kinds` turns every event kind off (`events_lost` stays) and `alerts.mqtt` warns `mqtt_kinds_unreadable` until it is saved again | `mqttevents.load_switches`, `mqttqueue.kind_on` |
+| Review L7 | the ChromeOS rule matches the `CrOS` token, not a substring ("Microsoft") | `mqttqueue.ua_class` |
 
 ## 18. Implementation plan for 3.9.0
 
