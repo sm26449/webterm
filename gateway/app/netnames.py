@@ -55,6 +55,8 @@ METADATA_NAMES = frozenset({"169.254.169.254", "metadata.google.internal", "meta
 _METADATA_IPS = frozenset(ipaddress.ip_address(x) for x in
                           ("169.254.169.254", "fd00:ec2::254", "100.100.100.200"))
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")      # RFC 8215, local-use
+_SIIT = ipaddress.ip_network("::ffff:0:0:0/96")            # IPv4-translated (RFC 2765 / SIIT)
 _THIS_NET = ipaddress.ip_network("0.0.0.0/8")
 _BROADCAST = ipaddress.ip_address("255.255.255.255")
 
@@ -70,8 +72,16 @@ def _embedded(ip) -> list:
             out.append(ip.sixtofour)
         if ip.teredo:
             out.extend(ip.teredo)
-        if ip in _NAT64:
+        if ip in _NAT64 or ip in _SIIT:
             out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if ip in _NAT64_LOCAL:
+            n = int(ip)
+            # ambele aşezări posibile: sufixul /96 (folosit în practică) şi formatul RFC 6052 /48
+            # (octeţii IPv4 în biţii 48-63 şi 72-87, cu octetul `u` = 0 la 64-71)
+            out.append(ipaddress.IPv4Address(n & 0xFFFFFFFF))
+            hi = (n >> 64) & 0xFFFF
+            lo = (n >> 40) & 0xFFFF
+            out.append(ipaddress.IPv4Address((hi << 16) | lo))
         if int(ip) >> 32 == 0 and int(ip) > 1:           # ::a.b.c.d (IPv4-compatible, depreciat)
             out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     return out

@@ -59,7 +59,9 @@ async def main():
     for h in ("2852039166", "0xa9fea9fe", "0251.0376.0251.0376", "169.254.43518", "0xa9.0xfe.0xa9.0xfe",
               "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "::169.254.169.254", "::ffff:a9fe:a9fe",
               "2001:0:4136:e378:8000:63bf:5601:5601", "100.100.100.200", "255.255.255.255", "224.0.0.1",
-              "::1%lo", "1234"):
+              "::1%lo", "1234",
+              # review 3.9.1 (L-3): SIIT ::ffff:0:a.b.c.d şi NAT64 local-use 64:ff9b:1::/48 (sufix /96 şi RFC 6052 /48)
+              "::ffff:0:a9fe:a9fe", "64:ff9b:1::a9fe:a9fe", "64:ff9b:1:a9fe:a9:fe00::"):
         check("blocked_target(%r) — formă necanonică / ascunsă" % h, netnames.blocked_target(h))
     check("direct: loopback refuzat (dial al gateway-ului)", netnames.blocked_target("127.0.0.1", direct=True)
           and netnames.blocked_target("::ffff:127.0.0.1", direct=True) and netnames.blocked_target("127.1", direct=True))
