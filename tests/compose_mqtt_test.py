@@ -109,6 +109,38 @@ def service_checks(fname, doc):
     return m.get("image")
 
 
+def traefik_network_rendered(fname, doc, label):
+    """Review H1: every Traefik-labelled service on more than one network names the network Traefik
+    must use, and that network is one the service is actually on (its rendered name)."""
+    nets_doc = doc.get("networks") or {}
+    bad = []
+    for name, svc in (doc.get("services") or {}).items():
+        labels = svc.get("labels") or {}
+        if not any(k.startswith("traefik.") for k in labels):
+            continue
+        attached = list((svc.get("networks") or {}).keys())
+        if len(attached) <= 1:
+            continue
+        real = {(nets_doc.get(n) or {}).get("name", n) for n in attached}
+        if labels.get("traefik.docker.network") not in real:
+            bad.append((name, labels.get("traefik.docker.network"), sorted(real)))
+    check("%s %s: every Traefik-labelled multi-network service sets traefik.docker.network to one of its networks"
+          % (fname, label), not bad and bool(doc), bad)
+
+
+def traefik_network_static(fname, doc):
+    bad = []
+    for name, svc in (doc.get("services") or {}).items():
+        labels = svc.get("labels") or []
+        lab = labels if isinstance(labels, list) else ["%s=%s" % kv for kv in labels.items()]
+        if not any(str(x).startswith("traefik.") for x in lab) or len(nets(svc)) <= 1:
+            continue
+        val = [x.split("=", 1)[1] for x in lab if str(x).startswith("traefik.docker.network=")]
+        if val != ["${WEBTERM_TRAEFIK_NETWORK:-${COMPOSE_PROJECT_NAME}_webterm}"]:
+            bad.append((name, val))
+    check("%s: Traefik-labelled services on >1 network set traefik.docker.network (static)" % fname, not bad, bad)
+
+
 def rendered_checks(fname):
     print("── %s (rendered by docker compose)" % fname)
     tmp = tempfile.mkdtemp()
@@ -124,6 +156,11 @@ def rendered_checks(fname):
             check("%s renders %s" % (fname, "with the mqtt profile" if prof else "without a profile"),
                   r.returncode == 0, r.stderr[-300:])
             out[bool(prof)] = json.loads(r.stdout) if r.returncode == 0 else {}
+        r = subprocess.run(["docker", "compose", "--profile", "*", "-f", fname, "config", "--format", "json"], cwd=tmp,
+                           env=env, capture_output=True, text=True, timeout=60)
+        out["all"] = json.loads(r.stdout) if r.returncode == 0 else {}
+        for k, label in ((False, "without a profile"), (True, "with the mqtt profile"), ("all", "with every profile")):
+            traefik_network_rendered(fname, out[k], label)
         off, on = out[False].get("services", {}), out[True].get("services", {})
         check("%s without the profile: no mosquitto, the app is there" % fname, "mosquitto" not in off and "app" in off)
         app = off.get("app") or {}
@@ -211,7 +248,9 @@ COMPOSE_PROFILES="mqttx"; profile_has mqtt || printf 'not|'
 def main():
     images = []
     for f in FILES:
-        images.append(service_checks(f, yaml.safe_load(read(f))))
+        doc = yaml.safe_load(read(f))
+        images.append(service_checks(f, doc))
+        traefik_network_static(f, doc)
     check("the same Mosquitto pin in both files", len(set(images)) == 1 and images[0], images)
     conf_checks()
     deploy_checks()

@@ -332,6 +332,11 @@ services:
     networks: [webterm, mqtt]
     labels:
       - traefik.enable=true
+      # 3.9 (review H1): aplicaţia e pe DOUĂ reţele (webterm + mqtt). Fără eticheta asta Traefik v3 alege
+      # o adresă de pe oricare dintre ele — pe `mqtt` (internă, Traefik nu e pe ea) cererile pică
+      # intermitent cu 502/504 (domeniul principal, forward-urile *.wt, /agent/ws). Numele real al
+      # reţelei = <proiect>_webterm; WEBTERM_TRAEFIK_NETWORK îl suprascrie (ca la authentik-server).
+      - traefik.docker.network=${WEBTERM_TRAEFIK_NETWORK:-${COMPOSE_PROJECT_NAME}_webterm}
       - traefik.http.routers.webterm.rule=Host(`${WEBTERM_DOMAIN}`)
       - traefik.http.routers.webterm.entrypoints=websecure
       - traefik.http.routers.webterm.tls.certresolver=${WEBTERM_CERT_RESOLVER:-le}
@@ -552,7 +557,7 @@ services:
     networks: [webterm, akinternal]
     labels:
       - traefik.enable=true
-      - traefik.docker.network=${WEBTERM_TRAEFIK_NETWORK:-webterm_webterm}
+      - traefik.docker.network=${WEBTERM_TRAEFIK_NETWORK:-${COMPOSE_PROJECT_NAME}_webterm}
       - traefik.http.routers.authentik.rule=Host(`${AUTHENTIK_DOMAIN:-auth.example.com}`)
       - traefik.http.routers.authentik.entrypoints=websecure
       - traefik.http.routers.authentik.tls=true
