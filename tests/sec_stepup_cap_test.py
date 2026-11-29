@@ -381,8 +381,44 @@ async def main():
         check("M8: după activare, plafonul de 60 min se aplică terminalului deja ataşat",
               h2.locked is True and h2.lock_reason == "stepup_max", (h2.locked, h2.lock_reason))
 
+        # ── 16. (audit 3.9.1, M2) fără criptare: o revocare în timpul replay-ului → niciun istoric ──
+        plain2 = (await c.post("/api/hosts", json={"name": "plain2"})).json()["id"]
+        sid6 = "a" * 32
+        await new_session(plain2, sid6)
+        o6 = FakeWS(tok)
+        t_o6 = asyncio.create_task(api.browser_ws(o6, sid6))
+        await settle(lambda: sid6 in core.hubs and core.hubs[sid6].clients)
+        orig_replay = core.attach_replay
+
+        async def replay_then_revoke(*a, **kw):
+            await db.execute("UPDATE sessions SET share_token=NULL, share_expires=NULL WHERE id=?", sid6)
+            return b"SECRET-HISTORY"
+        results = {}
+        for label, revoke in (("revocat", True), ("control", False)):
+            st6 = security.new_token()
+            await db.execute("UPDATE sessions SET share_token=?, share_expires=?, share_writable=0,"
+                             " share_by=?, share_by_id=? WHERE id=?",
+                             security.sha256_hex(st6), time.time() + 3600, "a@b.co", uid, sid6)
+
+            async def plain_replay(*a, **kw):
+                return b"SECRET-HISTORY"
+            core.attach_replay = replay_then_revoke if revoke else plain_replay
+            g6 = FakeWS(None)
+            t_g6 = asyncio.create_task(api.shared_ws(g6, st6))
+            await settle(lambda: g6.closed is not None or any(b"SECRET" in b for b in g6.binary), 3)
+            core.attach_replay = orig_replay
+            results[label] = (any(b"SECRET" in b for b in g6.binary), g6.closed)
+            await g6.inbox.put({"type": "websocket.disconnect"})
+            try:
+                await asyncio.wait_for(t_g6, 5)
+            except Exception:                      # noqa: BLE001
+                t_g6.cancel()
+        check("M2: link revocat în timpul replay-ului → invitatul NU primeşte scrollback-ul (refuzat)",
+              results["revocat"] == (False, 4403), results)
+        check("M2: control — fără revocare, scrollback-ul ajunge", results["control"][0] is True, results)
+
         for ws_, t_ in ((owner, t_owner), (guest, t_guest), (owner2, t_owner2), (p, t_p), (w3, t3), (w4, t4),
-                        (g2, t_g2)):
+                        (g2, t_g2), (o6, t_o6)):
             await ws_.inbox.put({"type": "websocket.disconnect"})
             try:
                 await asyncio.wait_for(t_, 5)

@@ -6586,8 +6586,16 @@ async def shared_ws(ws: WebSocket, token: str):
         replay_bytes = await core.attach_replay(row["id"], hub, sb, sb_rows, span=osc_span,
                                                 grant=grant)
         # 3.8 (§12.11.10): decizia invitatului (tokenul de share) re-verificată chiar înainte de
-        # trimitere; refuzat → nimic din istoric (nici blocul tmux, aceeaşi decizie)
-        granted = not txhub.active() or await grant.before_emit()
+        # trimitere; refuzat → nimic din istoric (nici blocul tmux, aceeaşi decizie).
+        # M2 (audit 3.9.1): fără înregistrări criptate nu există decizie de emisie, deci istoricul
+        # în clar pleca fără nicio verificare după `await`-ul de replay (drum la agent): o revocare
+        # din acel interval scurgea scrollback-ul. Acum: tokenul, sesiunea web a emitentului şi
+        # dreptul lui, re-citite IMEDIAT înainte de trimitere (citirea tokenului e ultimul await).
+        # Verificarea de dinaintea `clients.add` rămâne, separat.
+        if txhub.active():
+            granted = await grant.before_emit()
+        else:
+            granted = await _guest_still_valid(row["id"], security.sha256_hex(token))
         if hub and (hub.locked or (share_2fa and not hub.has_operator())):
             start_locked = True          # blocată / owner plecat cât aşteptam agentul → nimic scurs
         elif granted:
