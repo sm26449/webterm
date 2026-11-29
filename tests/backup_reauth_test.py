@@ -247,9 +247,35 @@ async def main():
         r = await c.get("/api/backup/cloud/callback", params={"code": "c2", "state": state})
         check("acelaşi state a doua oară (consumat) → refuzat, fără alertă",
               "Connection failed" in r.text and await _alert("backup_destination_changed", a0) is None)
-        cloudbackup._states["vechi"] = (uid, time.time() - 1)
+        cloudbackup._states["vechi"] = (uid, time.time() - 1, "x", ("fake", "cid"))
         r = await c.get("/api/backup/cloud/callback", params={"code": "c3", "state": "vechi"})
         check("state expirat → refuzat", "Connection failed" in r.text)
+
+        # ── audit 3.9.1, L6: state legat de browser şi de destinaţie; deconectarea îl anulează ──
+        r = await c.post("/api/backup/cloud/authorize", json={"current_password": PW})
+        st_l6 = r.json()["url"].split("state=", 1)[-1]
+        other_tok = await security.create_web_session(uid, "other-browser", False)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
+                                     headers=_ORIGIN, cookies={security.COOKIE_NAME: other_tok}) as c_other:
+            r = await c_other.get("/api/backup/cloud/callback", params={"code": "c4", "state": st_l6})
+        check("L6: state terminat din ALT browser al aceluiaşi cont → refuzat",
+              "Connection failed" in r.text, r.text[:120])
+        r = await c.post("/api/backup/cloud/authorize", json={"current_password": PW})
+        st_l6 = r.json()["url"].split("state=", 1)[-1]
+        r = await c.post("/api/backup/cloud/disconnect", json={"current_password": PW})
+        check("L6: deconectare → 200", r.status_code == 200, r.text[:120])
+        r = await c.get("/api/backup/cloud/callback", params={"code": "c5", "state": st_l6})
+        check("L6: o filă OAuth veche, întoarsă după deconectare → refuzat, neconectat",
+              "Connection failed" in r.text and not (await cloudbackup.status())["connected"], r.text[:120])
+        r = await c.post("/api/backup/cloud/authorize", json={"current_password": PW})
+        st_l6 = r.json()["url"].split("state=", 1)[-1]
+        await cloudbackup.save_config("fake", "cid-2", "csecret", "parola-arhivei-1", 3, False)
+        r = await c.get("/api/backup/cloud/callback", params={"code": "c6", "state": st_l6})
+        check("L6: reconfigurare între timp (alt client) → refuzat", "Connection failed" in r.text, r.text[:120])
+        r = await c.post("/api/backup/cloud/authorize", json={"current_password": PW})
+        st_l6 = r.json()["url"].split("state=", 1)[-1]
+        r = await c.get("/api/backup/cloud/callback", params={"code": "c7", "state": st_l6})
+        check("L6: control — acelaşi browser, aceeaşi destinaţie → conectat", "Connected" in r.text, r.text[:120])
 
         # ── cont SSO: passkey / fereastra SSO account-scope, nu parola ──
         old_oidc = config.OIDC_ENABLED

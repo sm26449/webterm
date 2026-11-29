@@ -123,25 +123,25 @@ async def main():
           st["configured"] and not st["connected"] and st["has_passphrase"])
 
     # ── state-ul OAuth e legat de utilizatorul care a pornit fluxul ──
-    url = await cloudbackup.authorize_url(1)
+    url = await cloudbackup.authorize_url(1, "w1")
     state = url.split("state=")[1]
     try:
-        await cloudbackup.finish_authorization(2, "code-x", state)
+        await cloudbackup.finish_authorization(2, "code-x", state, "w1")
         check("state legat de user (alt user respins)", False)
     except cloudbackup.CloudError:
         check("state legat de user (alt user respins)", True)
-    url = await cloudbackup.authorize_url(1)
+    url = await cloudbackup.authorize_url(1, "w1")
     state = url.split("state=")[1]
-    cloudbackup._states[state] = (1, time.time() - 1)          # expirat
+    cloudbackup._states[state] = (1, time.time() - 1) + cloudbackup._states[state][2:]   # expirat
     try:
-        await cloudbackup.finish_authorization(1, "code-x", state)
+        await cloudbackup.finish_authorization(1, "code-x", state, "w1")
         check("state expirat respins", False)
     except cloudbackup.CloudError:
         check("state expirat respins", True)
 
-    url = await cloudbackup.authorize_url(1)
+    url = await cloudbackup.authorize_url(1, "w1")
     state = url.split("state=")[1]
-    await cloudbackup.finish_authorization(1, "code-x", state)
+    await cloudbackup.finish_authorization(1, "code-x", state, "w1")
     st = await cloudbackup.status()
     check("după autorizare: conectat + cont afișat",
           st["connected"] and st["account"] == "eu@example.com")

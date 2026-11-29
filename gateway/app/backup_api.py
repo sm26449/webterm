@@ -613,7 +613,9 @@ async def cloud_authorize(request: Request, body: ReauthIn | None = None,
     await stepup.require_account_reauth(user, body.current_password, body.stepup_grant,
                                         "connecting the off-host backup destination")
     try:
-        return {"url": await cloudbackup.authorize_url(user["id"])}
+        return {"url": await cloudbackup.authorize_url(
+            user["id"], security.sha256_hex(request.cookies.get(security.COOKIE_NAME) or "")
+            if request.cookies.get(security.COOKIE_NAME) else "")}
     except cloudbackup.CloudError as e:
         raise _cloud_api_error(e)
 
@@ -627,7 +629,9 @@ async def cloud_callback(request: Request, code: str = "", state: str = "", erro
         msg = error or "authorization cancelled"
     else:
         try:
-            provider = await cloudbackup.finish_authorization(user["id"], code, state)
+            ck = request.cookies.get(security.COOKIE_NAME)
+            provider = await cloudbackup.finish_authorization(
+                user["id"], code, state, security.sha256_hex(ck) if ck else "")
             msg = ""
         except cloudbackup.CloudError as e:
             msg = str(e)

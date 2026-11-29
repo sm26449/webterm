@@ -396,6 +396,7 @@ async def save_config(provider: str, client_id: str, client_secret: str,
         raise CloudError("provider necunoscut")
     if len(passphrase) < 8:
         raise CloudError("the encryption passphrase must be at least 8 characters")
+    drop_pending_states()                  # L6: reconfigurare = autorizările în aşteptare nu mai valorează
     prev = await get_config()
     if _is_direct(prev["provider"]):
         await _wipe_direct()               # OAuth nu le foloseşte: nu le ţinem pentru mai târziu
@@ -425,6 +426,7 @@ async def save_config_direct(kind: str, host: str, port: int, user: str, path: s
         raise CloudError("the encryption passphrase must be at least 8 characters")
     if not host.strip() or not user.strip():
         raise CloudError("host and user are required")
+    drop_pending_states()                  # L6
     # Lot 3 (raport de securitate 2026-11): secretul şi pinul aparţin destinaţiei pentru care au
     # fost salvate. Gol = „păstrează" era corect pe ACEEAŞI destinaţie; mutată pe alt server, parola
     # (sau cheia) veche pleca la noul server la primul backup, iar pinul vechi rămânea al altei maşini.
@@ -503,6 +505,7 @@ async def disconnect() -> None:
     """OAuth: uită autorizarea (tokenul), păstrează client id/secret ca să te poți reconecta.
     Direct (sftp/ftps): nu există „token” de uitat — şterge toată destinaţia, inclusiv credenţialele
     (cheie SSH / parolă) şi ancora de încredere (host-key / CA), şi resetează providerul."""
+    drop_pending_states()                  # L6: o filă OAuth veche nu mai poate relega destinaţia
     if _is_direct(await _get(K_PROVIDER)):
         await _set(K_PROVIDER, "")
     await _wipe_direct()                   # mereu: şi resturile unei destinaţii directe de dinainte
@@ -513,17 +516,26 @@ async def disconnect() -> None:
 
 # ── flux OAuth ─────────────────────────────────────────────────────────────────
 
-_states: dict = {}          # state -> (user_id, expiră_la)
+# state -> (user_id, expiră_la, hash-ul sesiunii web care l-a cerut, (provider, client_id) de atunci)
+# L6 (audit 3.9.1): un `state` în aşteptare supravieţuia deconectării destinaţiei şi se putea
+# termina din ALT browser al aceluiaşi cont: întoarcerea dintr-o filă veche a providerului relega
+# destinaţia fără o nouă re-autentificare. Acum e legat de browser şi de configuraţie, şi orice
+# deconectare / reconfigurare le anulează pe toate (`drop_pending_states`).
+_states: dict = {}
 _STATE_TTL = 600
 
 
 def _sweep_states(now: float) -> None:
-    for s, (_, exp) in list(_states.items()):
-        if exp < now:
+    for s, v in list(_states.items()):
+        if v[1] < now:
             _states.pop(s, None)
 
 
-async def authorize_url(user_id: int) -> str:
+def drop_pending_states() -> None:
+    _states.clear()
+
+
+async def authorize_url(user_id: int, web_hash: str = "") -> str:
     c = await get_config()
     p = PROVIDERS.get(c["provider"])
     if not p or not c["client_id"] or not c["client_secret"]:
@@ -531,17 +543,21 @@ async def authorize_url(user_id: int) -> str:
     now = time.time()
     _sweep_states(now)
     state = security.new_token()
-    _states[state] = (user_id, now + _STATE_TTL)
+    _states[state] = (user_id, now + _STATE_TTL, web_hash, (c["provider"], c["client_id"]))
     return p.authorize_url(c["client_id"], redirect_uri(), state)
 
 
-async def finish_authorization(user_id: int, code: str, state: str) -> str:
+async def finish_authorization(user_id: int, code: str, state: str, web_hash: str = "") -> str:
     """Schimbă `code` pe refresh token. `state` e legat de userul care a pornit fluxul —
-    fără el, un link fabricat ar putea lega contul TĂU de Drive-ul altcuiva."""
+    fără el, un link fabricat ar putea lega contul TĂU de Drive-ul altcuiva — şi (L6) de browserul
+    care l-a cerut şi de configuraţia de atunci."""
     owner = _states.pop(state, None)
-    if not owner or owner[0] != user_id or owner[1] < time.time():
+    if not owner or owner[0] != user_id or owner[1] < time.time() \
+            or not owner[2] or not security.tokens_equal(owner[2], web_hash or ""):
         raise CloudError("authorization expired or invalid — connect again")
     c = await get_config()
+    if (c["provider"], c["client_id"]) != owner[3]:
+        raise CloudError("authorization expired or invalid — connect again")
     p = PROVIDERS[c["provider"]]
     tok = await _to_thread(p.exchange, c["client_id"], c["client_secret"], code, redirect_uri())
     await _set(K_REFRESH, security.encrypt_secret(tok["refresh"]))
