@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.9.1] — 2026-11-30 · agent (61)
+
 ### Upgrade notes (3.9.0 → 3.9.1)
 This release tightens several rules; read these before upgrading.
 - **Hosts and forwards can no longer target link-local (APIPA `169.254.0.0/16`, `fe80::/10`),
