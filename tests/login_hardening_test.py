@@ -244,6 +244,22 @@ async def main():
     async with client(ip="203.0.113.99", headers={}) as c:
         r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
     check("M6: --ip şterge lockout-ul adresei şi pe cel al contului → 200", r.status_code == 200, r.text[:120])
+    # ── review final 3.9.1, L-C: marcajele expirate (nu se şterg) nu împing unul proaspăt în afara limitei ──
+    if hasattr(security, "refresh_unlock_markers"):
+        old_t = time.time() - security.UNLOCK_TTL - 60
+        for i in range(security._UNLOCK_MAX + 20):
+            # chei care sortează ÎNAINTEA celei reale ('0…' < hex-ul hash-ului contului)
+            await db.execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES(?, ?)",
+                             "login_unlock:0%05d" % i, '{"t": %f, "ips": [], "uid": null}' % old_t)
+        reset()
+        for _ in range(security._HARD_MAX_FAILS):
+            security.record_login_failure(hard)
+        await admin.cmd_unlock_login(argparse.Namespace(email="a@b.co", ip=None))
+        await _refresh_markers()
+        check("L-C: >256 marcaje expirate nu ascund marcajul proaspăt al contului",
+              ("login:" + security.unlock_setting_key(acct)[len("login_unlock:"):]) in security._unlock_markers,
+              len(security._unlock_markers))
+        await db.execute("DELETE FROM app_settings WHERE key LIKE 'login_unlock:0%'")
     # ── verificare finală 3.9.1, M4: refuzul de pe o adresă blocată nu atinge DB-ul, oricare ar fi emailul ──
     reset()
     for _ in range(security._IP_MAX_FAILS):

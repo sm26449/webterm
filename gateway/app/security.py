@@ -1147,7 +1147,9 @@ async def refresh_unlock_markers() -> int:
     global _unlock_markers
     rows = await db.fetchall(
         "SELECT key, value FROM app_settings WHERE key >= 'login_unlock:' AND key < 'login_unlock;'"
-        " LIMIT ?", _UNLOCK_MAX)
+        # L-C: doar marcajele încă valabile — cele expirate (nu se şterg) nu mai pot împinge unul
+        # proaspăt în afara limitei
+        " AND CAST(json_extract(value, '$.t') AS REAL) > ? LIMIT ?", time.time() - UNLOCK_TTL, _UNLOCK_MAX)
     now = time.time()
     out = {}
     for r in rows:

@@ -204,8 +204,9 @@ same review.
   at least three times over more than a day (IPv6: the same /64) is exempt; a passkey sign-in;
   `python3 -m app.admin unlock-login <email> [--ip <address>]` on the server, which clears the
   account's limits (and its 2FA-code limit) once and exempts the given addresses for 15 minutes;
-  or restarting the app container (the limits live in memory). Refused sign-ins never read the
-  database: the unlock markers are read by a background task.
+  or restarting the app container (the limits live in memory). Sign-ins refused by the per-address
+  limit never read the database (the unlock markers are read by a background task); the
+  per-account one-hour limit looks the account up, bounded by the per-address limit.
 
 **The misconception.** "SSO group membership is the source of truth for every account." In 3.6.2
 the review found that an Admin could plant a local account and then have SSO adopt it into Owner.

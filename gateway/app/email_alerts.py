@@ -12,6 +12,8 @@ import logging
 import smtplib
 import ssl
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from email.message import EmailMessage
 
@@ -106,9 +108,24 @@ class _CheckedHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_CheckedHTTPS, req, context=self._context)
 
 
+class _HttpOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Redirecturile rămân pe http/https: `HTTPRedirectHandler` urmează implicit şi `ftp://`, iar
+    FTPHandler-ul implicit deschide socketul FĂRĂ poarta de adrese (review final 3.9.1, L-A)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() not in ("http", "https"):
+            raise urllib.error.HTTPError(newurl, code, "redirect to a non-HTTP scheme refused", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _checked_http_opener():
-    """urllib cu aceeaşi poartă la conectare (şi la redirecturi: fiecare conexiune nouă trece pe aici)."""
-    return urllib.request.build_opener(_CheckedHTTPHandler, _CheckedHTTPSHandler)
+    """urllib cu aceeaşi poartă la conectare (şi la redirecturi: fiecare conexiune nouă trece pe aici).
+    Construit manual, fără handlerele implicite (FTP, file, data): doar http/https verificate."""
+    od = urllib.request.OpenerDirector()
+    for h in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(), _CheckedHTTPHandler(),
+              urllib.request.HTTPDefaultErrorHandler(), _HttpOnlyRedirect(),
+              urllib.request.HTTPErrorProcessor(), _CheckedHTTPSHandler()):
+        od.add_handler(h)
+    return od
 
 
 def _post_webhook(url: str, subject: str, body: str) -> None:

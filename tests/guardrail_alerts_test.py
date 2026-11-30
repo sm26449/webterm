@@ -342,6 +342,41 @@ async def main():
     finally:
         _socket.getaddrinfo, _socket.create_connection = real_gai, real_cc
 
+    # ── review final 3.9.1, L-A: un redirect spre ftp:// nu ocoleşte poarta (FTPHandler implicit) ──
+    import http.server as _hs
+    import threading as _th
+
+    class _Redir(_hs.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(302)
+            self.send_header("Location", "ftp://169.254.169.254/x")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    srv = _hs.HTTPServer(("127.0.0.1", 0), _Redir)
+    _th.Thread(target=srv.handle_request, daemon=True).start()
+    ftp_dials = []
+    real_cc2 = _socket.create_connection
+
+    def _cc2(addr, *a, **k):
+        if addr[1] == 21 or str(addr[0]).startswith("169.254."):
+            ftp_dials.append(addr)
+            raise OSError("test: blocked dial")
+        return real_cc2(addr, *a, **k)
+    _socket.create_connection = _cc2
+    try:
+        try:
+            email_alerts._post_webhook(f"http://127.0.0.1:{srv.server_port}/hook", "s", "b")
+            followed = True
+        except Exception:      # noqa: BLE001 — orice eroare e bună, cât timp nu s-a deschis socketul FTP
+            followed = False
+        check("L-A: webhook redirecţionat spre ftp:// → refuzat, niciun socket spre ftp / metadate",
+              ftp_dials == [] and not followed, (ftp_dials, followed))
+    finally:
+        _socket.create_connection = real_cc2
+        srv.server_close()
+
     posted = []
     orig_post = email_alerts._post_webhook
     email_alerts._post_webhook = lambda url, subject, body: posted.append(url)

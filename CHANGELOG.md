@@ -60,8 +60,9 @@ This release tightens several rules; read these before upgrading.
 - **Importing jump targets from CSV through a bastion that requires 2FA asks for the factor on the
   bastion first**; until it is given, nothing in the file is imported.
 - **The alert webhook and the SMTP server are checked like hosts**: an address in a hidden or
-  non-standard form, or a name that resolves to a cloud metadata or link-local address, is refused
-  when saved and when an alert is sent. A local relay on `127.0.0.1` is still accepted.
+  non-standard form, or a known metadata name, is refused when saved; every address a name resolves
+  to is checked when an alert is sent, redirects included (a redirect to anything but http/https is
+  refused). A local relay on `127.0.0.1` is still accepted.
 
 ### Security
 - **Blocked addresses cannot be smuggled in another notation.** An IPv4 written as one number,
@@ -231,8 +232,9 @@ This release tightens several rules; read these before upgrading.
   ticket at once, however slow a browser is (one unresponsive tab used to delay the others and
   every password step-up), and a concurrent "off" can no longer undo an "on" without the factor.
   A Google Drive / Dropbox authorisation that was in progress when the destination was disconnected
-  or reconfigured, or whose browser session was removed, no longer connects it. Refused sign-ins no
-  longer read the database, whatever email address is tried. Removing a device no longer ends a
+  or reconfigured, or whose browser session was removed, no longer connects it. Sign-ins refused by the
+  per-address limit no longer read the database, whatever email address is tried (the per-account
+  one-hour limit still looks the account up, bounded by the per-address limit). Removing a device no longer ends a
   newer share link published from another device on the same terminal. A plaintext replay checks
   the link token as the last step before each piece is sent. IPv6 addresses with two embedded IPv4
   readings are judged by the stricter one. A forward created before 3.9.1 towards an address that
