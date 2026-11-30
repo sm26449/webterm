@@ -234,6 +234,7 @@ const ro: Lang = {
     'err.certs.renewSessionPrivate': "Un terminal de reînnoire a certificatelor nu poate fi partajat.",
     'err.settings.forwardDomainContainsApp': "Domeniul EverShell ar deveni un subdomeniu de forward — alege un domeniu care nu îl conține.",
     'err.host.missing': "Hostul acela nu mai există.",
+    'err.host.require2faChanged': "Între timp s-a pornit „Cere 2FA”. Încearcă din nou și confirmă cu al doilea factor.",
     'err.host.credentialsRequired': "Acest host cere credențialele la fiecare conectare — introdu-le ca să te conectezi.",
     'err.host.noStoredCredentials': "Nu există credențiale salvate pentru acest host — editează-l și introdu parola sau cheia.",
     'err.host.noAnswer': "Hostul nu a răspuns la timp.",

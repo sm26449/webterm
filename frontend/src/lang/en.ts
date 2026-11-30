@@ -236,6 +236,7 @@ const en: Lang = {
     'err.certs.renewSessionPrivate': "A certificate renewal terminal cannot be shared.",
     'err.settings.forwardDomainContainsApp': "The EverShell domain would become a forward subdomain — pick a domain that does not contain it.",
     'err.host.missing': "That host no longer exists.",
+    'err.host.require2faChanged': "Require 2FA was turned on meanwhile. Try again and confirm with your second factor.",
     'err.host.credentialsRequired': "This host asks for credentials every time — enter them to connect.",
     'err.host.noStoredCredentials': "No stored credentials for this host — edit it and enter the password or key.",
     'err.host.noAnswer': "The host did not answer in time.",

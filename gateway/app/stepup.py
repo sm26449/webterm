@@ -30,6 +30,19 @@ from .errors import ApiError, rate_limited
 # fereastra DUPĂ ce activarea le închisese (review 3.9.1, L3).
 REQUIRE_2FA_LOCK = asyncio.Lock()
 
+# Un toggle `require_2fa` per host, de la verificarea factorului până la scriere (verificare finală
+# 3.9.1, M2): o dezactivare care citise hostul deja fără 2FA (deci fără factor) se scria DUPĂ o
+# activare concurentă şi o anula, fără factorul cerut de politica nouă. Per host, ca un factor lent
+# pe un host să nu ţină toggle-urile celorlalte; mărginit de numărul de hosturi.
+_toggle_locks: dict = {}
+
+
+def require_2fa_toggle_lock(host_id: int) -> asyncio.Lock:
+    lk = _toggle_locks.get(host_id)
+    if lk is None:
+        lk = _toggle_locks[host_id] = asyncio.Lock()
+    return lk
+
 _NEEDS_FACTOR_MSG = ("set up a passkey or an authenticator code (TOTP) to access hosts "
                      "that require 2FA")
 # OP-01: the root terminal on the gateway host (certificate renewal, System health fix)

@@ -643,15 +643,43 @@ async def set_require_2fa(host_id: int, body: Toggle2fa, user=Depends(authz.perm
     GAP-fix: DEZACTIVAREA cere step-up — altfel un cookie furat stingea 2FA pe host și tot
     gard-ul H1 devenea no-op. `stepup.require_host_stepup` citește valoarea CURENTĂ (încă 1 la
     dezactivare → cere step-up; 0 la activare → no-op, întărirea securității nu cere factor)."""
-    await stepup.require_host_stepup(host_id, user, body.stepup_grant, body.stepup_password, body.stepup_totp)
+    # M2 (verificare finală 3.9.1): tot toggle-ul — politica văzută, factorul cerut de ea, scrierea —
+    # e serializat per host; altfel o dezactivare care trecuse fără factor (hostul era deja fără 2FA)
+    # se scria după o activare concurentă şi o anula.
+    async with stepup.require_2fa_toggle_lock(host_id):
+        row = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", host_id)
+        if row is None:
+            raise ApiError(404, "host.missing", "no such host")
+        seen = bool(row["require_2fa"])
+        await stepup.require_host_stepup(host_id, user, body.stepup_grant, body.stepup_password, body.stepup_totp)
+        await _commit_require_2fa(host_id, bool(body.enabled), seen)
+    if body.enabled:
+        # 3.5.13: parola singură nu mai deschide un host 2FA. Nu blocăm activarea (întărirea
+        # securităţii nu cere nimic), dar spunem ACUM că, fără passkey/TOTP/SSO, contul nu va
+        # putea deschide hostul până nu înrolează un factor — nu la primul click pe Conectare.
+        if not await stepup.user_has_factor(user):
+            return {"ok": True, "warning": "stepup.needsFactor"}
+    return {"ok": True}
+
+
+async def _commit_require_2fa(host_id: int, enabled: bool, seen: bool) -> None:
+    """Scrie flagul şi aplică politica nouă, sub `REQUIRE_2FA_LOCK`. `seen` = politica sub care s-a
+    verificat factorul: dacă între timp hostul a trecut pe 2FA, o dezactivare autorizată sub politica
+    veche (fără factor) e refuzată — fail-closed, omul reîncearcă şi i se cere factorul (M2)."""
 
     async def _commit() -> None:
         async with stepup.REQUIRE_2FA_LOCK:     # aceeaşi secţiune ca deschiderea unei ferestre cu parola
-            await db.execute("UPDATE hosts SET require_2fa=? WHERE id=?", int(body.enabled), host_id)
+            cur = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", host_id)
+            if cur is None:
+                raise ApiError(404, "host.missing", "no such host")
+            if not enabled and bool(cur["require_2fa"]) and not seen:
+                raise ApiError(409, "host.require2faChanged",
+                               "Require 2FA was turned on meanwhile; try again to confirm with your second factor")
+            await db.execute("UPDATE hosts SET require_2fa=? WHERE id=?", int(enabled), host_id)
             # De aici până la ieşirea din lock: numai paşi SINCRONI. Politica nouă se aplică întreagă
             # sub lock (hub-uri, ferestre, copieri, bilete), iar anunţurile către browsere pleacă în
             # fundal — un client lent nu mai ţine lock-ul global (verificare finală 3.9.1, M1).
-            if body.enabled:
+            if enabled:
                 # INV-04 (docs/design/INVARIANTS.md): ferestrele deschise cât hostul nu cerea 2FA (poate cu parola singură) se închid acum,
                 # pentru toţi; următoarea acţiune cere un factor real (audit 2026-11-29 #3)
                 security.clear_stepup_for_host(host_id)
@@ -660,19 +688,12 @@ async def set_require_2fa(host_id: int, body: Toggle2fa, user=Depends(authz.perm
                 security.bump_forward_epoch()
             # …terminalele deja ataşate trec pe politica nouă (L-1 la pornire; M6 la oprire: înapoi la
             # regimul normal, fără să blocheze pe nimeni)
-            core.apply_require_2fa(host_id, bool(body.enabled))
+            core.apply_require_2fa(host_id, enabled)
             # M3: copierile în curs uită autorizarea dată sub politica veche
             fscopy.require_2fa_changed(host_id)
     # Shield: o cerere anulată (clientul a închis conexiunea) după UPDATE nu mai poate lăsa flagul
     # scris şi restul politicii neaplicat — secţiunea se termină oricum.
     await asyncio.shield(asyncio.ensure_future(_commit()))
-    if body.enabled:
-        # 3.5.13: parola singură nu mai deschide un host 2FA. Nu blocăm activarea (întărirea
-        # securităţii nu cere nimic), dar spunem ACUM că, fără passkey/TOTP/SSO, contul nu va
-        # putea deschide hostul până nu înrolează un factor — nu la primul click pe Conectare.
-        if not await stepup.user_has_factor(user):
-            return {"ok": True, "warning": "stepup.needsFactor"}
-    return {"ok": True}
 
 
 class CrownJewelIn(BaseModel):

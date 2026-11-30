@@ -459,6 +459,43 @@ async def main():
         for hx in slow_hubs:
             hx.clients.clear()
 
+        # ── 15d. (verificare finală 3.9.1, M2) o dezactivare concurentă nu anulează o activare ──
+        race = (await c.post("/api/hosts", json={"name": "race"})).json()["id"]
+        real_stepup = stepup.require_host_stepup
+        paused, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def slow_stepup(host_id, *a, **kw):
+            calls.append(host_id)
+            await real_stepup(host_id, *a, **kw)  # politica citită ACUM: hostul încă fără 2FA → fără factor
+            if len(calls) == 1:                  # dezactivarea a trecut de verificare; scrierea întârzie
+                paused.set()
+                await release.wait()
+        stepup.require_host_stepup = slow_stepup
+        try:
+            t_off = asyncio.create_task(c.post("/api/hosts/%d/require-2fa" % race, json={"enabled": False}))
+            await asyncio.wait_for(paused.wait(), 3)
+            t_on = asyncio.create_task(c.post("/api/hosts/%d/require-2fa" % race, json={"enabled": True}))
+            await asyncio.sleep(0.2)              # activarea are timp să se scrie, dacă nu aşteaptă
+            release.set()
+            r_off, r_on = await asyncio.wait_for(asyncio.gather(t_off, t_on), 5)
+        finally:
+            stepup.require_host_stepup = real_stepup
+        final = (await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", race))["require_2fa"]
+        check("M2: dezactivare (fără factor, host încă fără 2FA) concurentă cu o activare → starea finală = activat",
+              r_off.status_code == 200 and r_on.status_code == 200 and final == 1,
+              (r_off.status_code, r_on.status_code, final))
+        # re-verificarea sub lock: politica s-a schimbat faţă de cea sub care s-a verificat factorul
+        from app import hosts_api
+        try:
+            await hosts_api._commit_require_2fa(race, False, seen=False)
+            code = None
+        except Exception as e:                   # noqa: BLE001
+            code = getattr(e, "code", repr(e))
+        final = (await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", race))["require_2fa"]
+        check("M2: dezactivare autorizată sub politica veche, hostul între timp pe 2FA → 409, flagul rămâne",
+              code == "host.require2faChanged" and final == 1, (code, final))
+
         # ── 16. (audit 3.9.1, M2) fără criptare: o revocare în timpul replay-ului → niciun istoric ──
         plain2 = (await c.post("/api/hosts", json={"name": "plain2"})).json()["id"]
         sid6 = "a" * 32
