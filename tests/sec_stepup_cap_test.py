@@ -350,9 +350,9 @@ async def main():
         r = await c.post("/api/hosts/%d/require-2fa" % plain, json={"enabled": True})
         check("Require 2FA pornit → 200", r.status_code == 200, r.text[:160])
         check("L-1: terminalul deja ataşat se blochează pe loc", h2.locked is True)
-        check("L-1: …motivul = stepup (overlay-ul de deblocare obişnuit)", h2.lock_reason == "stepup")
-        check("L-1: …owner-ul primeşte {type: locked, reason: stepup}",
-              any(m.get("reason") == "stepup" for m in p.json_msgs("locked")), p.texts[-3:])
+        check("L-1: …motivul = 2fa_enabled (textul lui în overlay)", h2.lock_reason == "2fa_enabled")
+        check("L-1: …owner-ul primeşte {type: locked, reason: 2fa_enabled}",
+              any(m.get("reason") == "2fa_enabled" for m in p.json_msgs("locked")), p.texts[-3:])
         check("L-1: …invitatul e blocat şi el", all(x.locked for x in h2.clients) and bool(g2.json_msgs("locked")))
         check("L-1: …regimul 2FA (plafon + idle-lock), fără autorizare moştenită",
               h2.stepup_cap is True and h2.lock_idle == config.IDLE_LOCK_SECS and h2.authorized_at is None)

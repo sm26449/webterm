@@ -1838,6 +1838,8 @@ const en: Lang = {
     'stepup.openSignin': "Open Account & security",
     'host.require2faNoFactor': "2FA is now required on {name}, but your account has no passkey and no authenticator code (TOTP). You will not be able to open this host until you set one up.",
     'session.lockedTitleMax': "Session locked: confirm 2FA again",
+    'session.lockedTitle2faOn': "2FA was turned on for this host",
+    'session.lockedDesc2faOn': "2FA was turned on for this host — verify to continue. The terminal keeps running; confirm your second factor to resume access.",
     'session.lockedDescMax': "Locked: re-confirm 2FA every 60 min on this host. The terminal keeps running — unlock it to resume access.",
     'share.lockedBodyOwner': "This host requires 2FA, so you can watch only while the owner is at the terminal. Viewing resumes automatically when they are back.",
     'share.lockedBodyMax': "The owner must re-confirm 2FA on this host (every 60 min). Viewing resumes automatically after unlock.",

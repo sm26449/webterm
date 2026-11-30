@@ -1863,6 +1863,8 @@ const ro: Lang = {
     'stepup.openSignin': "Deschide Cont și securitate",
     'host.require2faNoFactor': "{name} cere acum 2FA, dar contul tău nu are nici passkey, nici cod de autentificare (TOTP). Nu vei putea deschide acest host până nu configurezi unul.",
     'session.lockedTitleMax': "Sesiune blocată: confirmă din nou 2FA",
+    'session.lockedTitle2faOn': "2FA a fost activat pentru acest host",
+    'session.lockedDesc2faOn': "2FA a fost activat pentru acest host — verifică-te ca să continui. Terminalul rulează în continuare; confirmă al doilea factor ca să reiei accesul.",
     'session.lockedDescMax': "Blocată: pe acest host 2FA se reconfirmă la fiecare 60 de minute. Terminalul rulează în continuare — deblochează-l ca să reiei accesul.",
     'share.lockedBodyOwner': "Hostul cere 2FA, deci poți urmări doar cât timp proprietarul e la terminal. Vizualizarea revine automat când se întoarce.",
     'share.lockedBodyMax': "Proprietarul trebuie să reconfirme 2FA pe acest host (la fiecare 60 de minute). Vizualizarea se reia automat după deblocare.",

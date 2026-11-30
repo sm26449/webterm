@@ -56,6 +56,8 @@ describe('stepupPrompt', () => {
 describe('lockTextKeys', () => {
   it('plafonul de 60 min are text propriu; restul rămân pe idle-lock', () => {
     expect(lockTextKeys('stepup_max').desc).toBe('session.lockedDescMax')
+    // verificare 3.9.1 (L-c): Require 2FA pornit pe un terminal deschis nu e „inactivitate"
+    expect(lockTextKeys('2fa_enabled')).toEqual({ title: 'session.lockedTitle2faOn', desc: 'session.lockedDesc2faOn' })
     expect(lockTextKeys('idle').title).toBe('session.lockedTitle')
     expect(lockTextKeys(undefined).desc).toBe('session.lockedDesc')
   })

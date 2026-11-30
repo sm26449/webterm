@@ -1264,7 +1264,7 @@ class SessionHub:
         self.lock_idle = 0
         self.locked = False
         self._last_scroll_exit = 0.0
-        self.lock_reason = ""        # "idle" | "stepup" (ataşare fără step-up) | "stepup_max"
+        self.lock_reason = ""        # "idle" | "stepup" (ataşare fără step-up) | "stepup_max" | "2fa_enabled"
         self.last_interaction = time.time()
         # momentul ultimului output primit de la agent (3.7.1): dialogul „New session" arată
         # „activ acum 5 min" pe sesiunile deschise, ca omul să ştie pe care s-o reia
@@ -4028,7 +4028,7 @@ async def lock_host_for_2fa(host_id: int) -> int:
     furat, exact motivul pentru care adminul a pornit 2FA — mergea mai departe fără plafonul de 60 de
     minute şi fără idle-lock, iar un invitat cu share writable pe el la fel. Acum hub-ul primeşte
     regimul 2FA (idle-lock, plafon), uită autorizarea de dinainte şi cere un factor real la deblocare
-    (motivul `stepup`, overlay-ul obişnuit). Procesele rulează mai departe. Întoarce câte s-au blocat."""
+    (motivul `2fa_enabled`, cu textul lui în overlay). Procesele rulează mai departe. Întoarce câte s-au blocat."""
     n = 0
     for hub in list(hubs.values()):
         if hub.host_id != host_id or hub.closed:
@@ -4037,7 +4037,9 @@ async def lock_host_for_2fa(host_id: int) -> int:
         hub.stepup_cap = True
         hub.authorized_at = None          # nimic dinainte de 2FA nu autorizează terminalul
         if not hub.locked:
-            await hub.lock("stepup")
+            # motiv propriu (verificare 3.9.1, L-c): overlay-ul spune că 2FA tocmai a fost pornit,
+            # nu „blocat pentru inactivitate"
+            await hub.lock("2fa_enabled")
             n += 1
     return n
 

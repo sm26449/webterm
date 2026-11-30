@@ -54,6 +54,8 @@ export function unlockLabelKey(kind: StepupPrompt): string {
     absolut de 60 min de la factorul care a autorizat terminalul pe un host 2FA. */
 export function lockTextKeys(reason: string | undefined | null): { title: string; desc: string } {
   if (reason === 'stepup_max') return { title: 'session.lockedTitleMax', desc: 'session.lockedDescMax' }
+  // 3.9.1: blocat fiindcă un admin tocmai a pornit „Require 2FA" pe host (core.lock_host_for_2fa)
+  if (reason === '2fa_enabled') return { title: 'session.lockedTitle2faOn', desc: 'session.lockedDesc2faOn' }
   return { title: 'session.lockedTitle', desc: 'session.lockedDesc' }
 }
 
