@@ -206,8 +206,14 @@ class CopyJob:
 _guards: "weakref.WeakSet" = weakref.WeakSet()     # gărzile vii, pentru `policy_changed`
 
 
+# generaţia politicii 2FA per host (verificare 3.9.1, L-b): o verificare `lost()` aflată în zbor când
+# politica se schimbă nu-şi mai scrie înapoi autorizarea veche — o compară înainte de scriere
+_policy_gen: dict = {}
+
+
 def require_2fa_changed(host_id: int) -> None:
     """Hook din `set_require_2fa`: fiecare copiere în curs care atinge hostul îşi uită autorizarea."""
+    _policy_gen[host_id] = _policy_gen.get(host_id, 0) + 1
     for g in list(_guards):
         g.policy_changed(host_id)
 
@@ -241,9 +247,11 @@ class CopyGuard:
         return (self.checked_epoch != authz.epoch()
                 or time.monotonic() - self.checked_at >= COPY_GUARD_EVERY)
 
-    async def lost(self) -> str:
+    async def lost(self, _again: bool = True) -> str:
         """"" = drepturile ţin; altfel motivul (pentru jurnal, niciodată un secret)."""
         epoch = authz.epoch()                  # citită ÎNAINTE de decizie: o schimbare în timpul ei re-verifică
+        hosts = {self.src_host, self.dst_host}
+        gens = {h: _policy_gen.get(h, 0) for h in hosts}     # L-b: politica de la începutul verificării
         if not await security.session_valid(self._token):
             return "the web session that started the copy ended (logout, expiry or disabled account)"
         g = await authz.grants_for_user(self.user_id)
@@ -254,8 +262,14 @@ class CopyGuard:
         dst = await authz.perms_on(g, self.dst_host)
         if not {"host.view", "files.write"} <= dst:
             return "files.write was revoked on the destination host"
-        for h in {self.src_host, self.dst_host}:
+        for h in hosts:
             ok, at = await stepup.background_stepup_at(self.user_id, h, self._at.get(h))
+            if any(_policy_gen.get(x, 0) != gens[x] for x in hosts):
+                # politica s-a schimbat în timpul verificării: decizia ei nu mai valorează şi NU
+                # scriem înapoi autorizarea veche; o dată reluăm de la capăt, a doua oară oprim
+                if _again:
+                    return await self.lost(_again=False)
+                return "the 2FA policy of the hosts changed during the access check"
             if not ok:
                 return "the 2FA step-up of host %d no longer covers the copy" % h
             # o reînnoire acceptată (factor real nou) se păstrează până la plafonul ei absolut (M3)

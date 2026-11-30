@@ -309,6 +309,25 @@ async def main():
     check("DELETE de către om → cancelled, cancel_code gol", r.status_code == 200
           and r.json().get("state") == "cancelled" and r.json().get("cancel_code") == "", r.text[:200])
 
+    # ── 11. (verificare 3.9.1, L-b) Require 2FA schimbat CÂT o verificare e în zbor ──
+    g = fscopy.CopyGuard(uid, u.cookies.get(security.COOKIE_NAME), A, B, None, 12345.0)
+    real_bsa = stepup.background_stepup_at
+    flipped = {"n": 0}
+
+    async def flip_mid_check(user_id, host_id, authorized_at):
+        res = await real_bsa(user_id, host_id, authorized_at)
+        if host_id == B and not flipped["n"]:
+            flipped["n"] = 1
+            fscopy.require_2fa_changed(B)          # set_require_2fa rulează între timp
+        return res
+    stepup.background_stepup_at = flip_mid_check
+    try:
+        why = await g.lost()
+    finally:
+        stepup.background_stepup_at = real_bsa
+    check("L-b: verificarea din zbor nu scrie înapoi autorizarea de dinainte de schimbare",
+          flipped["n"] == 1 and g._at.get(B) is None and why == "", (g._at, why))
+
     await u.aclose()
     await owner.aclose()
     print("\n%d/%d teste trecute" % (ok, total))
