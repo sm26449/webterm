@@ -538,6 +538,26 @@ check("cititorul: frame-ul ştampilat (`__frame__`, ws, monoton), apoi `dead` î
       items[0][0] == "__frame__" and items[0][1] == b"Jx" and items[0][2] is rws
       and abs(items[0][3] - ptyd._steady()) < 5 and order == [("__frame__", False), ("__disconnect__", True)]
       and rws.released, (items, order))
+# review L2: şi scriitorul marchează conexiunea moartă ÎNAINTEA markerului de deconectare
+
+
+class _WWS:
+    def send_message(self, item):
+        raise OSError("broken pipe")
+
+
+ag = object.__new__(ptyd.Agent)
+ag.inbox = _q.Queue()
+ag._wake = lambda: None
+wws = _WWS()
+seen_dead = []
+_put2 = ag.inbox.put
+ag.inbox.put = lambda item: (seen_dead.append((item[0], getattr(wws, "dead", False))), _put2(item))
+ob = _q.Queue()
+ob.put(b"Jx")
+ptyd.Agent._writer(ag, wws, ob)
+check("review L2: scriitorul: `dead` pus înaintea markerului de deconectare",
+      seen_dead == [("__disconnect__", True)], seen_dead)
 # _drain_inbox: contextul e pus doar pe durata frame-ului
 ag = object.__new__(ptyd.Agent)
 ag.inbox = _q.Queue()

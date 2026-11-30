@@ -3336,6 +3336,7 @@ class Agent:
             try:
                 ws.send_message(item)
             except (WSError, OSError) as e:
+                ws.dead = True             # review agent 62 (L2): ca la cititor, ÎNAINTEA markerului
                 self.inbox.put(("__disconnect__", "send: %s" % e, ws))
                 self._wake()
                 return
