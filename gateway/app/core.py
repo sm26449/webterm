@@ -2403,6 +2403,28 @@ _CAPS_MAX = 16
 _CAP_RE = re.compile(r"[a-z0-9_./-]{1,40}\Z")
 
 
+# review agent 62 (L5): un forward spre o ţintă refuzată e reîncercat de fiecare cerere HTTP a paginii; un
+# eveniment de agent per (host, ţintă) pe minut, ca la record_handshake_refusal, nu unul per cerere
+FWD_REFUSAL_EVENT_INTERVAL = 60.0
+_FWD_REFUSAL_KEYS_MAX = 4096
+_fwd_refusal_last: Dict[tuple, float] = {}
+
+
+async def record_forward_refusal(host_id: int, reason: str, target: str) -> bool:
+    now = time.time()
+    key = (host_id, target)
+    if now - _fwd_refusal_last.get(key, 0.0) < FWD_REFUSAL_EVENT_INTERVAL:
+        return False
+    if len(_fwd_refusal_last) >= _FWD_REFUSAL_KEYS_MAX:
+        for k in [k for k, v in _fwd_refusal_last.items() if now - v >= FWD_REFUSAL_EVENT_INTERVAL]:
+            _fwd_refusal_last.pop(k, None)
+        if len(_fwd_refusal_last) >= _FWD_REFUSAL_KEYS_MAX:
+            return False                    # flux din prea multe ţinte: logul de mai sus rămâne
+    _fwd_refusal_last[key] = now
+    await record_agent_event(host_id, "forward_target_refused", reason, target)
+    return True
+
+
 def parse_caps(raw) -> frozenset:
     """Lista `caps` din `hello`, mărginită (un agent compromis nu umflă memoria): doar şiruri scurte."""
     if not isinstance(raw, list):
@@ -2696,8 +2718,7 @@ class AgentConnection(SessionSource):
                 reason = str(resp.get("reason") or "")[:24]
                 log.warning("host %s: the agent refused a connection to %r (%s)", self.host_id, str(host)[:120],
                             reason)
-                await record_agent_event(self.host_id, "forward_target_refused", reason,
-                                         ("%s:%s" % (str(host)[:120], port)))
+                await record_forward_refusal(self.host_id, reason, "%s:%s" % (str(host)[:120], port))
                 raise ForwardBlocked("refused by the agent: %s resolves to a blocked address (%s)"
                                      % (str(host)[:120], reason or "?"), reason)
             raise ForwardError(resp.get("msg") or resp.get("code") or "forward refuzat")

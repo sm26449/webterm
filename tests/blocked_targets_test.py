@@ -208,6 +208,14 @@ async def main():
         check("…înregistrat în evenimentele agentului (motiv + ţintă)",
               ev is not None and ev["reason"] == "link_local" and "grafana.lan:80" in (ev["detail"] or ""),
               dict(ev) if ev else None)
+        for _ in range(5):
+            try:
+                await fa.open_forward("grafana.lan", 80)
+            except core.ForwardBlocked:
+                pass
+        n_ev = (await db.fetchone("SELECT COUNT(*) AS n FROM agent_events WHERE host_id=?"
+                                  " AND event='forward_target_refused'", agent))["n"]
+        check("review L5: refuzuri repetate spre aceeaşi ţintă → un singur eveniment pe minut", n_ev == 1, n_ev)
         check("ssh_dial_error(ForwardBlocked) → host.blockedTarget (ssh-jump, testul de conexiune)",
               hostmodel.ssh_dial_error(got, {"hostname": "x", "ssh_port": 22}).code == "host.blockedTarget")
         fe = FakeAgent([], {"ok": False, "code": "connect", "msg": "Connection refused"})
