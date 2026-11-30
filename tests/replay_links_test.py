@@ -632,6 +632,53 @@ async def main():
             os.unlink(fh.name)
         check("L3: revocare în timpul citirii de pe disc → nicio bucată trimisă", leaked is False)
 
+        # (a4) verificare finală 3.9.1, L2: revocat ÎN TIMPUL verificării dreptului emitentului (după ce
+        # rândul a fost citit) → decizia se termină cu citirea îngustă a tokenului: 404, nimic trimis
+        real_issuer = share_api._replay_issuer_ok
+        for path in ("/api/replay/cast", "/api/replay/text"):
+            t = await _raw_link(S_BIG, u1)
+            lid = await _link_id(t)
+            n_calls = []
+
+            async def issuer_then_revoke(row, limits=None, _lid=lid):
+                n_calls.append(1)
+                ok_ = await real_issuer(row, limits)
+                if len(n_calls) == 2:            # a doua decizie: cea de dinaintea antetelor
+                    rr = await a.delete(f"/api/replay-links/{_lid}")
+                    assert rr.status_code == 200, rr.text
+                return ok_
+            share_api._replay_issuer_ok = issuer_then_revoke
+            try:
+                replay.reset_limits()
+                r = await anon.get(path, headers=_pub(t))
+            finally:
+                share_api._replay_issuer_ok = real_issuer
+            check(f"L2: {path}: revocat în timpul verificării emitentului → 404, nicio bucată",
+                  r.status_code == 404 and "linie 00001" not in r.text, "%s %s" % (r.status_code, r.text[:80]))
+
+        # (a5) L2 la emitere: revocarea din timpul verificării emitentului, chiar înaintea unei bucăţi
+        t = await _raw_link(S_BIG, u1)
+        lid = await _link_id(t)
+        req = _mkreq(t)
+        replay.reset_limits()
+        row5 = await share_api._replay_lookup(req)
+
+        async def revoke_during_issuer(row, limits=None):
+            await db.execute("DELETE FROM replay_links WHERE id=?", lid)    # „Revocă", acum
+            return True
+        share_api._replay_issuer_ok = revoke_during_issuer
+        gen = share_api._legacy_emit(share_api._legacy_link_check(req, row5), b"y" * 100)
+        try:
+            await gen.__anext__()
+            leaked = True
+        except txstore.Revoked:
+            leaked = False
+        finally:
+            share_api._replay_issuer_ok = real_issuer
+            await gen.aclose()
+        check("L2: revocare în timpul verificării emitentului, înaintea unei bucăţi → bucata nu pleacă",
+              leaked is False)
+
         # (b) revocat ÎN MIJLOCUL fluxului → se opreşte la bucata următoare
         for route, redact in ((share_api.replay_cast, 0), (share_api.replay_cast, 1),
                               (share_api.replay_text, 0)):

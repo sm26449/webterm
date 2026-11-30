@@ -920,9 +920,18 @@ def _legacy_link_check(request: Request, row):
     h = security.sha256_hex(request.headers.get("x-replay-token") or "")
     sid, link_id = row["sid"], row["id"]
 
+    async def token_live() -> bool:
+        # L2 (verificare finală 3.9.1): citirea ÎNGUSTĂ a tokenului, ultimul `await` înaintea emiterii.
+        # `_replay_row` citeşte rândul ÎNAINTE de verificările lui lente (înregistrarea, dreptul
+        # emitentului); o revocare din timpul lor nu se vedea, iar bucata pleca.
+        r = await db.fetchone("SELECT token_hash FROM replay_links WHERE id=? AND sid=? AND token_hash=?"
+                              " AND expires > ?", link_id, sid, h, time.time())
+        return r is not None and security.tokens_equal(r["token_hash"], h)
+
     async def still_valid() -> bool:
         r = await _replay_row(h)
-        return r is not None and r["id"] == link_id and r["sid"] == sid
+        return r is not None and r["id"] == link_id and r["sid"] == sid and await token_live()
+    still_valid.narrow = token_live
     return still_valid
 
 
@@ -948,8 +957,11 @@ async def _legacy_emit_file(still_valid, path, size: int):
     f = await asyncio.to_thread(open, path, "rb")
     try:
         sent = 0
+        # înaintea citirii ajunge verificarea îngustă (opreşte citirea unui link revocat); decizia
+        # completă rulează o dată per bucată, după citire, şi se termină tot cu cea îngustă (L2)
+        narrow = getattr(still_valid, "narrow", still_valid)
         while sent < size:
-            if not await still_valid():
+            if not await narrow():
                 raise txstore.Revoked("revoked", "replay link no longer valid")
             piece = await asyncio.to_thread(f.read, min(_LEGACY_CHUNK, size - sent))
             if not piece:
