@@ -2444,7 +2444,7 @@ def serial_device_allowed(device, link_targets=None):
 # doar stdlib. De ce aici: gateway-ul vede doar NUMELE unei ţinte de forward; agentul îl rezolvă în
 # reţeaua lui, unde un nume obişnuit poate indica serviciul de metadate al cloud-ului. Verificarea
 # trebuie să stea unde se face rezolvarea şi conectarea. Vectorii de test sunt COMUNI cu gateway-ul
-# (tests/fixtures/netnames_vectors.json), ca cele două clasificatoare să nu se depărteze.
+# (tests/fixtures/netnames/vectors.json), ca cele două clasificatoare să nu se depărteze.
 # Loopback şi plajele private rămân PERMISE (un forward spre 127.0.0.1:3000 e cazul normal).
 NET_METADATA_NAMES = frozenset({"169.254.169.254", "metadata.google.internal", "metadata", "fd00:ec2::254",
                                 "metadata.azure.com", "instance-data", "instance-data.ec2.internal",

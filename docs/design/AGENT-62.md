@@ -58,7 +58,7 @@ Python 3.6 stdlib (`ipaddress`, `socket.inet_aton`):
 lookup. One refused address among the results refuses the whole request (fail closed, as
 `netnames.create_checked_connection` does on the gateway).
 
-The test vectors live in one fixture, `tests/fixtures/netnames/vectors.json`. `tests/netnames_test.py`
+The test vectors live in one fixture, `tests/fixtures/netnames/vectors.json`. `tests/blocked_targets_test.py`
 runs them against the gateway and `tests/agent_netpolicy_test.py` against the agent, so the two
 classifiers cannot drift without a red test.
 
