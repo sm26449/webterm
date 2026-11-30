@@ -197,15 +197,25 @@ same review.
   This covers revoking, expiring, SCIM deletion, SSO sync and account deletion.
 - Accounts that still have a local password **never** receive roles from SSO groups.
 - SCIM never answers 409 when creating a user: Authentik cannot recover from it.
+- Sign-in limits must never lock the last Owner out for good. Besides the 15-minute limits (per
+  address, per account; the correct password still passes the per-account one), a 1-hour
+  per-account limit starts counting wrong passwords once the 15-minute one refuses, and after 50
+  it refuses even the correct password. The ways out: an address the account has signed in from
+  at least three times over more than a day (IPv6: the same /64) is exempt; a passkey sign-in;
+  `python3 -m app.admin unlock-login <email> [--ip <address>]` on the server, which clears the
+  account's limits (and its 2FA-code limit) once and exempts the given addresses for 15 minutes;
+  or restarting the app container (the limits live in memory). Refused sign-ins never read the
+  database: the unlock markers are read by a background task.
 
 **The misconception.** "SSO group membership is the source of truth for every account." In 3.6.2
 the review found that an Admin could plant a local account and then have SSO adopt it into Owner.
 
-**Enforced in**: `owners.py` (the whole rule: `owner_count`, `last_break_glass`,
+**Enforced in**: `security.py` (`login_allowed`, `breakglass_ip_ok`, `apply_admin_unlock`,
+`unlock_marker_loop`) and `api.py` `login` for the sign-in limits; `owners.py` (the whole rule: `owner_count`, `last_break_glass`,
 `is_permanent_owner`, `owner_ids`, and the audited refusals), called from `authz.py`,
 `accounts.py`, `scim.py`, `ssomap.py`, `api.py`, `admin.py` and `syshealth.py`;
 `ssomap.py` `has_local_password` (no SSO roles for local-password accounts).
-**Tests**: `rbac_escalation`, `sso_rolemap`, `scim_protocol`, `multi_account`.
+**Tests**: `rbac_escalation`, `sso_rolemap`, `scim_protocol`, `multi_account`, `login_hardening`.
 
 <a id="inv-08"></a>
 ## INV-08: the command guardrail may only add readings, never drop them

@@ -1174,6 +1174,7 @@ async def unlock_marker_loop() -> None:
         await asyncio.sleep(UNLOCK_REFRESH)
 
 
+# INV-07 (docs/design/INVARIANTS.md): limitele de login nu închid definitiv ultimul Owner — `unlock-login` le şterge, din memorie.
 async def apply_admin_unlock(account: str, ip: str) -> bool:
     """Aplică marcajul CLI-ului (o dată), din memorie — fără nicio citire din DB pe calea de refuz.
     True = s-a şters ceva, apelantul re-evaluează porţile."""

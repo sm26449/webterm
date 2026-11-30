@@ -41,17 +41,27 @@ This release tightens several rules; read these before upgrading.
   `@`, `%`, `$`, `/`, `:`, whitespace or control characters, or that is only digits, is ignored.
   *Move as root* still accepts only plain lower-case names of at most 32 characters.
 - **Turning on *Require 2FA* locks the terminals already open on that host** (and their share
-  guests); each user unlocks with their own second factor.
+  guests); each user unlocks with their own second factor. Turning it off returns them to normal
+  (no idle lock, no 60-minute cap) without locking anyone; a terminal already locked unlocks as
+  usual.
 - **Changing your password ends only your own share links, replay links and port-forward
   tickets**, not every account's. *Revoke all* by an Owner still ends every link in the instance.
-- **The 1-hour per-account sign-in limit and its break-glass exemption.** After 50 wrong passwords
-  in an hour the account refuses even the correct password, except from an address it has signed
-  in from at least three times over more than a day. That history is read from the existing
+- **The 1-hour per-account sign-in limit and its break-glass exemption.** Once the 15-minute
+  per-account limit has tripped (5 wrong passwords), further wrong passwords count toward a 1-hour
+  limit; after 50 of them the account refuses even the correct password, except from an address it
+  has signed in from at least three times over more than a day (or one that just signed in
+  successfully). That history is read from the existing
   sign-in records, so most usual addresses are exempt from the first day; IPv6 networks (/64) are
   recorded only from 3.9.1 on, so someone whose IPv6 address rotates may not be exempt yet. A
   shared exit address (office, VPN) locked by the per-address limit blocks everyone behind it.
   If you are locked out, run `python3 -m app.admin unlock-login you@example.com [--ip <address>]`
-  on the server (RUNBOOK §5), or restart the app container.
+  on the server (RUNBOOK §5), or restart the app container. It also clears the account's 2FA-code
+  limit, and accepts an IPv6 address in any spelling.
+- **Importing jump targets from CSV through a bastion that requires 2FA asks for the factor on the
+  bastion first**; until it is given, nothing in the file is imported.
+- **The alert webhook and the SMTP server are checked like hosts**: an address in a hidden or
+  non-standard form, or a name that resolves to a cloud metadata or link-local address, is refused
+  when saved and when an alert is sent. A local relay on `127.0.0.1` is still accepted.
 
 ### Security
 - **Blocked addresses cannot be smuggled in another notation.** An IPv4 written as one number,
@@ -217,6 +227,17 @@ This release tightens several rules; read these before upgrading.
   prompts on jump targets ask for the right host: the server now names the host that needs the
   factor, and the web UI uses it (it prompted for the target instead of the bastion, or not at all
   when adding or testing a host).
+  From the final reviews: turning *Require 2FA* on applies to every open terminal, copy and forward
+  ticket at once, however slow a browser is (one unresponsive tab used to delay the others and
+  every password step-up), and a concurrent "off" can no longer undo an "on" without the factor.
+  A Google Drive / Dropbox authorisation that was in progress when the destination was disconnected
+  or reconfigured, or whose browser session was removed, no longer connects it. Refused sign-ins no
+  longer read the database, whatever email address is tried. Removing a device no longer ends a
+  newer share link published from another device on the same terminal. A plaintext replay checks
+  the link token as the last step before each piece is sent. IPv6 addresses with two embedded IPv4
+  readings are judged by the stricter one. A forward created before 3.9.1 towards an address that
+  is now blocked can still be renamed and turned off. The dead-link sweep checks devices in batches
+  and no longer waits on slow guests. Agent-reported user names up to 255 characters are accepted.
 
 ### Known issues (for 3.9.2)
 From the final reviews of this release. The first needs an agent update and is the one to know
@@ -233,15 +254,14 @@ about; the others grant no access.
   outside the host editor.
 - A guardrail rule whose pattern no longer compiles (only possible with a damaged settings row) is
   skipped; under heavy load a slow rule can block or ask about a harmless command (fail closed,
-  audited).
+  audited as "counted as matched").
 - Four wrong passwords every 15 minutes never trip the per-account limit, so they never reach
   the hourly limit or its alert.
 - Two off-host paths do not use the address classifier: the SFTP backup destination and the
-  certificate monitor (both Owner-only and re-authenticated).
-- `app.admin unlock-login`: while sign-in is refused, each refused attempt for that account reads
-  the database at most once every 2 seconds to look for the marker (a small read amplification
-  under a guessing storm), and `--ip` must be the exact address the gateway sees (an IPv6 address
-  is not widened to its /64).
+  certificate monitor (both Owner-only and re-authenticated). The alert webhook honours the
+  standard proxy environment variables: behind such a proxy, only the proxy's address is checked.
+- `app.admin unlock-login`: the gateway picks the marker up within 5 seconds, and `--ip` names one
+  address (an IPv6 address is not widened to its /64).
 - Editing a jump target when both the target and its bastion require 2FA asks for the second
   factor twice, once per host.
 

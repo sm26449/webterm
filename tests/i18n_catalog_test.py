@@ -143,11 +143,17 @@ def main():
     app_dir = os.path.join(ROOT, "gateway", "app")
     api_mods = sorted(f for f in os.listdir(app_dir) if f.endswith("_api.py"))
     check("modulele cu rute (*_api.py) chiar sunt găsite", {"hosts_api.py", "forward_api.py"} <= set(api_mods), str(api_mods))
-    for fn in ["api.py", "cmdguard.py", "errors.py", "fserrors.py", "hostcmd.py", "hostmodel.py", "security.py", "sessctl.py"] + api_mods:
+    # verificare finală 3.9.1 (Codex L5): şi politica de step-up (stepup.py, refuzurile de factor) şi copierea
+    # host→host (fscopy.py: CopyRefused + codurile de stare ţinute în constante, ex. ACCESS_REVOKED)
+    for fn in ["api.py", "cmdguard.py", "errors.py", "fscopy.py", "fserrors.py", "hostcmd.py", "hostmodel.py",
+               "security.py", "sessctl.py", "stepup.py"] + api_mods:
         src = open(os.path.join(ROOT, "gateway", "app", fn), encoding="utf-8").read()
+        codes |= set(_re.findall(r'\bCopyRefused\(\s*"([a-z]+\.[a-zA-Z0-9_]+)"', src))
+        codes |= set(_re.findall(r'^[A-Z_]+ = "([a-z]+\.[a-zA-Z0-9_]+)"', src, _re.M))
         codes |= set(_re.findall(r'ApiError\(\s*\d{3}\s*,\s*"([a-zA-Z0-9_.]+)"', src))
         codes |= set(_re.findall(r'\bcode = "([a-zA-Z0-9_]+\.[a-zA-Z0-9_]+)"', src))
-        codes |= set(_re.findall(r'\("[^"]+", "([a-z]+\.[a-zA-Z0-9_]+)"\),', src))
+        if fn != "fscopy.py":       # `_NOTE_CODES` din fscopy = note pe fişier (copyjobs.ts), nu erori `err.*`
+            codes |= set(_re.findall(r'\("[^"]+", "([a-z]+\.[a-zA-Z0-9_]+)"\),', src))
         codes |= set(_re.findall(r'\bruntime_api_error\(\w+, "([a-z]+\.[a-zA-Z0-9_]+)"', src))
     check("serverul chiar trimite coduri (testul nu e gol)", len(codes) > 5, str(len(codes)))
     for lang, cat in (("en", en), ("ro", ro)):

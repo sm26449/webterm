@@ -1797,7 +1797,7 @@ describe the pre-3.6 state this design started from.
 | `/api/backup/cloud/probe` | POST | `backups.manage` | G | |
 | `/api/backup/cloud/direct` | POST | `backups.manage` | G | account password; alert `backup_destination_changed`, audited |
 | `/api/backup/cloud/authorize` | POST | `backups.manage` | G | account re-auth in the JSON body before the OAuth `state` is created (was GET until 3.9.1) |
-| `/api/backup/cloud/callback` | GET | `backups.manage` | G | `state` bound to the user who started `/authorize`; on success alert `backup_destination_changed` + audit |
+| `/api/backup/cloud/callback` | GET | `backups.manage` | G | `state` bound to the user who started `/authorize`, that browser session and the (provider, client id) of then; the token is written only if no disconnect / reconfiguration happened since, the session is still valid and the account still has `backups.manage` (checked after the provider exchange, under the destination lock); on success alert `backup_destination_changed` + audit |
 | `/api/backup/cloud/upload` | POST | `backups.manage` | G | |
 | `/api/backup/cloud/disconnect` | POST | `backups.manage` | G | account re-auth (as delete), alert `backup_destination_removed`, audited |
 | `/api/signing/status` | GET | `signing.manage` | G | (a status bit for the UI badge could be S) |
