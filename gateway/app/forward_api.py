@@ -608,10 +608,16 @@ async def update_forward(fid: int, body: ForwardPatch,
     host = body.target_host if body.target_host is not None else row["target_host"]
     port = body.target_port if body.target_port is not None else row["target_port"]
     scheme = body.scheme if body.scheme is not None else row["scheme"]
-    _validate_forward(host, port, scheme)
     label = (body.label.strip()[:60] or row["label"]) if body.label is not None else row["label"]
     desc = (body.description or "")[:500] if body.description is not None else row["description"]
     enabled = int(body.enabled) if body.enabled is not None else row["enabled"]
+    # Local L2 (verificare finală 3.9.1): ca la hosturi (`touches_target`), ţinta se re-validează doar
+    # când se schimbă — sau când forward-ul e re-pornit (redeschide accesul). Altfel un forward de
+    # dinainte de 3.9.1 spre o ţintă blocată acum nu mai putea fi nici redenumit, nici OPRIT.
+    touches_target = (host != row["target_host"] or int(port) != int(row["target_port"])
+                      or scheme != row["scheme"] or (enabled and not row["enabled"]))
+    if touches_target:
+        _validate_forward(host, port, scheme)
     cur_app = (row["app_type"] if "app_type" in row.keys() else "") or ""
     if body.app_type is not None and body.app_type not in _APP_TYPES:
         raise ApiError(400, "forward.badAppType", "unknown app type")   # nu păstra tăcut vechiul

@@ -157,6 +157,20 @@ async def main():
                                                                 "target_port": 3000, "scheme": "http"})
         check("POST forward → 127.0.0.1 → 200 (serviciul local al hostului agentului)",
               r.status_code == 200, r.text[:160])
+        # verificare finală 3.9.1 (local L2): un forward de dinainte de 3.9.1 spre o ţintă blocată acum
+        fid = r.json()["id"]
+        await db.execute("UPDATE port_forwards SET target_host='169.254.169.254' WHERE id=?", fid)
+        r = await c.patch(f"/api/forwards/{fid}", json={"label": "vechi", "enabled": False})
+        check("L2: forward vechi spre o ţintă blocată → redenumit şi OPRIT (ţinta neatinsă) → 200",
+              r.status_code == 200, r.text[:160])
+        r = await c.patch(f"/api/forwards/{fid}", json={"enabled": True})
+        check("L2: …dar re-pornirea lui (redeschide accesul) → 400 host.blockedTarget",
+              r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
+        r = await c.patch(f"/api/forwards/{fid}", json={"target_port": 81})
+        check("L2: …şi o ţintă schimbată (alt port) tot se verifică → 400",
+              r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
+        r = await c.patch(f"/api/forwards/{fid}", json={"target_host": "10.0.0.9", "enabled": True})
+        check("L2: …re-ţintit spre o adresă permisă → 200", r.status_code == 200, r.text[:160])
 
     # la conectare
     check("check_dial_target(literal 169.254.169.254) → refuz",
