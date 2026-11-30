@@ -58,6 +58,10 @@ CLOSE_CONFIRM = 30.0             # cât aşteptăm `on_exit` după kill (pe un t
 # review agent 62 (L1): o închidere fără niciun răspuns de la agent ţine rezervarea până la o conexiune nouă
 # cu `hello` (sau ieşirea sesiunii); acesta e doar plafonul, egal cu cel din core._await_kill_reply
 UNSETTLED_HOLD_MAX = 600.0
+# review agent 62 (L8): cât aşteaptă sweep-ul o singură închidere. Peste asta închiderea îşi continuă singură
+# rezervarea / barierele pe propriul task, iar sweep-ul trece mai departe: un agent mut nu-l opreşte.
+CLOSE_INLINE_WAIT = 15.0
+_inflight: dict = {}                 # sid → task-ul închiderii care încă aşteaptă rezultatul
 BACKOFF_FAILED = 3600.0          # după un kill eşuat / neconfirmat / o notificare neînregistrată
 BACKOFF_NO_RECIPIENT = 6 * 3600.0
 _CACHE_TTL = 30.0
@@ -403,6 +407,33 @@ def _closable_now(fresh, hub, pol: dict, now: float, mono: float, last: Optional
 _DEFINITE_NO_KILL = ("no_session", "bad_request", "unsupported", "bad_op", "expired")
 
 
+async def _close_bounded(row, hub, uids: list, now: float, mono: float) -> str:
+    """`_close` pe propriul task; sweep-ul aşteaptă cel mult CLOSE_INLINE_WAIT, apoi îl lasă să termine singur
+    („pending"). Anularea sweep-ului se propagă la închidere (aceeaşi semantică de rezervare ca înainte)."""
+    sid = row["id"]
+    prev = _inflight.get(sid)
+    if prev is not None and not prev.done():
+        return "pending"                      # o închidere anterioară încă aşteaptă rezultatul
+    task = asyncio.ensure_future(_close(row, hub, uids, now, mono))
+    try:
+        done, _pending = await asyncio.wait({task}, timeout=CLOSE_INLINE_WAIT)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if task in done:
+        return task.result()
+    _inflight[sid] = task
+
+    def _done(t, sid=sid):
+        if _inflight.get(sid) is t:
+            _inflight.pop(sid, None)
+        if not t.cancelled() and t.exception() is not None:
+            log.error("idle close of %s failed in the background: %r", sid, t.exception())
+    task.add_done_callback(_done)
+    log.info("idle session %s: close still waiting for the host; the sweep goes on", sid)
+    return "pending"
+
+
 # INV-13 (docs/design/INVARIANTS.md): închiderea automată nu atinge o sesiune folosită, păstrată sau neanunţată.
 async def _close(row, hub, uids: list, now: float, mono: float) -> str:
     """'closed' (confirmat de `on_exit`), 'pending' (trimis, confirmarea pe un task), 'active' (agentul a
@@ -715,7 +746,7 @@ async def sweep(now: Optional[float] = None, mono: Optional[float] = None) -> di
                 if await _notify(row, hub, pol, uids, now, mono):
                     stats["notified"] += 1
                 continue
-            r = await _close(row, hub, uids, now, mono)
+            r = await _close_bounded(row, hub, uids, now, mono)
             if r == "closed":
                 stats["closed"] += 1
             elif r == "pending":

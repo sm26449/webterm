@@ -163,6 +163,10 @@ sit in the agent's inbox after that. Now, after the frame may have left (`still_
 
 Only after one of these does `idlesess` start its 30 s exit-confirmation window.
 
+The sweep waits for one close at most `CLOSE_INLINE_WAIT` (15 s); after that the close keeps its
+reservation and barriers on its own task (`idlesess._close_bounded`, at most one per session) and the
+sweep moves on, so one mute agent cannot hold up notices and closes elsewhere.
+
 ### 3.5 Failure modes
 
 | Failure | Outcome |

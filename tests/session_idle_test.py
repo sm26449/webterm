@@ -714,6 +714,43 @@ async def audit_fixes(hid, src, owner, alice):
         core.sources[hid] = src
     await close_all_live()
 
+    # review agent 62 (L8): o închidere care aşteaptă un agent mut NU ţine sweep-ul pe loc
+    class MuteSource(FakeSource):
+        async def kill_if_quiet(self, sid, quiet_secs, still_ok=None):
+            if still_ok is not None and not still_ok():
+                return {"ok": False, "code": "cancelled"}
+            self.quiet_asked.append(quiet_secs)
+            await asyncio.sleep(3600)                 # frame plecat, niciun răspuns (bariere fără ecou)
+    sM1, hM1 = await new_session(hid, alice, days_old=20)
+    sM2, hM2 = await new_session(hid, alice, days_old=20)
+    tM = time.time()
+    await sweep_at(tM)
+    mute = MuteSource()
+    real_inline = idlesess.CLOSE_INLINE_WAIT
+    idlesess.CLOSE_INLINE_WAIT = 0.2
+    core.sources[hid] = mute
+    try:
+        t0 = time.monotonic()
+        st = await asyncio.wait_for(sweep_at(tM + 3 * DAY), 10)
+        el = time.monotonic() - t0
+        check("review L8: agent mut → sweep-ul nu stă (ambele închideri „pending”, ~2 × CLOSE_INLINE_WAIT)",
+              el < 2.0 and st["pending"] == 2 and len(mute.quiet_asked) == 2, (el, str(st)))
+        check("review L8: …rezervările rămân (ataşările refuzate) cât închiderile aşteaptă pe task-ul lor",
+              hM1.idle_closing is True and hM2.idle_closing is True)
+        st2 = await asyncio.wait_for(sweep_at(tM + 3 * DAY + 60), 10)
+        check("review L8: …sweep-ul următor nu trimite o a doua închidere pentru aceeaşi sesiune",
+              len(mute.quiet_asked) == 2, (mute.quiet_asked, str(st2)))
+    finally:
+        idlesess.CLOSE_INLINE_WAIT = real_inline
+        for t in list(idlesess._inflight.values()):
+            t.cancel()
+        await asyncio.sleep(0.1)
+        idlesess._inflight.clear()
+        core.sources[hid] = src
+        for x in (sM1, sM2):
+            idlesess._backoff.pop(x, None)
+    await close_all_live()
+
     # ── 8) cursorul rotativ ajunge la sesiunile de după primul lot ──
     real_rows = idlesess.MAX_ROWS
     idlesess.MAX_ROWS = 2
