@@ -1,0 +1,363 @@
+{
+ "_comment": "Shared address-policy vectors: gateway/app/netnames.py (target_refused direct=False, classify_ip) and agent/ptyd.py (net_target_refused, net_classify_ip) must both agree. Generated from netnames and reviewed by hand; tests/blocked_targets_test.py and tests/agent_netpolicy_test.py read it.",
+ "names": [
+  {
+   "host": "169.254.169.254",
+   "refused": "metadata"
+  },
+  {
+   "host": "169.254.1.7",
+   "refused": "link_local"
+  },
+  {
+   "host": "metadata.google.internal",
+   "refused": "metadata"
+  },
+  {
+   "host": "METADATA.google.internal.",
+   "refused": "metadata"
+  },
+  {
+   "host": "metadata",
+   "refused": "metadata"
+  },
+  {
+   "host": "instance-data",
+   "refused": "metadata"
+  },
+  {
+   "host": "metadata.azure.com",
+   "refused": "metadata"
+  },
+  {
+   "host": "fd00:ec2::254",
+   "refused": "metadata"
+  },
+  {
+   "host": "fe80::1",
+   "refused": "link_local"
+  },
+  {
+   "host": "[fe80::1%eth0]",
+   "refused": "scoped"
+  },
+  {
+   "host": "::ffff:169.254.169.254",
+   "refused": "link_local"
+  },
+  {
+   "host": "0.0.0.0",
+   "refused": "unspecified"
+  },
+  {
+   "host": "::",
+   "refused": "unspecified"
+  },
+  {
+   "host": "0.1.2.3",
+   "refused": "unspecified"
+  },
+  {
+   "host": "2852039166",
+   "refused": "noncanonical"
+  },
+  {
+   "host": "0xa9fea9fe",
+   "refused": "noncanonical"
+  },
+  {
+   "host": "0251.0376.0251.0376",
+   "refused": "noncanonical"
+  },
+  {
+   "host": "169.254.43518",
+   "refused": "noncanonical"
+  },
+  {
+   "host": "0xa9.0xfe.0xa9.0xfe",
+   "refused": "noncanonical"
+  },
+  {
+   "host": "64:ff9b::a9fe:a9fe",
+   "refused": "link_local"
+  },
+  {
+   "host": "2002:a9fe:a9fe::1",
+   "refused": "link_local"
+  },
+  {
+   "host": "::169.254.169.254",
+   "refused": "link_local"
+  },
+  {
+   "host": "::ffff:a9fe:a9fe",
+   "refused": "link_local"
+  },
+  {
+   "host": "2001:0:4136:e378:8000:63bf:5601:5601",
+   "refused": "link_local"
+  },
+  {
+   "host": "100.100.100.200",
+   "refused": "metadata"
+  },
+  {
+   "host": "255.255.255.255",
+   "refused": "broadcast"
+  },
+  {
+   "host": "224.0.0.1",
+   "refused": "multicast"
+  },
+  {
+   "host": "ff02::1",
+   "refused": "multicast"
+  },
+  {
+   "host": "::1%lo",
+   "refused": "scoped"
+  },
+  {
+   "host": "1234",
+   "refused": "noncanonical"
+  },
+  {
+   "host": "127.1",
+   "refused": "noncanonical"
+  },
+  {
+   "host": "::ffff:0:a9fe:a9fe",
+   "refused": "link_local"
+  },
+  {
+   "host": "64:ff9b:1::a9fe:a9fe",
+   "refused": "link_local"
+  },
+  {
+   "host": "64:ff9b:1:a9fe:a9:fe00::",
+   "refused": "link_local"
+  },
+  {
+   "host": "64:ff9b:1:c000:2:2100:a9fe:a9fe",
+   "refused": "link_local"
+  },
+  {
+   "host": "64:ff9b:1:a9fe:a9:fe00:7f00:1",
+   "refused": "link_local"
+  },
+  {
+   "host": "2001:0:7f00:1::5601:5601",
+   "refused": "link_local"
+  },
+  {
+   "host": "64:ff9b:1:c000:2:2100::",
+   "refused": ""
+  },
+  {
+   "host": "64:ff9b:1::c000:221",
+   "refused": ""
+  },
+  {
+   "host": "10.0.0.5",
+   "refused": ""
+  },
+  {
+   "host": "192.168.1.1",
+   "refused": ""
+  },
+  {
+   "host": "172.16.0.9",
+   "refused": ""
+  },
+  {
+   "host": "127.0.0.1",
+   "refused": ""
+  },
+  {
+   "host": "::1",
+   "refused": ""
+  },
+  {
+   "host": "[::1]",
+   "refused": ""
+  },
+  {
+   "host": "::ffff:127.0.0.1",
+   "refused": ""
+  },
+  {
+   "host": "localhost",
+   "refused": ""
+  },
+  {
+   "host": "LOCALHOST",
+   "refused": ""
+  },
+  {
+   "host": "web01.lan",
+   "refused": ""
+  },
+  {
+   "host": "grafana.internal.example",
+   "refused": ""
+  },
+  {
+   "host": "8.8.8.8",
+   "refused": ""
+  },
+  {
+   "host": "2001:db8::1",
+   "refused": ""
+  },
+  {
+   "host": "fc00::5",
+   "refused": ""
+  },
+  {
+   "host": "100.64.0.1",
+   "refused": ""
+  },
+  {
+   "host": "",
+   "refused": ""
+  }
+ ],
+ "ips": [
+  {
+   "ip": "169.254.169.254",
+   "class": "link_local"
+  },
+  {
+   "ip": "169.254.0.1",
+   "class": "link_local"
+  },
+  {
+   "ip": "fe80::1",
+   "class": "link_local"
+  },
+  {
+   "ip": "fd00:ec2::254",
+   "class": "metadata"
+  },
+  {
+   "ip": "100.100.100.200",
+   "class": "metadata"
+  },
+  {
+   "ip": "0.0.0.0",
+   "class": "unspecified"
+  },
+  {
+   "ip": "0.255.0.1",
+   "class": "unspecified"
+  },
+  {
+   "ip": "::",
+   "class": "unspecified"
+  },
+  {
+   "ip": "224.0.0.1",
+   "class": "multicast"
+  },
+  {
+   "ip": "ff02::1",
+   "class": "multicast"
+  },
+  {
+   "ip": "255.255.255.255",
+   "class": "broadcast"
+  },
+  {
+   "ip": "127.0.0.1",
+   "class": "loopback"
+  },
+  {
+   "ip": "127.8.9.10",
+   "class": "loopback"
+  },
+  {
+   "ip": "::1",
+   "class": "loopback"
+  },
+  {
+   "ip": "10.0.0.1",
+   "class": ""
+  },
+  {
+   "ip": "192.168.0.1",
+   "class": ""
+  },
+  {
+   "ip": "8.8.8.8",
+   "class": ""
+  },
+  {
+   "ip": "2001:db8::1",
+   "class": ""
+  },
+  {
+   "ip": "::ffff:169.254.169.254",
+   "class": "link_local"
+  },
+  {
+   "ip": "::ffff:127.0.0.1",
+   "class": "loopback"
+  },
+  {
+   "ip": "::ffff:10.0.0.1",
+   "class": ""
+  },
+  {
+   "ip": "64:ff9b::a9fe:a9fe",
+   "class": "link_local"
+  },
+  {
+   "ip": "64:ff9b::808:808",
+   "class": ""
+  },
+  {
+   "ip": "64:ff9b:1::a9fe:a9fe",
+   "class": "link_local"
+  },
+  {
+   "ip": "64:ff9b:1:a9fe:a9:fe00::",
+   "class": "link_local"
+  },
+  {
+   "ip": "64:ff9b:1:c000:2:2100::",
+   "class": ""
+  },
+  {
+   "ip": "64:ff9b:1:a9fe:a9:fe00:7f00:1",
+   "class": "link_local"
+  },
+  {
+   "ip": "2002:a9fe:a9fe::1",
+   "class": "link_local"
+  },
+  {
+   "ip": "2002:0808:0808::1",
+   "class": ""
+  },
+  {
+   "ip": "2001:0:4136:e378:8000:63bf:5601:5601",
+   "class": "link_local"
+  },
+  {
+   "ip": "2001:0:7f00:1::5601:5601",
+   "class": "link_local"
+  },
+  {
+   "ip": "::169.254.169.254",
+   "class": "link_local"
+  },
+  {
+   "ip": "::ffff:0:a9fe:a9fe",
+   "class": "link_local"
+  },
+  {
+   "ip": "::ffff:0:a00:1",
+   "class": ""
+  }
+ ]
+}

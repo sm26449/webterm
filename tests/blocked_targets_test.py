@@ -20,7 +20,7 @@ os.environ["WEBTERM_PUBLIC_URL"] = "http://localhost:8000"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gateway"))
 
 import httpx  # noqa: E402
-from app import api, config, core, db, netnames, security  # noqa: E402
+from app import api, config, core, db, hostmodel, netnames, security  # noqa: E402
 from app.main import app  # noqa: E402
 
 O = {"origin": "http://localhost:8000"}
@@ -55,6 +55,18 @@ async def _resolve_to(addr, port):
 
 
 async def main():
+    # 3.9.2 (agent 62): aceiaşi vectori îi citeşte şi tests/agent_netpolicy_test.py pentru clasificatorul
+    # portat în agent — cele două nu se pot depărta fără un test roşu
+    import json
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "netnames", "vectors.json"),
+              encoding="utf-8") as f:
+        vec = json.load(f)
+    bad = [(v["host"], v["refused"], netnames.target_refused(v["host"])) for v in vec["names"]
+           if netnames.target_refused(v["host"]) != v["refused"]]
+    check("vectorii comuni gateway/agent: target_refused(direct=False) (%d nume)" % len(vec["names"]), not bad, bad)
+    bad = [(v["ip"], v["class"]) for v in vec["ips"]
+           if netnames.classify_ip(ipaddress.ip_address(v["ip"])) != v["class"]]
+    check("vectorii comuni gateway/agent: classify_ip (%d adrese)" % len(vec["ips"]), not bad, bad)
     for h in ("169.254.169.254", "169.254.1.7", "metadata.google.internal", "METADATA.google.internal.",
               "fd00:ec2::254", "fe80::1", "[fe80::1%eth0]", "::ffff:169.254.169.254", "0.0.0.0", "::", "0.1.2.3"):
         check("blocked_target(%r)" % h, netnames.blocked_target(h))
@@ -171,6 +183,74 @@ async def main():
               r.status_code == 400 and _code(r) == "host.blockedTarget", r.text[:160])
         r = await c.patch(f"/api/forwards/{fid}", json={"target_host": "10.0.0.9", "enabled": True})
         check("L2: …re-ţintit spre o adresă permisă → 200", r.status_code == 200, r.text[:160])
+        # ── 3.9.2 (agent 62, audit 3.9.1 H1): agentul refuză numele care rezolvă la o adresă interzisă ──
+        await db.execute("UPDATE port_forwards SET target_host='grafana.lan' WHERE id=?", fid)
+
+        class FakeAgent(core.AgentConnection):
+            def __init__(self, caps, reply):
+                self.host_id, self.caps, self.agent_version = agent, frozenset(caps), 62 if caps else 61
+                self.metrics, self.backend, self.asked, self.reply = None, "tmux", [], reply
+
+            async def request(self, op, timeout=20.0, **fields):
+                self.asked.append((op, fields.get("host")))
+                return dict(self.reply)
+        fa = FakeAgent([core.CAP_FWD_ADDR_POLICY],
+                       {"ok": False, "code": "blocked_target", "reason": "link_local", "msg": "refused"})
+        try:
+            await fa.open_forward("grafana.lan", 80)
+            got = None
+        except core.ForwardBlocked as e:
+            got = e
+        check("agent 62: răspunsul blocked_target → ForwardBlocked (motivul păstrat), cererea a plecat la agent",
+              got is not None and got.reason == "link_local" and fa.asked == [("fwd_open", "grafana.lan")], fa.asked)
+        ev = await db.fetchone("SELECT * FROM agent_events WHERE host_id=? AND event='forward_target_refused'"
+                               " ORDER BY id DESC LIMIT 1", agent)
+        check("…înregistrat în evenimentele agentului (motiv + ţintă)",
+              ev is not None and ev["reason"] == "link_local" and "grafana.lan:80" in (ev["detail"] or ""),
+              dict(ev) if ev else None)
+        check("ssh_dial_error(ForwardBlocked) → host.blockedTarget (ssh-jump, testul de conexiune)",
+              hostmodel.ssh_dial_error(got, {"hostname": "x", "ssh_port": 22}).code == "host.blockedTarget")
+        fe = FakeAgent([], {"ok": False, "code": "connect", "msg": "Connection refused"})
+        try:
+            await fe.open_forward("grafana.lan", 80)
+            kind = None
+        except core.ForwardError as e:
+            kind = type(e)
+        check("…un eşec obişnuit rămâne ForwardError (nu blocked)", kind is core.ForwardError, kind)
+        saved_src = core.sources.get(agent)
+        core.sources[agent] = fa
+        try:
+            r = await c.get(f"/api/forwards/{fid}/probe")
+            check("probe: agentul refuză ţinta → reachable=false, cod host.blockedTarget",
+                  r.status_code == 200 and r.json().get("reachable") is False
+                  and r.json().get("code") == "host.blockedTarget", r.text[:200])
+            r = await c.get("/api/hosts")
+            mine = [h for h in r.json() if h["id"] == agent] if r.status_code == 200 else []
+            check("host JSON: agent cu `fwd_addr_policy` → fwd_addr_policy=true",
+                  mine and mine[0].get("fwd_addr_policy") is True, mine[:1])
+            core.sources[agent] = FakeAgent([], {"ok": True})
+            r = await c.get("/api/hosts")
+            mine = [h for h in r.json() if h["id"] == agent] if r.status_code == 200 else []
+            check("host JSON: agent ≤ 61 (fără capabilitate) → fwd_addr_policy=false (actualizare recomandată)",
+                  mine and mine[0].get("fwd_addr_policy") is False, mine[:1])
+            from app import syshealth
+            res = await syshealth.c_agents_fwd_policy()
+            check("System health: agent vechi cu forward pe NUME → warning agents_fwd_policy_gap",
+                  res is not None and res.severity == "warning" and res.key == "agents_fwd_policy_gap"
+                  and agent in (res.hosts or []), res)
+            core.sources[agent] = fa
+            res = await syshealth.c_agents_fwd_policy()
+            check("…agent 62 → ok", res is not None and res.severity == "ok", res)
+            core.sources[agent] = FakeAgent([], {"ok": True})
+            await db.execute("UPDATE port_forwards SET target_host='10.0.0.9' WHERE host_id=?", agent)
+            res = await syshealth.c_agents_fwd_policy()
+            check("…agent vechi doar cu ţinte LITERALE (verificate pe gateway) → ok, fără zgomot",
+                  res is not None and res.severity == "ok", res)
+        finally:
+            if saved_src is None:
+                core.sources.pop(agent, None)
+            else:
+                core.sources[agent] = saved_src
 
     # la conectare
     check("check_dial_target(literal 169.254.169.254) → refuz",

@@ -26,6 +26,7 @@ import glob
 import hashlib
 import zlib
 import hmac
+import ipaddress
 import json
 import os
 import pty
@@ -46,7 +47,12 @@ import termios
 import threading
 import time
 
-AGENT_VERSION = 61
+AGENT_VERSION = 62
+
+# v62: ce ştie agentul, anunţat în `hello` (docs/design/AGENT-62.md §1). Gateway-ul decide după
+# capabilitate, nu după versiune: build-urile 62 abandonate în 3.7.1 (feat/agent62-autoclose) raportau
+# tot 62, cu o închidere respinsă de audit, dar n-au trimis niciodată aceste nume.
+AGENT_CAPS = ("fwd_addr_policy", "kill_if_quiet/2")
 
 # Sub atâtea secunde de valabilitate, un certificat se roteşte prea des ca un pin pe el să
 # însemne altceva decât o cădere programată. 48h: peste ce emite un CA intern (12h la Caddy),
@@ -819,6 +825,320 @@ def encode_history(data, max_reply=HISTORY_MAX_REPLY):
         truncated = True
 
 
+# ---------------------------------------------------------------------------
+# Închidere condiţionată (v62): `kill_if_quiet`
+# ---------------------------------------------------------------------------
+# INV-13 (docs/design/INVARIANTS.md): închiderea automată nu omoară o sesiune folosită; orice dubiu = refuz.
+# Recheck 2 Codex (1a5c079): (1) output aflat încă pe fd-ul PTY, necitit de loop, nu apărea în marcaje;
+# (2) pe tmux, interogările şi kill-ul erau comenzi separate, deci un pane putea scrie / un om se putea
+# ataşa între ele; (3) fereastra scădea marja (mai PERMISIVĂ) şi admitea zero; (4) un kill tmux eşuat
+# tot semnaliza clientul şi răspundea ok; (5) fără buget total, loop-ul putea sta ~11 s.
+
+# Recheck 3 Codex (7505ad6): (1) un PTY direct nu poate lega verificarea de semnal (copilul scrie din alt
+# proces / alt CPU între ultimul „gol" şi SIGHUP) → doar notificare, niciodată închidere; (2) probele
+# dovedeau doar rezultatul compus → acum fiecare buclă / comparaţie separat, doar pe tmux ≥ 3.4; (3)
+# succesul cere if-shell reuşit + sesiunea dispărută, iar pid-ul clientului trebuie să fie încă copilul
+# nostru; (4) toleranţa ceasului (30 s) e acoperită de marjă (35 s) şi re-verificată chiar înaintea
+# if-shell-ului.
+
+# Recheck 4 Codex (a170805): (3) toleranţa se poate consuma în AMBELE sensuri (offset −30 s când tmux a pus
+# marcajul, +30 s la verificare = marcaj care pare cu 60 s mai vechi) → marja acoperă de două ori toleranţa,
+# plus rezervă; (4) „no server running" după un if-shell reuşit nu dovedea că ramura kill a rulat → ramura
+# lasă un marcaj explicit (fişier privat) ÎNAINTE de kill-session.
+
+# |Δperete − Δcontinuu| de la crearea sesiunii peste asta = epoch tmux nesigur.
+QUIET_CLOCK_DRIFT_MAX = 30.0
+# secunde ADĂUGATE ferestrei: de 2 × toleranţa ceasului (abaterea dintre două observaţii) + latenţă şi
+# granularitatea tmux. Un salt nedetectat (≤ toleranţa, în orice sens, la marcaj şi la verificare) nu poate
+# ascunde activitate în fereastră.
+QUIET_MARGIN = 2 * QUIET_CLOCK_DRIFT_MAX + 5.0
+QUIET_MIN_SECS = 60            # sub asta fereastra nu dovedeşte nimic (sweep-urile trimit zile) → bad_request
+QUIET_TMUX_TIMEOUT = 3         # plafon per comandă tmux
+QUIET_BUDGET = 6.0             # buget TOTAL al op-ului (loop-ul e single-threaded); depăşit = refuz
+# v62: dovada „ramura kill a rulat" e o opţiune de utilizator tmux (`@wt-ic-<sid>` = nonce-ul încercării),
+# setată SINCRON de serverul tmux înaintea kill-ului. 3.7.1 folosea un fişier atins prin `run-shell`, care
+# suspenda coada de comenzi (Codex recheck 5, High 1). Doar hex în ce ajunge la parserul tmux.
+_QUIET_SID_HEX = re.compile(r"[0-9a-f]{1,64}\Z")
+_QUIET_NONCE_HEX = re.compile(r"[0-9a-f]{16,64}\Z")
+# Cât poate sta o cerere `kill_if_quiet` în inbox-ul agentului după ce cititorul a primit-o. Peste asta =
+# `expired`, nimic omorât. Gateway-ul ţine rezervarea până la răspuns sau până cade conexiunea (AGENT-62 §3.4);
+# termenul ăsta e jumătatea de la agent: un frame citit nu supravieţuieşte rezervării.
+KILL_TTL = 10.0
+# Formatele folosite de verificarea atomică (`#{e|<:…}`, `#{&&:…}`, `#{W:…}`, `#{L:…}`) le-am verificat
+# pozitiv şi negativ pe 3.4; sub 3.4 nu închidem niciodată automat (doar notificare).
+TMUX_ATOMIC_MIN = (3, 4)
+
+
+def _steady():
+    """Ceas continuu: CLOCK_BOOTTIME dacă există (merge şi în suspend, ca ceasul de perete), altfel
+    monoton. Folosit doar ca să prindem un SALT al ceasului de perete (epoch-urile tmux sunt pe perete)."""
+    cid = getattr(time, "CLOCK_BOOTTIME", None)
+    if cid is None and sys.platform.startswith("linux"):
+        cid = 7          # Python 3.6 nu exportă constanta; pe Linux CLOCK_BOOTTIME = 7 (review)
+    if cid is not None:
+        try:
+            return time.clock_gettime(cid)
+        except (OSError, AttributeError):
+            pass
+    return time.monotonic()
+
+
+def _quiet_tmux(deadline, *args):
+    """tmux_cmd în bugetul op-ului: fiecare comandă primeşte min(rămas, QUIET_TMUX_TIMEOUT); fără buget
+    rămas = TimeoutExpired (tratat ca refuz de apelanţi)."""
+    left = deadline - time.monotonic()
+    if left <= 0.05:
+        raise subprocess.TimeoutExpired("tmux", 0)
+    return tmux_cmd(*args, timeout=min(left, QUIET_TMUX_TIMEOUT))
+
+
+def pty_output_pending(fd):
+    """True dacă pe master-ul PTY aşteaptă octeţi necitiţi (sau un HUP/eroare: sesiunea se schimbă),
+    False dacă nu, None dacă nu putem verifica. poll, nu select: select refuză fd-uri ≥ 1024."""
+    if fd is None:
+        return False
+    try:
+        p = select.poll()
+        p.register(fd, select.POLLIN | select.POLLPRI)
+        if p.poll(0):
+            return True
+        n = struct.unpack("i", fcntl.ioctl(fd, termios.FIONREAD, b"\0\0\0\0"))[0]
+        return n > 0
+    except (OSError, ValueError, AttributeError, struct.error):
+        return None
+
+
+def _clock_jumped(s, now_wall, now_steady):
+    """True (sau dacă lipsesc reperele) când ceasul de perete s-a mişcat faţă de cel continuu cu mai mult
+    de QUIET_CLOCK_DRIFT_MAX de la crearea sesiunii: marcajele tmux (epoch) nu mai pot fi comparate."""
+    cw, cs = getattr(s, "created", None), getattr(s, "created_steady", None)
+    if not isinstance(cw, (int, float)) or not isinstance(cs, (int, float)):
+        return True
+    return abs((now_wall - cw) - (now_steady - cs)) > QUIET_CLOCK_DRIFT_MAX
+
+
+def session_activity_reason(s, quiet_secs, now_mono=None, now_wall=None, deadline=None, now_steady=None):
+    """De ce NU e liniştită sesiunea `s` pe ultimele `quiet_secs + QUIET_MARGIN` secunde (text scurt),
+    sau "" dacă nu există nicio dovadă de activitate. Verificare RAPIDĂ (pre-check): pe tmux decide
+    `tmux_kill_if_quiet`, atomic. Fail-closed: orice nu putem verifica = refuz."""
+    # marja LĂRGEŞTE fereastra: gateway-ul spune „n-am văzut nimic de Q secunde", iar orice dovadă mai
+    # nouă de Q (plus latenţă / rotunjiri) e activitate pe care el n-a văzut-o
+    window = float(quiet_secs) + QUIET_MARGIN
+    mono = time.monotonic() if now_mono is None else now_mono
+    if deadline is None:
+        deadline = time.monotonic() + QUIET_BUDGET
+    if s.pending_input:
+        return "input pending"
+    if mono - s.last_out_mono < window:
+        return "output"
+    if mono - s.last_in_mono < window:
+        return "input"
+    if s.alive:
+        # octeţi produşi de sesiune dar încă necitiţi de loop (Recheck 2, High 1): marcajul de output
+        # n-a apucat să se mute, deci întrebăm fd-ul direct
+        pend = pty_output_pending(getattr(s, "master", None))
+        if pend is None:
+            return "pty check failed"
+        if pend:
+            return "unread output"
+    if s.backend != "tmux" or not s.alive:
+        return ""
+    wall = time.time() if now_wall is None else now_wall
+    if _clock_jumped(s, wall, _steady() if now_steady is None else now_steady):
+        return "clock jump"
+    name = "=" + TMUX_SESSION_PREFIX + s.sid
+    try:
+        r = _quiet_tmux(deadline, "list-windows", "-t", name, "-F", "#{session_activity} #{window_activity}")
+        if r.returncode != 0:
+            return "tmux query failed"
+        stamps = [int(v) for v in r.stdout.decode("ascii", "replace").split()]
+        if not stamps:
+            return "tmux query failed"
+        if max(stamps) > wall + QUIET_MARGIN:
+            return "clock skew"               # marcaj din viitor: ceasul a sărit înapoi, nu ne bazăm pe el
+        # ultima activitate tmux: input (session_activity) sau output în orice fereastră
+        # (window_activity) — inclusiv cât niciun client nu era ataşat
+        if max(stamps) > wall - window:
+            return "tmux activity"
+        r = _quiet_tmux(deadline, "list-clients", "-t", name, "-F", "#{client_pid}")
+        if r.returncode != 0:
+            return "tmux query failed"
+        pids = [int(v) for v in r.stdout.decode("ascii", "replace").split()]
+        # alt client decât al nostru = un om ataşat direct pe host: sesiunea e folosită
+        if any(p != s.pid for p in pids):
+            return "another tmux client attached"
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return "tmux query failed"
+    return ""
+
+
+def tmux_quiet_format(name, threshold, own_pid, attached):
+    """Condiţia evaluată de serverul tmux ÎN ACEEAŞI comandă cu kill-ul („1" = liniştită): niciun input
+    (session_activity) şi niciun output în vreo fereastră (window_activity) de la `threshold` (epoch,
+    secunde) încoace, exact `attached` clienţi ataşaţi şi niciun client pe sesiunea asta cu alt pid decât
+    al nostru. `name` e prefix + sid hex, numerele sunt int: nimic de escapat."""
+    t = int(threshold)
+    conds = ["#{e|<:#{session_activity},%d}" % t,
+             "#{==:#{W:#{?#{e|<:#{window_activity},%d},,x}}z,z}" % t,
+             "#{e|==:#{session_attached},%d}" % int(attached),
+             "#{==:#{L:#{?#{==:#{client_session},%s},#{?#{e|==:#{client_pid},%d},,x},}}z,z}"
+             % (name, int(own_pid or 0))]
+    fmt = conds[-1]
+    for c in reversed(conds[:-1]):
+        fmt = "#{&&:%s,%s}" % (c, fmt)
+    return fmt
+
+
+def tmux_probe_format(name, threshold, own_pid, attached, wall):
+    """Sonda de capabilităţi (Recheck 3, Medium 4): fiecare buclă şi fiecare comparaţie din condiţia
+    compusă, dovedite SEPARAT, cu rezultat cunoscut dinainte, într-un singur display-message (câmpuri
+    despărţite de „|"). Un tmux care nu evaluează o buclă dă gol, iar `#{==:…z,z}` ar citi golul drept
+    „nicio activitate" — de aceea fiecare buclă trebuie să producă exact câte un caracter per element."""
+    pid = int(own_pid or 0)
+    big = int(wall) + 10 ** 6
+    return "|".join((
+        "#{W:#{?#{e|<:#{window_activity},0},,x}}",            # „x" × ferestre: bucla W + comparaţia falsă
+        "#{W:#{?#{e|<:#{window_activity},%d},,x}}" % big,     # gol: aceeaşi comparaţie, adevărată
+        "#{L:#{?#{==:#{client_session},%s},y,}}" % name,     # „y" × clienţii sesiunii: bucla L + ==
+        "#{L:#{?#{==:#{client_session},%s},#{?#{e|==:#{client_pid},%d},p,},}}" % (name, pid),  # pid-ul nostru
+        "#{session_attached}",
+        tmux_quiet_format(name, 0, own_pid, attached),          # prag imposibil → „0"
+        tmux_quiet_format(name, threshold, own_pid, attached),  # pragul real → „1" (sau „0" = activitate)
+    ))
+
+
+def tmux_probe_expected(windows, attached):
+    """Primele şase câmpuri pe care sonda TREBUIE să le dea (ultimul, decizia, se verifică separat)."""
+    return [b"x" * windows, b"", b"y" * attached, b"p" * attached, str(attached).encode(), b"0"]
+
+
+def quiet_option_name(sid):
+    """Opţiunea de utilizator tmux în care ramura kill îşi lasă dovada (`@wt-ic-<sid>`), sau None dacă
+    sid-ul nu e hex (nimic din afara [0-9a-f] nu ajunge în şirul parsat de tmux)."""
+    if not isinstance(sid, str) or not _QUIET_SID_HEX.match(sid):
+        return None
+    return "@wt-ic-" + sid
+
+
+def quiet_kill_branch(name, opt, nonce):
+    """Ramura adevărată a if-shell-ului: întâi dovada, apoi kill-ul — AMBELE executate de serverul tmux
+    sincron, în aceeaşi trecere prin coada de comenzi (v62, Codex recheck 5 High 1: `run-shell` fără `-b`
+    din 3.7.1 suspenda coada cât rula `touch`, iar tmux procesa între timp output-ul pane-ului şi alţi
+    clienţi, apoi omora fără să re-verifice). `set-option` nu porneşte niciun proces. Nonce-ul e per
+    încercare (recheck 5, Low 5): o valoare rămasă de la o încercare veche nu poate trece drept dovadă."""
+    sid = name[len(TMUX_SESSION_PREFIX):]
+    if (not name.startswith(TMUX_SESSION_PREFIX) or not _QUIET_SID_HEX.match(sid)
+            or opt != quiet_option_name(sid) or not isinstance(nonce, str) or not _QUIET_NONCE_HEX.match(nonce)):
+        raise ValueError("unsafe close command")
+    return "set-option -g %s %s ; kill-session -t =%s" % (opt, nonce, name)
+
+
+def _quiet_proof(deadline, opt, nonce):
+    """True dacă opţiunea globală are EXACT nonce-ul acestei încercări; False dacă nu (sau serverul nu
+    mai e — dovada a dispărut cu el); ridică la timeout / OSError (rezultat necunoscut)."""
+    r = _quiet_tmux(deadline, "show-options", "-gv", opt)
+    return r.returncode == 0 and r.stdout.strip() == nonce.encode("ascii")
+
+
+def _quiet_unset(opt):
+    """Curăţenie best-effort a opţiunii-dovadă (fără buget: op-ul s-a terminat oricum)."""
+    try:
+        tmux_cmd("set-option", "-gu", opt, timeout=QUIET_TMUX_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def tmux_kill_if_quiet(s, quiet_secs, deadline, now_wall=None, now_steady=None):
+    """Verificarea finală şi kill-ul într-O SINGURĂ comandă tmux (`if-shell -F`), ca nimic să nu se poată
+    intercala între ele (Recheck 2, High 1). Întoarce ("", "") doar dacă if-shell a reuşit, sesiunea tmux a
+    dispărut ŞI ramura kill şi-a lăsat dovada (nonce-ul în `@wt-ic-<sid>`); altfel (cod, motiv): `active` =
+    condiţia era falsă / tmux nu poate garanta, `kill_failed` = rezultat nedovedit. NU semnalizează
+    clientul şi NU pune kill_requested: asta e treaba apelantului."""
+    if _TMUX_VER is None or _TMUX_VER < TMUX_ATOMIC_MIN:
+        return "active", "tmux too old for a conditional close"
+    name = TMUX_SESSION_PREFIX + s.sid
+    opt = quiet_option_name(s.sid)
+    if opt is None:
+        return "active", "no safe close command"
+    nonce = binascii.hexlify(os.urandom(16)).decode("ascii")
+    try:
+        branch = quiet_kill_branch(name, opt, nonce)
+    except ValueError:
+        return "active", "no safe close command"
+    target = "=" + name + ":"
+    # ceasurile injectate (teste) înaintează odată cu cele reale: re-verificarea de dinaintea if-shell-ului
+    # vede timpul de ATUNCI, nu pe cel de la începutul op-ului
+    real_wall0, real_steady0 = time.time(), _steady()
+    wall = real_wall0 if now_wall is None else now_wall
+    steady = real_steady0 if now_steady is None else now_steady
+    if _clock_jumped(s, wall, steady):
+        return "active", "clock jump"
+    try:
+        r = _quiet_tmux(deadline, "list-clients", "-t", "=" + name, "-F", "#{client_pid}")
+        if r.returncode != 0:
+            return "active", "tmux query failed"
+        pids = [int(v) for v in r.stdout.decode("ascii", "replace").split()]
+        if any(p != s.pid for p in pids) or len(pids) > 1:
+            return "active", "another tmux client attached"
+        attached = len(pids)
+        r = _quiet_tmux(deadline, "list-windows", "-t", "=" + name, "-F", "#{window_id}")
+        if r.returncode != 0:
+            return "active", "tmux query failed"
+        windows = len(r.stdout.split())
+        if windows < 1:
+            return "active", "tmux query failed"
+        threshold = wall - (float(quiet_secs) + QUIET_MARGIN)
+        # sonda: buclele şi comparaţiile, separat, cu rezultate cunoscute; orice nepotrivire = un tmux care
+        # nu evaluează formatul cum credem → refuz (niciodată închidere pe acel host)
+        r = _quiet_tmux(deadline, "display-message", "-p", "-t", target,
+                        tmux_probe_format(name, threshold, s.pid, attached, wall))
+        if r.returncode != 0:
+            return "active", "tmux query failed"
+        got = r.stdout.rstrip(b"\r\n").split(b"|")
+        if len(got) != 7 or got[:6] != tmux_probe_expected(windows, attached) or got[6] not in (b"0", b"1"):
+            return "active", "tmux format unsupported"
+        if got[6] != b"1":
+            return "active", "tmux activity"
+        # o valoare rămasă (crash între set şi curăţenie) nu e nonce-ul nostru, dar n-o lăsăm să se adune
+        _quiet_tmux(deadline, "set-option", "-gu", opt)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        # review: până aici nu s-a trimis nimic distructiv → refuz curat, nu „kill neconfirmat"
+        return "active", "tmux did not answer before the close"
+    # Recheck 3: ceasul, din nou, chiar înaintea deciziei (un salt după pre-check nu mai trece nevăzut)
+    if _clock_jumped(s, wall + (time.time() - real_wall0), steady + (_steady() - real_steady0)):
+        return "active", "clock jump"
+    proved = False
+    try:
+        try:
+            # decizia: condiţia, dovada şi kill-ul în aceeaşi comandă a serverului tmux (argv, fără shell)
+            rk = _quiet_tmux(deadline, "if-shell", "-F", "-t", target,
+                             tmux_quiet_format(name, threshold, s.pid, attached), branch)
+            rh = _quiet_tmux(deadline, "has-session", "-t", "=" + name)
+            proved = _quiet_proof(deadline, opt, nonce)
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return "kill_failed", "tmux did not answer"
+    finally:
+        _quiet_unset(opt)
+    if rh.returncode == 0:
+        if proved:
+            # ramura kill a rulat, dar sesiunea e încă acolo: kill-ul a eşuat → neconfirmat, fără semnal
+            return "kill_failed", "tmux kill did not remove the session"
+        # fără dovadă: condiţia a fost falsă în momentul kill-ului (activitate / client nou) sau comanda a
+        # eşuat. Oricum, nimic omorât şi clientul nostru neatins.
+        return ("active", "activity at kill time") if rk.returncode == 0 else ("kill_failed", "tmux kill failed")
+    if rk.returncode != 0:
+        # if-shell eşuat + sesiune negăsită nu dovedeşte că ramura kill a rulat → neconfirmat, fără semnal
+        return "kill_failed", "tmux kill not confirmed"
+    if not proved:
+        # if-shell reuşit (poate cu condiţia FALSĂ), apoi sesiunea / serverul dispărute: fie altceva a
+        # închis-o, fie a fost ultima sesiune şi serverul a ieşit cu dovada în el. Nedovedit → fără semnal
+        # (clientul nostru iese singur când serverul iese); gateway-ul confirmă din ieşirea sesiunii.
+        return "kill_failed", "session gone without proof that the kill ran"
+    if b"can't find session" in (rh.stderr or b"").lower():
+        return "", ""
+    return "kill_failed", "tmux state unknown after kill"
+
+
 def tmux_cmdline_matches(parts, socket):
     """True dacă un cmdline (listă de octeți split pe NUL din /proc/<pid>/cmdline)
     e un proces `tmux -L <socket>` — server sau client pe socketul nostru. Pur, ca
@@ -1549,7 +1869,15 @@ class Session:
             self.pw = None
         self.pw_deadline = (time.time() + 15) if self.pw else 0
         self.created = time.time()
+        # Recheck 2 (Codex): pereche perete/continuu la creare, ca `kill_if_quiet` să prindă un salt de
+        # ceas după care epoch-urile tmux nu mai pot fi comparate cu ceasul de perete
+        self.created_steady = _steady()
         self.last_output = self.created
+        # v62 (kill_if_quiet): ultima ieşire citită din PTY şi ultimul input primit, pe ceasul MONOTON al
+        # agentului. Pornim de la „acum": agentul nu ştie nimic dinaintea lui (fail-closed); pentru tmux
+        # trecutul îl spun marcajele tmux (`session_activity` / `window_activity`).
+        self.last_out_mono = time.monotonic()
+        self.last_in_mono = self.last_out_mono
         self.exited_at = None
         self.alive = True
         self.exit_status = None
@@ -1659,6 +1987,7 @@ class Session:
         self.stream_offset += len(data)
         self.ring_bytes += len(data)
         self.last_output = time.time()
+        self.last_out_mono = time.monotonic()
         while self.ring_bytes > RING_LIMIT and len(self.ring) > 1:
             _, old = self.ring.pop(0)
             self.ring_bytes -= len(old)
@@ -2093,6 +2422,135 @@ def serial_device_allowed(device, link_targets=None):
     if not _SERIAL_TARGET.match(real):
         return None
     return dev
+
+
+# ---------------------------------------------------------------------------
+# Forward: politica de adrese (v62, audit 3.9.1 H1)
+# ---------------------------------------------------------------------------
+# Portul lui `gateway/app/netnames.py` (`target_refused(direct=False)`, `classify_ip`), Python 3.6,
+# doar stdlib. De ce aici: gateway-ul vede doar NUMELE unei ţinte de forward; agentul îl rezolvă în
+# reţeaua lui, unde un nume obişnuit poate indica serviciul de metadate al cloud-ului. Verificarea
+# trebuie să stea unde se face rezolvarea şi conectarea. Vectorii de test sunt COMUNI cu gateway-ul
+# (tests/fixtures/netnames_vectors.json), ca cele două clasificatoare să nu se depărteze.
+# Loopback şi plajele private rămân PERMISE (un forward spre 127.0.0.1:3000 e cazul normal).
+NET_METADATA_NAMES = frozenset({"169.254.169.254", "metadata.google.internal", "metadata", "fd00:ec2::254",
+                                "metadata.azure.com", "instance-data", "instance-data.ec2.internal",
+                                "100.100.100.200"})
+_NET_METADATA_IPS = frozenset(ipaddress.ip_address(x) for x in
+                              ("169.254.169.254", "fd00:ec2::254", "100.100.100.200"))
+_NET_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_NET_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+_NET_SIIT = ipaddress.ip_network("::ffff:0:0:0/96")
+_NET_THIS = ipaddress.ip_network("0.0.0.0/8")
+_NET_BROADCAST = ipaddress.ip_address("255.255.255.255")
+_NET_ALWAYS = ("broadcast", "link_local", "metadata", "unspecified", "multicast")
+
+
+def _net_embedded(ip):
+    """Adresa + IPv4-ul ascuns în ea (mapped, 6to4, NAT64 /96 şi /48, SIIT, Teredo, IPv4-compatible).
+    Aceleaşi reguli ca `netnames._embedded` — inclusiv ambele aşezări NAT64 local-use."""
+    out = [ip]
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            out.append(ip.ipv4_mapped)
+        if ip.sixtofour:
+            out.append(ip.sixtofour)
+        if ip.teredo:
+            out.extend(ip.teredo)
+        if ip in _NET_NAT64 or ip in _NET_SIIT:
+            out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if ip in _NET_NAT64_LOCAL:
+            n = int(ip)
+            mid = (n >> 32) & ((1 << 48) - 1)
+            suffix48 = n & ((1 << 40) - 1)
+            if mid == 0 or suffix48 != 0:
+                out.append(ipaddress.IPv4Address(n & 0xFFFFFFFF))
+            if mid != 0:
+                out.append(ipaddress.IPv4Address((((n >> 64) & 0xFFFF) << 16) | ((n >> 40) & 0xFFFF)))
+        if int(ip) >> 32 == 0 and int(ip) > 1:           # ::a.b.c.d (IPv4-compatible)
+            out.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return out
+
+
+def net_classify_ip(ip):
+    """'' = adresă obişnuită; altfel clasa (cea mai strictă dintre toate citirile adresei)."""
+    found = set()
+    for c in _net_embedded(ip):
+        if c == _NET_BROADCAST:
+            found.add("broadcast")
+        elif c.is_link_local:
+            found.add("link_local")
+        elif c in _NET_METADATA_IPS:
+            found.add("metadata")
+        elif c.is_unspecified or (c.version == 4 and c in _NET_THIS):
+            found.add("unspecified")
+        elif c.is_multicast:
+            found.add("multicast")
+        elif c.is_loopback:
+            found.add("loopback")
+    for cls in ("broadcast", "link_local", "metadata", "unspecified", "multicast", "loopback"):
+        if cls in found:
+            return cls
+    return ""
+
+
+def net_parse_ip(text):
+    """(ip, necanonic) ca le înţelege getaddrinfo din glibc (şi formele inet_aton); (None, False) = nume."""
+    h = text.strip().strip("[]")
+    try:
+        return ipaddress.ip_address(h), False
+    except ValueError:
+        pass
+    if h and all(c in "0123456789abcdefxABCDEFX." for c in h) and any(c.isdigit() for c in h):
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(h)), True
+        except (OSError, ValueError):
+            return None, False
+    return None, False
+
+
+def net_target_refused(host):
+    """'' = permis; altfel motivul (metadata, link_local, unspecified, multicast, broadcast, scoped,
+    noncanonical). Ca `netnames.target_refused(host, direct=False)`: ţintele agentului pot fi loopback."""
+    h = host.strip().lower().rstrip(".") if isinstance(host, str) else ""
+    if not h:
+        return ""
+    if h.strip("[]") in NET_METADATA_NAMES:
+        return "metadata"
+    if "%" in h:
+        return "scoped"
+    ip, noncanonical = net_parse_ip(h)
+    if ip is None:
+        return ""
+    if noncanonical:
+        return "noncanonical"
+    cls = net_classify_ip(ip)
+    return cls if cls in _NET_ALWAYS else ""
+
+
+def net_sockaddr_refused(sockaddr):
+    """Clasa interzisă a unei adrese rezolvate (sockaddr din getaddrinfo), '' dacă e permisă. O adresă
+    cu zonă (`fe80::1%eth0`) sau pe care n-o putem citi = refuz (fail closed)."""
+    try:
+        text = str(sockaddr[0])
+        if "%" in text:
+            return "scoped"
+        if len(sockaddr) >= 4 and sockaddr[3]:
+            return "scoped"                     # scope_id IPv6 nenul = adresă legată de o interfaţă
+        cls = net_classify_ip(ipaddress.ip_address(text))
+    except (ValueError, TypeError, IndexError):
+        return "unreadable"
+    return cls if cls in _NET_ALWAYS else ""
+
+
+def net_check_infos(infos):
+    """(adrese verificate, motiv): toate rezultatele getaddrinfo trec prin `net_sockaddr_refused`; UNA
+    interzisă refuză tot (un nume care rezolvă şi la metadate nu e o ţintă, oricare ar fi ordinea)."""
+    for info in infos:
+        why = net_sockaddr_refused(info[4])
+        if why:
+            return [], why
+    return list(infos), ""
 
 
 # ---------------------------------------------------------------------------
@@ -2547,6 +3005,7 @@ class Agent:
         self._upload_crc_lock = threading.Lock()
         # fwd_open cu hostname: DNS pe thread; stream -> (rid, deadline) cât aşteptăm rezultatul
         self._fwd_resolving = {}
+        self._frame_ctx = None        # v62: (conexiune, ora `_steady` a primirii) pentru frame-ul tratat acum
         # diagnostics: o singură colectare în zbor per agent + ultimul snapshot (servit la busy)
         self._diag_inflight = threading.Lock()
         self._diag_last = None
@@ -2796,7 +3255,7 @@ class Agent:
         self.reader_thread.start()
         self.writer_thread.start()
         self.send_ctrl({
-            "event": "hello", "agent_version": AGENT_VERSION, "proto": PROTO,
+            "event": "hello", "agent_version": AGENT_VERSION, "proto": PROTO, "caps": list(AGENT_CAPS),
             "epoch": self.epoch, "backend": self.backend,
             "hostname": socket.gethostname(), "user": pwd.getpwuid(os.getuid()).pw_name,
             "pid": os.getpid(), "metrics": self.metrics.sample(),
@@ -2852,9 +3311,13 @@ class Agent:
         try:
             while True:
                 opcode, payload = ws.recv_message()
-                self.inbox.put(payload)
+                # v62: conexiunea şi momentul primirii însoţesc frame-ul, ca un op distructiv (`kill_if_quiet`)
+                # să ştie cât a stat în inbox şi dacă legătura lui mai trăieşte. `_steady` (CLOCK_BOOTTIME)
+                # numără şi un suspend al VM-ului: un frame citit înainte de suspend nu pare proaspăt după el
+                self.inbox.put(("__frame__", payload, ws, _steady()))
                 self._wake()
         except (WSError, OSError) as e:
+            ws.dead = True                 # ÎNAINTE de marker: frame-urile deja în coadă o văd moartă
             self.inbox.put(("__disconnect__", str(e), ws))
             self._wake()
         finally:
@@ -3202,20 +3665,35 @@ class Agent:
     def _fwd_resolve_worker(self, stream, host, port):
         """DNS pe thread (H-10): `getaddrinfo` sincron pe loop îngheţa toate sesiunile 10-30 s la
         fiecare tunel către un nume lent/nerezolvabil (şi două la rând = watchdog kill). Rezultatul
-        se întoarce pe loop prin inbox; loop-ul decide dacă mai e aşteptat (vezi _on_fwd_resolved)."""
+        se întoarce pe loop prin inbox; loop-ul decide dacă mai e aşteptat (vezi _on_fwd_resolved).
+        v62 (audit 3.9.1 H1): numele se rezolvă O SINGURĂ dată, aici; FIECARE adresă trece prin
+        politica de adrese, iar conectarea merge la o adresă verificată (fără a doua rezolvare)."""
         try:
             infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
-            self.inbox.put(("__fwd_resolved__", stream, _pick_addr(infos), None))
+            checked, why = net_check_infos(infos)
+            if why:
+                self.inbox.put(("__fwd_resolved__", stream, None, None, why))
+            else:
+                self.inbox.put(("__fwd_resolved__", stream, _pick_addr(checked), None, ""))
         except Exception as e:          # noqa: BLE001 — orice eşec trebuie să ajungă la loop
-            self.inbox.put(("__fwd_resolved__", stream, None, str(e)))
+            self.inbox.put(("__fwd_resolved__", stream, None, str(e), ""))
         self._wake()
 
-    def _on_fwd_resolved(self, stream, addr, error):
+    def _fwd_refuse(self, rid, host, why):
+        """Refuzul tipat al politicii de adrese: nimic conectat; gateway-ul îl arată ca `host.blockedTarget`."""
+        log("forward to %r refused: %s" % (str(host)[:80], why))
+        self.send_ctrl({"ok": False, "id": rid, "code": "blocked_target", "reason": why,
+                        "msg": "destination refused by the agent's address policy (%s)" % why})
+
+    def _on_fwd_resolved(self, stream, addr, error, refused=""):
         """Pe thread-ul loop-ului: rezultatul DNS pentru un fwd_open în aşteptare."""
         pend = self._fwd_resolving.pop(stream, None)
         if pend is None:
             return                      # expirat (_tick), închis (fwd_close) sau deconectat
         rid = pend[0]
+        if refused:
+            self._fwd_refuse(rid, pend[2] if len(pend) > 2 else "", refused)
+            return
         if addr is None:
             self.send_ctrl({"ok": False, "id": rid, "code": "resolve",
                             "msg": error or "no address for host"})
@@ -3331,19 +3809,61 @@ class Agent:
                 s = self.sessions.get(msg["sid"])
                 if not s:
                     return err("no_session")
-                s.kill_requested = True
-                if s.alive:
-                    if s.backend == "tmux":
-                        try:
-                            tmux_cmd("kill-session", "-t",
-                                     "=" + TMUX_SESSION_PREFIX + s.sid)
-                        except (OSError, subprocess.TimeoutExpired):
-                            pass
+                self._kill_session(s, msg.get("sig", signal.SIGHUP))
+                ok()
+
+            elif op == "kill_if_quiet":
+                # INV-13 (docs/design/INVARIANTS.md): închiderea automată nu atinge o sesiune folosită.
+                # v62: închiderea automată a sesiunilor inactive (gateway idlesess.py, INV-13). Gateway-ul
+                # spune cât timp N-A VĂZUT nicio activitate (`quiet_secs`); între ultima lui verificare şi
+                # sosirea op-ului pot trece output / input / un om ataşat direct pe host, pe care el nu
+                # le vede. Agentul închide DOAR dacă nici el nu are dovezi de activitate în fereastra aceea
+                # (auditul Codex 3.7.1, reziduul #3 + Recheck 2). Orice nu poate verifica = refuz.
+                sid = msg.get("sid")
+                s = self.sessions.get(sid) if isinstance(sid, str) else None
+                if not s:
+                    return err("no_session")
+                q = msg.get("quiet_secs")
+                # o fereastră sub QUIET_MIN_SECS nu dovedeşte linişte (zero = „kill" deghizat): refuz
+                if isinstance(q, bool) or not isinstance(q, (int, float)) or not (QUIET_MIN_SECS <= q < 10 ** 9):
+                    return err("bad_request", "quiet_secs")
+                # v62 (Codex recheck 5, High 2): un frame deja citit de agent putea fi executat după ce
+                # gateway-ul eliberase rezervarea. Refuz dacă frame-ul vine de pe o conexiune care nu mai e
+                # cea curentă / a căzut, sau dacă a stat în inbox peste KILL_TTL. Fără context (frame
+                # neştampilat) = nu putem dovedi vârsta → refuz.
+                age = self._frame_age()
+                if age is None or age > KILL_TTL:
+                    return err("expired", "close request too old or from a closed connection")
+                # fereastra se lărgeşte cu timpul petrecut în inbox: agentul dovedeşte linişte pe o perioadă
+                # cel puţin cât cea cerută, socotită de când a plecat cererea
+                q = float(q) + age
+                # Recheck 3, High 2: doar tmux poate lega verificarea de kill (if-shell, în serverul tmux).
+                # Un PTY direct poate scrie din alt proces între ultima verificare şi SIGHUP → niciodată
+                # închis automat (doar notificare); o sesiune deja încheiată nu are ce închide aici.
+                if s.backend != "tmux":
+                    return err("active", "not a tmux session: cannot close atomically")
+                if not s.alive:
+                    return err("active", "session not running")
+                deadline = time.monotonic() + QUIET_BUDGET      # buget TOTAL: loop-ul e single-threaded
+                why = session_activity_reason(s, q, deadline=deadline)
+                if why:
+                    return err("active", why)
+                code, why = tmux_kill_if_quiet(s, q, deadline)
+                if code:
+                    # nimic omorât (sau neconfirmat): clientul nostru rămâne neatins şi kill_requested
+                    # nepus, ca re-ataşarea normală să meargă dacă sesiunea trăieşte (Recheck 2, #4)
+                    return err(code, why)
+                s.kill_requested = True       # if-shell reuşit + dovada ramurii + sesiunea tmux dispărută
+                if self._own_child_running(s):
                     try:
-                        if s.pid:      # None cât suntem între clienţi; kill-session e de-ajuns
-                            os.kill(s.pid, int(msg.get("sig", signal.SIGHUP)))
+                        os.kill(s.pid, signal.SIGHUP)
                     except OSError:
                         pass
+                ok()
+
+            elif op == "sync":
+                # v62: barieră pentru `kill_if_quiet` (AGENT-62.md §3.4). Frame-urile se tratează în ordine şi
+                # răspunsurile pleacă pe aceeaşi coadă: răspunsul ăsta pleacă DUPĂ al oricărei cereri primite înainte
                 ok()
 
             elif op == "reap":
@@ -3597,11 +4117,19 @@ class Agent:
                     return err("limit")
                 if not isinstance(host, str) or "\x00" in host or not 0 < port <= 65535:
                     return err("bad_request", "invalid host/port")
+                # v62 (audit 3.9.1 H1): numele / literalul întâi (metadate, zonă, formă necanonică),
+                # apoi FIECARE adresă rezolvată; ţintele agentului pot fi loopback / private, ca înainte
+                why = net_target_refused(host)
+                if why:
+                    return self._fwd_refuse(rid, host, why)
                 addr = _literal_addr(host, port)
                 if addr is not None:
+                    why = net_sockaddr_refused(addr[1])
+                    if why:
+                        return self._fwd_refuse(rid, host, why)
                     self._fwd_connect(rid, stream, addr[0], addr[1])
                 else:
-                    self._fwd_resolving[stream] = (rid, time.time() + FWD_RESOLVE_TIMEOUT)
+                    self._fwd_resolving[stream] = (rid, time.time() + FWD_RESOLVE_TIMEOUT, host)
                     threading.Thread(target=self._fwd_resolve_worker,
                                      args=(stream, host, port), daemon=True).start()
                     # NU răspundem aici — loop-ul răspunde când vine rezultatul DNS
@@ -4044,10 +4572,45 @@ class Agent:
             log("session %s: reattached after %d attempts" % (s.sid, s.respawns))
             self._flush_input(s)          # ce a tastat utilizatorul cât eram fără client
 
+    def _own_child_running(self, s):
+        """Recheck 3, Medium 5: semnalizăm pid-ul clientului DOAR dacă e încă copilul nostru, viu:
+        nereapat de sweep (`self.reaped`) şi `waitpid(WNOHANG)` = (0, 0). Un copil deja ieşit e cules aici
+        (statusul merge în `reaped`, ca ieşirea sesiunii să-l găsească); orice eroare (ECHILD: pid-ul nu
+        mai e al nostru, poate refolosit) = nu semnalizăm."""
+        pid = s.pid
+        if not pid or pid in self.reaped:
+            return False
+        try:
+            done, status = os.waitpid(pid, os.WNOHANG)
+        except OSError:
+            return False
+        if done:
+            self.reaped[done] = status
+            return False
+        return True
+
+    def _kill_session(self, s, sig):
+        """Corpul op-ului `kill` (best-effort, necondiţionat; `kill_if_quiet` NU îl foloseşte)."""
+        s.kill_requested = True
+        if s.alive:
+            if s.backend == "tmux":
+                try:
+                    tmux_cmd("kill-session", "-t",
+                             "=" + TMUX_SESSION_PREFIX + s.sid)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            try:
+                if s.pid:      # None cât suntem între clienţi; kill-session e de-ajuns
+                    os.kill(s.pid, int(sig))
+            except OSError:
+                pass
+
     def write_input(self, sid, data):
         s = self.sessions.get(sid)
         if not s or not s.alive:
             return
+        # v62: orice input primit e folosire, chiar dacă îl aruncăm mai jos (plafon / copy-mode)
+        s.last_in_mono = time.monotonic()
         # pty blocat + flux mare de input (paste-storm într-o app care nu citește) ar
         # umfla pending_input nemărginit → OOM. Peste plafon, aruncăm intrarea nouă;
         # ce e deja în coadă se scurge când pty-ul acceptă din nou.
@@ -4283,7 +4846,8 @@ class Agent:
         # fwd_open cu hostname: o rezolvare care n-a răspuns în FWD_RESOLVE_TIMEOUT e abandonată
         # (thread-ul rămâne blocat în getaddrinfo până la timeout-ul resolver-ului, rezultatul
         # lui târziu e ignorat în _on_fwd_resolved) — gateway-ul primeşte un răspuns clar
-        for stream, (rid, deadline) in list(self._fwd_resolving.items()):
+        for stream, pend in list(self._fwd_resolving.items()):
+            rid, deadline = pend[0], pend[1]
             if now > deadline:
                 self._fwd_resolving.pop(stream, None)
                 log("forward %s: DNS resolution timed out after %.0fs" % (stream, FWD_RESOLVE_TIMEOUT))
@@ -4585,38 +5149,61 @@ class Agent:
                         self._disconnect()
                     continue
                 if tag == "__fwd_resolved__":    # DNS pentru un fwd_open, venit de pe worker
-                    self._on_fwd_resolved(item[1], item[2], item[3])
+                    self._on_fwd_resolved(item[1], item[2], item[3], item[4] if len(item) > 4 else "")
                     continue
-            if not item:
+                if tag == "__frame__":           # frame de la cititor, cu conexiunea şi ora primirii
+                    self._frame_ctx = (item[2], item[3])
+                    try:
+                        self._handle_payload(item[1])
+                    finally:
+                        self._frame_ctx = None
+                    continue
                 continue
-            ftype, body = item[:1], item[1:]
-            if ftype == FRAME_CTRL:
-                # Un frame de control corupt NU trebuie să doboare agentul: altfel excepţia urcă
-                # din _drain_inbox în bucla principală şi opreşte procesul (systemd reporneşte, dar
-                # e tot un crash — şi un crash-loop dacă gateway-ul repetă frame-ul). „Corupt"
-                # înseamnă mai mult decât JSON invalid: un JSON VALID care nu e obiect (`42`, `[]`,
-                # `"x"`) dă AttributeError la `msg.get("op")` din handle_ctrl — CHIAR ÎNAINTE de
-                # try-ul lui intern (care începe abia la `create`) — deci scăpa pe lângă el. Oglindim
-                # garda de pe gateway (core.py: isinstance-dict + ValueError/TypeError/KeyError/
-                # AttributeError): verificăm tipul şi prindem per-frame → log + skip, nu fatal.
-                try:
-                    msg = json.loads(body.decode())
-                    if not isinstance(msg, dict):
-                        raise ValueError("ctrl frame is not a JSON object")
-                    self.handle_ctrl(msg)
-                except (ValueError, TypeError, KeyError, AttributeError, UnicodeDecodeError) as e:
-                    log("bad ctrl frame: %s" % e)
-            elif ftype == FRAME_DATA:
-                sid = body[:SID_LEN].decode(errors="replace")
-                self.write_input(sid, body[SID_LEN:])
-            elif ftype == FRAME_FWD:
-                stream = body[:SID_LEN].decode(errors="replace")
-                if stream in self.serials:          # FRAME_FWD e reutilizat pt. serial
-                    self.serial_write(stream, body[SID_LEN:])
-                else:
-                    self.fwd_write(stream, body[SID_LEN:])
-            elif ftype == FRAME_FSWRITE:            # upload chunk binar (agent v55)
-                self._handle_fs_write_bin(body)
+            self._handle_payload(item)
+
+    def _frame_age(self):
+        """Secunde de când cititorul a primit frame-ul tratat acum, sau None dacă nu se poate dovedi: frame
+        fără context, conexiune înlocuită (`self.ws`) sau căzută (`dead`, pus de cititor înaintea markerului)."""
+        ctx = getattr(self, "_frame_ctx", None)
+        if not ctx:
+            return None
+        ws, received = ctx
+        if ws is None or ws is not self.ws or getattr(ws, "dead", False):
+            return None
+        return max(0.0, _steady() - received)
+
+    def _handle_payload(self, item):
+        """Un frame de la gateway (bytes), tratat pe loop."""
+        if not item:
+            return
+        ftype, body = item[:1], item[1:]
+        if ftype == FRAME_CTRL:
+            # Un frame de control corupt NU trebuie să doboare agentul: altfel excepţia urcă
+            # din _drain_inbox în bucla principală şi opreşte procesul (systemd reporneşte, dar
+            # e tot un crash — şi un crash-loop dacă gateway-ul repetă frame-ul). „Corupt"
+            # înseamnă mai mult decât JSON invalid: un JSON VALID care nu e obiect (`42`, `[]`,
+            # `"x"`) dă AttributeError la `msg.get("op")` din handle_ctrl — CHIAR ÎNAINTE de
+            # try-ul lui intern (care începe abia la `create`) — deci scăpa pe lângă el. Oglindim
+            # garda de pe gateway (core.py: isinstance-dict + ValueError/TypeError/KeyError/
+            # AttributeError): verificăm tipul şi prindem per-frame → log + skip, nu fatal.
+            try:
+                msg = json.loads(body.decode())
+                if not isinstance(msg, dict):
+                    raise ValueError("ctrl frame is not a JSON object")
+                self.handle_ctrl(msg)
+            except (ValueError, TypeError, KeyError, AttributeError, UnicodeDecodeError) as e:
+                log("bad ctrl frame: %s" % e)
+        elif ftype == FRAME_DATA:
+            sid = body[:SID_LEN].decode(errors="replace")
+            self.write_input(sid, body[SID_LEN:])
+        elif ftype == FRAME_FWD:
+            stream = body[:SID_LEN].decode(errors="replace")
+            if stream in self.serials:          # FRAME_FWD e reutilizat pt. serial
+                self.serial_write(stream, body[SID_LEN:])
+            else:
+                self.fwd_write(stream, body[SID_LEN:])
+        elif ftype == FRAME_FSWRITE:            # upload chunk binar (agent v55)
+            self._handle_fs_write_bin(body)
 
 
 # ---------------------------------------------------------------------------
