@@ -29,6 +29,23 @@ class FakeHub:
         self.revoked += 1
         self.scopes.append(token_hashes)
 
+    def drop_guests(self, token_hashes=None):
+        self.revoked += 1
+        self.scopes.append(token_hashes)
+        return []
+
+    async def notify_revoked(self, gone):
+        pass
+
+
+class StuckHub(FakeHub):
+    """Invitaţii nu mai citesc: orice trimitere către ei stă (backpressure)."""
+    async def revoke_shares(self, token_hashes=None):
+        await asyncio.Event().wait()
+
+    async def notify_revoked(self, gone):
+        await asyncio.Event().wait()
+
 
 async def _share(sid, uid, writable=0):
     tok = security.new_token()
@@ -148,21 +165,67 @@ async def main():
     hr = FakeHub()
     core.hubs[sr] = hr
     new_tok = {}
-    real_valid = security.web_session_hash_valid
+    real_valid, real_one = security.valid_web_session_hashes, security.web_session_hash_valid
 
-    async def valid_then_reshare(h):
+    async def valid_then_reshare(hs):
         if sr not in new_tok:
             new_tok[sr] = await _share(sr, op)          # emitentul dă un link nou chiar acum
-        return await real_valid(h)
-    security.web_session_hash_valid = valid_then_reshare
+        return await real_valid(hs)
+
+    async def one_then_reshare(h):                      # aceeaşi injecţie pe verificarea per link
+        if sr not in new_tok:
+            new_tok[sr] = await _share(sr, op)
+        return await real_one(h)
+    security.valid_web_session_hashes, security.web_session_hash_valid = valid_then_reshare, one_then_reshare
     try:
         await shares.sweep_dead_live_links()
     finally:
-        security.web_session_hash_valid = real_valid
+        security.valid_web_session_hashes, security.web_session_hash_valid = real_valid, real_one
     r = await anon.get(f"/api/shared/{new_tok[sr]}")
     check("L-a: linkul nou, pus pe rând în timpul sweep-ului, rămâne valid; invitaţii lui nu sunt scoşi",
           r.status_code == 200 and hr.revoked == 0, (r.status_code, hr.revoked))
     core.hubs.pop(sr, None)
+
+    # ── verificare finală 3.9.1, L3: sweep pe loturi, curăţenia nu aşteaptă invitaţii lenţi ──
+    sids_l3 = []
+    for _ in range(6):
+        sx = await U.add_session(hid, created_by=op)
+        await _share(sx, op)
+        sids_l3.append(sx)
+    one_dev = (await db.fetchone("SELECT share_by_session FROM sessions WHERE id=?", sids_l3[0]))["share_by_session"]
+    await db.execute("UPDATE sessions SET share_by_session=? WHERE id IN (%s)" % ",".join("?" * 6), one_dev, *sids_l3)
+    dev_reads = []
+    real_fo, real_fa2 = db.fetchone, db.fetchall
+
+    async def _fo(sql, *a):
+        if "web_sessions" in sql:
+            dev_reads.append(sql)
+        return await real_fo(sql, *a)
+
+    async def _fa(sql, *a):
+        if "web_sessions" in sql:
+            dev_reads.append(sql)
+        return await real_fa2(sql, *a)
+    db.fetchone, db.fetchall = _fo, _fa
+    try:
+        await shares.sweep_dead_live_links()
+    finally:
+        db.fetchone, db.fetchall = real_fo, real_fa2
+    check("L3: 6+ linkuri live → dispozitivele verificate într-o singură interogare", len(dev_reads) == 1,
+          len(dev_reads))
+    await db.execute("DELETE FROM web_sessions WHERE token_hash=?", one_dev)       # dispozitivul a murit
+    stuck = StuckHub()
+    core.hubs[sids_l3[0]] = stuck
+    try:
+        n = await asyncio.wait_for(shares.sweep_dead_live_links(), 3)
+    except asyncio.TimeoutError:
+        n = None
+    left = (await db.fetchone("SELECT COUNT(*) AS c FROM sessions WHERE share_token IS NOT NULL AND id IN (%s)"
+                              % ",".join("?" * 6), *sids_l3))["c"]
+    check("L3: un invitat care nu citeşte nu ţine sweep-ul: toate linkurile moarte revocate",
+          n is not None and n >= 6 and left == 0, (n, left))
+    check("L3: …iar invitaţii lui au ieşit din hub (sincron) înainte de anunţ", stuck.revoked == 1, stuck.revoked)
+    core.hubs.pop(sids_l3[0], None)
 
     # ── verificare finală 3.9.1, M5: scoaterea dispozitivului A nu şterge linkul nou dat de pe B ──
     sm = await U.add_session(hid, created_by=op)

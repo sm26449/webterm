@@ -2004,15 +2004,29 @@ class SessionHub:
         shared_ws e plasa de siguranţă (prinde şi expirarea cât e conectat). `token_hashes`
         (recheck R-M3): doar invitaţii intraţi cu unul din aceste tokenuri (un link înlocuit
         concurent: cei ai linkului nou rămân); un invitat fără token cunoscut iese oricum."""
+        await self.notify_revoked(self.drop_guests(token_hashes))
+
+    def drop_guests(self, token_hashes=None) -> list:
+        """Partea SINCRONĂ a revocării: invitaţii vizaţi ies din hub (fără output) şi sunt blocaţi
+        (fără input), toţi deodată, fără niciun `await` (verificare finală 3.9.1, L3). Întoarce
+        clienţii scoşi, pentru `notify_revoked`."""
+        gone = []
         for c in list(self.clients):
             if not c.is_owner and (token_hashes is None or c.share_hash is None
                                    or c.share_hash in token_hashes):
                 self.clients.discard(c)          # opreşte fan-out-ul imediat
-                try:
-                    await c.send_text(json.dumps({"type": "revoked"}))
-                    await c.ws.close(code=4403)
-                except Exception:                # noqa: BLE001
-                    pass
+                c.lock()                         # şi input-ul, până se închide socketul
+                gone.append(c)
+        return gone
+
+    async def notify_revoked(self, gone) -> None:
+        """Anunţul + închiderea socketurilor celor scoşi de `drop_guests`, apoi roster-ul nou."""
+        for c in gone:
+            try:
+                await c.send_text(json.dumps({"type": "revoked"}))
+                await c.ws.close(code=4403)
+            except Exception:                    # noqa: BLE001
+                pass
         await self.broadcast_roster()
 
     async def lock(self, reason: str = "idle") -> None:

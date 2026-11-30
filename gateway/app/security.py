@@ -631,8 +631,11 @@ async def web_session_hash_valid(token_hash: str) -> bool:
         "SELECT w.last_seen, w.created, u.sso_subject, u.id AS uid, u.disabled FROM web_sessions w"
         " LEFT JOIN users u ON u.id = w.user_id WHERE w.token_hash=? AND w.expires > ?",
         token_hash, now)
-    if not ws:
-        return False
+    return bool(ws) and _web_session_row_ok(ws, now)
+
+
+def _web_session_row_ok(ws, now: float) -> bool:
+    """Criteriile unei sesiuni web valide, pe rândul deja citit (unul sau un lot)."""
     if ws["uid"] is None or ws["disabled"]:                  # 3.6.11: cont dezactivat / şters
         return False
     last = ws["last_seen"]
@@ -641,6 +644,23 @@ async def web_session_hash_valid(token_hash: str) -> bool:
     if _sso_session_too_old(ws, ws["created"], now):      # 3.6.5: WEBTERM_OIDC_SESSION_MAX_HOURS
         return False
     return True
+
+
+async def valid_web_session_hashes(token_hashes) -> set:
+    """`web_session_hash_valid` pentru un LOT de hash-uri, câte 500 într-o interogare (verificare
+    finală 3.9.1, L3: sweep-ul linkurilor live făcea o citire per link, la fiecare ciclu). Întoarce
+    submulţimea validă; aceleaşi criterii, fără glisare."""
+    hs = sorted({h for h in token_hashes if h})
+    now = time.time()
+    ok: set = set()
+    for i in range(0, len(hs), 500):
+        chunk = hs[i:i + 500]
+        rows = await db.fetchall(
+            "SELECT w.token_hash, w.last_seen, w.created, u.sso_subject, u.id AS uid, u.disabled"
+            " FROM web_sessions w LEFT JOIN users u ON u.id = w.user_id"
+            " WHERE w.expires > ? AND w.token_hash IN (%s)" % ",".join("?" * len(chunk)), now, *chunk)
+        ok |= {r["token_hash"] for r in rows if _web_session_row_ok(r, now)}
+    return ok
 
 
 async def session_valid(token: Optional[str]) -> bool:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 
-from . import authz, core, db, security, txhub
+from . import authz, bgtasks, core, db, security, txhub
 
 # INV-05 (docs/design/INVARIANTS.md): accesul derivat moare odată cu cel care l-a dat (logout, parolă, rol pierdut).
 async def revoke_all_shares(owner_email: str | None = None,
@@ -196,19 +196,33 @@ async def sweep_dead_live_links() -> int:
     """Linkurile live care nu mai pot fi deschise rămâneau „active" în DB şi în inventar (audit 3.9.1,
     L1 / L-4): fără dispozitiv înregistrat (date înainte de 3.9.1) sau cu dispozitivul emitentului
     încheiat. Le revocăm de tot, cu invitaţii lor; rulat de reaper-ul periodic (main) şi deci şi la
-    pornire, după upgrade. Întoarce câte a revocat."""
+    pornire, după upgrade. Întoarce câte a revocat.
+    L3 (verificare finală 3.9.1): dispozitivele se verifică pe loturi (o interogare per 500, nu una per
+    link), scrierea e pe loturi, iar deconectarea invitaţilor e scoasă din calea curăţeniei: ies din
+    hub sincron (fără output, fără input), anunţul şi închiderea socketului pleacă în fundal — un
+    invitat lent nu mai întârzie celelalte linkuri sau ciclul următor al reaper-ului."""
     rows = await db.fetchall(
         "SELECT id, share_token, share_by_session FROM sessions WHERE share_token IS NOT NULL")
-    dead = [(r["id"], r["share_token"]) for r in rows
-            if not r["share_by_session"] or not await security.web_session_hash_valid(r["share_by_session"])]
-    n = 0
-    for sid, tok in dead:
-        # Cheiat şi pe TOKENUL citit (verificare 3.9.1, L-a): între citire şi scriere au fost
-        # `await`-uri; un link NOU, valid, pus între timp pe acelaşi rând nu e atins — şi (M5) nici
-        # invitaţii lui, dacă intră între scriere şi deconectare.
-        if await _revoke_link(sid, tok):
-            n += 1
-    return n
+    alive = await security.valid_web_session_hashes(r["share_by_session"] for r in rows)
+    dead = {r["id"]: r["share_token"] for r in rows if r["share_by_session"] not in alive}
+    if not dead:
+        return 0
+    revoked: set = set()
+    # Cheiat şi pe TOKENUL citit (verificare 3.9.1, L-a): între citire şi scriere au fost `await`-uri;
+    # un link NOU, valid, pus între timp pe acelaşi rând nu e atins — nici invitaţii lui (M5).
+    async with txhub.revoking_many(dead):
+        for chunk in _chunks(sorted(dead.items())):
+            got = await db.execute_returning_all(
+                "UPDATE sessions SET share_token=NULL, share_expires=NULL, share_writable=0"
+                " WHERE (id, share_token) IN (VALUES %s) RETURNING id" % ",".join("(?,?)" for _ in chunk),
+                *[x for pair in chunk for x in pair])
+            revoked |= {g["id"] for g in got}
+    for sid in sorted(revoked):
+        hub = core.hubs.get(sid)
+        if hub:
+            gone = hub.drop_guests({dead[sid]})
+            bgtasks.spawn(hub.notify_revoked(gone), "share-revoked")
+    return len(revoked)
 
 
 async def revoke_derived_on_host(host_id: int) -> None:
