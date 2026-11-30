@@ -644,21 +644,29 @@ async def set_require_2fa(host_id: int, body: Toggle2fa, user=Depends(authz.perm
     gard-ul H1 devenea no-op. `stepup.require_host_stepup` citește valoarea CURENTĂ (încă 1 la
     dezactivare → cere step-up; 0 la activare → no-op, întărirea securității nu cere factor)."""
     await stepup.require_host_stepup(host_id, user, body.stepup_grant, body.stepup_password, body.stepup_totp)
-    async with stepup.REQUIRE_2FA_LOCK:     # aceeaşi secţiune ca deschiderea unei ferestre cu parola
-        await db.execute("UPDATE hosts SET require_2fa=? WHERE id=?", int(body.enabled), host_id)
-        if body.enabled:
-            # INV-04 (docs/design/INVARIANTS.md): ferestrele deschise cât hostul nu cerea 2FA (poate cu parola singură) se închid acum,
-            # pentru toţi; următoarea acţiune cere un factor real (audit 2026-11-29 #3)
-            security.clear_stepup_for_host(host_id)
-            # …şi terminalele deja ataşate se blochează (L-1, audit 3.9.1): flag-ul se citea doar la ataşare
-            await core.lock_host_for_2fa(host_id)
-        # M3: copierile în curs uită autorizarea dată sub politica veche
-        fscopy.require_2fa_changed(host_id)
+
+    async def _commit() -> None:
+        async with stepup.REQUIRE_2FA_LOCK:     # aceeaşi secţiune ca deschiderea unei ferestre cu parola
+            await db.execute("UPDATE hosts SET require_2fa=? WHERE id=?", int(body.enabled), host_id)
+            # De aici până la ieşirea din lock: numai paşi SINCRONI. Politica nouă se aplică întreagă
+            # sub lock (hub-uri, ferestre, copieri, bilete), iar anunţurile către browsere pleacă în
+            # fundal — un client lent nu mai ţine lock-ul global (verificare finală 3.9.1, M1).
+            if body.enabled:
+                # INV-04 (docs/design/INVARIANTS.md): ferestrele deschise cât hostul nu cerea 2FA (poate cu parola singură) se închid acum,
+                # pentru toţi; următoarea acţiune cere un factor real (audit 2026-11-29 #3)
+                security.clear_stepup_for_host(host_id)
+                # Biletul de forward e valabil 12h şi nu ştie de host. Cine marchează un host „cere
+                # 2FA" tocmai fiindcă e îngrijorat rămânea cu tunelurile deschise până la expirare.
+                security.bump_forward_epoch()
+            # …terminalele deja ataşate trec pe politica nouă (L-1 la pornire; M6 la oprire: înapoi la
+            # regimul normal, fără să blocheze pe nimeni)
+            core.apply_require_2fa(host_id, bool(body.enabled))
+            # M3: copierile în curs uită autorizarea dată sub politica veche
+            fscopy.require_2fa_changed(host_id)
+    # Shield: o cerere anulată (clientul a închis conexiunea) după UPDATE nu mai poate lăsa flagul
+    # scris şi restul politicii neaplicat — secţiunea se termină oricum.
+    await asyncio.shield(asyncio.ensure_future(_commit()))
     if body.enabled:
-        # Biletul de forward e valabil 12h şi nu ştie de host. Cine marchează un host „cere 2FA"
-        # tocmai fiindcă e îngrijorat rămânea cu tunelurile deschise până la expirare: handshake-ul
-        # NOU cerea step-up, cel vechi mergea în continuare. `logout` bumpează deja epoch-ul.
-        security.bump_forward_epoch()
         # 3.5.13: parola singură nu mai deschide un host 2FA. Nu blocăm activarea (întărirea
         # securităţii nu cere nimic), dar spunem ACUM că, fără passkey/TOTP/SSO, contul nu va
         # putea deschide hostul până nu înrolează un factor — nu la primul click pe Conectare.

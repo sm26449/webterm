@@ -29,7 +29,7 @@ os.environ["WEBTERM_IDLE_LOCK_SECS"] = "300"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gateway"))
 
 import httpx  # noqa: E402
-from app import api, config, core, db, security  # noqa: E402
+from app import api, config, core, db, security, stepup  # noqa: E402
 from app import totp as totp_mod  # noqa: E402
 
 _ORIGIN = {"origin": os.environ["WEBTERM_PUBLIC_URL"]}
@@ -351,6 +351,9 @@ async def main():
         check("Require 2FA pornit → 200", r.status_code == 200, r.text[:160])
         check("L-1: terminalul deja ataşat se blochează pe loc", h2.locked is True)
         check("L-1: …motivul = 2fa_enabled (textul lui în overlay)", h2.lock_reason == "2fa_enabled")
+        # anunţul pleacă în fundal (M1): blocarea e deja aplicată, mesajul vine imediat după
+        await settle(lambda: any(m.get("reason") == "2fa_enabled" for m in p.json_msgs("locked"))
+                     and bool(g2.json_msgs("locked")))
         check("L-1: …owner-ul primeşte {type: locked, reason: 2fa_enabled}",
               any(m.get("reason") == "2fa_enabled" for m in p.json_msgs("locked")), p.texts[-3:])
         check("L-1: …invitatul e blocat şi el", all(x.locked for x in h2.clients) and bool(g2.json_msgs("locked")))
@@ -381,6 +384,80 @@ async def main():
         await core.sweep_stepup_caps()
         check("M8: după activare, plafonul de 60 min se aplică terminalului deja ataşat",
               h2.locked is True and h2.lock_reason == "stepup_max", (h2.locked, h2.lock_reason))
+
+        # ── 15b. (verificare finală 3.9.1, M1 / L3) un client lent nu întârzie activarea 2FA ──
+        class StuckClient:
+            """Un browser care nu mai citeşte: `send_text` stă până la `gate`."""
+            def __init__(self, gate, owner=True):
+                self.gate, self.is_owner, self.user_id = gate, owner, (uid if owner else None)
+                self.writable, self.locked, self.share_hash, self.id = True, False, None, ""
+                self.sent = []
+
+            def lock(self):
+                self.locked = True
+
+            def unlock(self):
+                self.locked = False
+
+            async def send_text(self, t):
+                await self.gate.wait()
+                self.sent.append(json.loads(t))
+        slow = (await c.post("/api/hosts", json={"name": "slow"})).json()["id"]
+        gate = asyncio.Event()
+        slow_hubs = []
+        for sx in ("1" * 32, "2" * 32):
+            await new_session(slow, sx)
+            hx = core.get_or_create_hub(await db.fetchone("SELECT * FROM sessions WHERE id=?", sx))
+            hx.clients.add(StuckClient(gate))
+            slow_hubs.append(hx)
+        ep0 = security._forward_epoch
+        try:
+            r = await asyncio.wait_for(c.post("/api/hosts/%d/require-2fa" % slow, json={"enabled": True}), 3)
+            returned = r.status_code == 200
+        except asyncio.TimeoutError:
+            returned = False
+        check("M1: activarea răspunde deşi clienţii hub-urilor nu citesc", returned)
+        check("M1: …TOATE hub-urile hostului sunt blocate, cu clienţii lor, înainte de orice anunţ",
+              all(hx.locked and hx.lock_reason == "2fa_enabled" and all(x.locked for x in hx.clients)
+                  for hx in slow_hubs), [(hx.locked, hx.lock_reason) for hx in slow_hubs])
+        check("M1: …biletele de forward invalidate şi lock-ul global eliberat",
+              security._forward_epoch != ep0 and not stepup.REQUIRE_2FA_LOCK.locked())
+        gate.set()
+        await settle(lambda: all(any(m.get("type") == "locked" for m in x.sent)
+                                 for hx in slow_hubs for x in hx.clients))
+        check("M1: …anunţul `locked` ajunge după ce clientul citeşte din nou",
+              all(any(m.get("type") == "locked" for m in x.sent) for hx in slow_hubs for x in hx.clients))
+
+        # ── 15c. (verificare finală 3.9.1, M6) oprirea 2FA readuce hub-urile la regimul normal ──
+        ha, hb = slow_hubs
+        await ha.unlock(time.time())                  # owner-ul s-a deblocat cu factorul lui
+        guest_a = StuckClient(gate, owner=False)
+        guest_a.locked = True                         # blocat doar fiindcă operatorul lipsea
+        ha.clients.add(guest_a)
+        await db.execute("UPDATE users SET totp_last_counter=NULL WHERE id=?", uid)
+        r = await c.post("/api/hosts/%d/require-2fa" % slow,
+                         json={"enabled": False, "stepup_totp": totp_mod.generate(secret)})
+        check("M6: oprirea Require 2FA (cu factor) → 200", r.status_code == 200, r.text[:160])
+        check("M6: …hub-ul deblocat iese din regimul 2FA (fără plafon, fără idle-lock) şi rămâne deblocat",
+              not ha.stepup_cap and ha.lock_idle == 0 and not ha.locked, (ha.stepup_cap, ha.lock_idle, ha.locked))
+        await settle(lambda: any(m.get("type") == "unlocked" for m in guest_a.sent))
+        check("M6: …invitatul blocat doar de lipsa operatorului e deblocat şi anunţat",
+              not guest_a.locked and any(m.get("type") == "unlocked" for m in guest_a.sent))
+        check("M6: …hub-ul deja blocat rămâne blocat (se deblochează cu un factor), fără regim 2FA",
+              hb.locked and not hb.stepup_cap)
+        ha.authorized_at = time.time() - security.STEPUP_WINDOW_MAX - 1
+        ha.last_interaction = time.time() - 10 * config.IDLE_LOCK_SECS
+        security._stepup_windows.clear()
+        await core.sweep_stepup_caps()
+        await core.sweep_idle_locks()
+        await ha.sync_guests()
+        check("M6: …nici plafonul, nici idle-lock-ul, nici regula operatorului nu-l mai blochează",
+              not ha.locked and not guest_a.locked, (ha.locked, ha.lock_reason, guest_a.locked))
+        r = await c.post("/api/hosts/%d/require-2fa" % slow, json={"enabled": True})
+        check("M6: re-activare pe acelaşi hub → blocat din nou, în regim 2FA",
+              r.status_code == 200 and ha.locked and ha.stepup_cap and ha.lock_idle == config.IDLE_LOCK_SECS)
+        for hx in slow_hubs:
+            hx.clients.clear()
 
         # ── 16. (audit 3.9.1, M2) fără criptare: o revocare în timpul replay-ului → niciun istoric ──
         plain2 = (await c.post("/api/hosts", json={"name": "plain2"})).json()["id"]

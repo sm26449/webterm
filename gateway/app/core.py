@@ -2019,13 +2019,20 @@ class SessionHub:
         """Blochează sesiunea (idle-lock 2FA / plafon de step-up): output suprimat + input
         refuzat până la re-auth. Sesiunea (tmux) rulează mai departe — doar accesul e blocat.
         `reason` ajunge în mesajul `locked`, ca overlay-ul să spună DE CE s-a blocat."""
+        if self.lock_now(reason):
+            await self.broadcast_json({"type": "locked", "reason": reason})
+
+    def lock_now(self, reason: str) -> bool:
+        """Partea SINCRONĂ a blocării: hub + fiecare client blocat, coada golită, fără niciun
+        `await`. Cine ţine un lock global (activarea 2FA) o apelează sub el şi trimite anunţul
+        după ce îl eliberează — un client lent nu mai întârzie blocarea celorlalte terminale
+        (verificare finală 3.9.1, M1). True = acum s-a blocat (nu era deja)."""
         if self.locked:
-            return
+            return False
         self.locked = True
         self.lock_reason = reason
         for c in list(self.clients):
             c.lock()
-        await self.broadcast_json({"type": "locked", "reason": reason})
         if reason == "stepup_max":
             log.info("session %s: locked (2FA step-up older than %ds)", self.sid,
                      security.STEPUP_WINDOW_MAX)
@@ -2033,6 +2040,7 @@ class SessionHub:
             log.info("session %s: locked (2FA idle-lock, %ds with no input)", self.sid, self.lock_idle)
         else:
             log.info("session %s: locked (%s)", self.sid, reason)
+        return True
 
     # INV-05 (docs/design/INVARIANTS.md): pe un host cu 2FA, invitații unui link văd doar cât e un operator verificat atașat.
     def has_operator(self) -> bool:
@@ -4021,27 +4029,57 @@ async def sweep_stepup_caps() -> None:
 
 
 
+def _notify_clients(clients, payload: str) -> None:
+    """Anunţul unei schimbări deja APLICATE, trimis în fundal, câte un task per client: un client
+    lent (backpressure, lock-ul lui de trimitere) nu ţine pe loc nici apelantul, nici ceilalţi
+    clienţi (verificare finală 3.9.1, M1 / L3)."""
+    for c in clients:
+        bgtasks.spawn(c.send_text(payload), "notify-client")
+
+
 # INV-04 (docs/design/INVARIANTS.md): pornirea Require 2FA blochează pe loc terminalele deja ataşate la host.
-async def lock_host_for_2fa(host_id: int) -> int:
-    """Hostul tocmai a trecut pe `require_2fa`: hub-urile lui LIVE se blochează acum (audit 3.9.1,
-    L-1). Flag-ul se citea doar la ataşare, deci un terminal deschis înainte — poate de un cookie
-    furat, exact motivul pentru care adminul a pornit 2FA — mergea mai departe fără plafonul de 60 de
-    minute şi fără idle-lock, iar un invitat cu share writable pe el la fel. Acum hub-ul primeşte
-    regimul 2FA (idle-lock, plafon), uită autorizarea de dinainte şi cere un factor real la deblocare
-    (motivul `2fa_enabled`, cu textul lui în overlay). Procesele rulează mai departe. Întoarce câte s-au blocat."""
+def apply_require_2fa(host_id: int, enabled: bool) -> int:
+    """Politica `require_2fa` a hostului tocmai s-a schimbat: hub-urile lui LIVE o primesc ACUM,
+    SINCRON, fără niciun `await` — apelantul (`set_require_2fa`) o face sub `REQUIRE_2FA_LOCK`, iar
+    anunţurile către browsere pleacă în fundal (`_notify_clients`). Înainte, fiecare hub aştepta
+    broadcast-ul către clienţii lui ţinând lock-ul global: un client lent întârzia blocarea celorlalte
+    hub-uri, invalidarea copierilor şi a biletelor de forward, şi orice fereastră de parolă de pe alt
+    host (verificare finală 3.9.1, M1).
+
+    Pornit (audit 3.9.1, L-1): hub-ul primeşte regimul 2FA (idle-lock, plafon de 60 min), uită
+    autorizarea de dinainte şi se blochează cu motivul `2fa_enabled` (overlay-ul spune de ce).
+    Oprit: vezi `_relax_hub_2fa`. Procesele rulează mai departe. Întoarce câte hub-uri s-au blocat."""
     n = 0
     for hub in list(hubs.values()):
         if hub.host_id != host_id or hub.closed:
             continue
+        if not enabled:
+            _relax_hub_2fa(hub)
+            continue
         hub.lock_idle = config.IDLE_LOCK_SECS
         hub.stepup_cap = True
         hub.authorized_at = None          # nimic dinainte de 2FA nu autorizează terminalul
-        if not hub.locked:
-            # motiv propriu (verificare 3.9.1, L-c): overlay-ul spune că 2FA tocmai a fost pornit,
-            # nu „blocat pentru inactivitate"
-            await hub.lock("2fa_enabled")
+        # motiv propriu (verificare 3.9.1, L-c): overlay-ul spune că 2FA tocmai a fost pornit
+        if hub.lock_now("2fa_enabled"):
             n += 1
+            _notify_clients(list(hub.clients), json.dumps({"type": "locked", "reason": "2fa_enabled"}))
     return n
+
+
+def _relax_hub_2fa(hub) -> None:
+    """Require 2FA oprit: hub-ul nu mai are regim 2FA (fără idle-lock, fără plafon de 60 min, fără
+    regula „invitaţii văd doar cu operatorul de faţă"). Nimeni nu e blocat de asta. Un hub deja
+    blocat rămâne blocat (se deblochează cu un factor, ca orice blocare); invitaţii blocaţi DOAR de
+    absenţa operatorului se deblochează, fiindcă regula aceea nu mai există pe host (verificare
+    finală 3.9.1, M6)."""
+    hub.lock_idle = 0
+    hub.stepup_cap = False
+    if hub.locked:
+        return
+    freed = [c for c in list(hub.clients) if not c.is_owner and c.locked]
+    for c in freed:
+        c.unlock()
+    _notify_clients(freed, json.dumps({"type": "unlocked"}))
 
 
 # ── [agent] register_agent ────────────────────────────────────────────────────────────────────────
