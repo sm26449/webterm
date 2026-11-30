@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.9.2] — 2026-11-30 · agent (63)
+
 Agent 63. The agent file changes, so every host updates its agent (Settings → Updates; sessions
 survive the restart). Hosts on older agents keep working; the two features below need agent 63.
 
