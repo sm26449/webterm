@@ -129,17 +129,14 @@ async def revoke_replay_links(owner_id: int | None = None) -> int:
 async def revoke_unauthorized_derived(uid: int) -> None:
     g = await authz.grants_for_user(uid)
     rows = await db.fetchall(
-        "SELECT id, host_id, share_writable FROM sessions WHERE share_token IS NOT NULL"
+        "SELECT id, host_id, share_writable, share_token FROM sessions WHERE share_token IS NOT NULL"
         " AND share_by_id=?", uid)
     for r in rows:
         have = await authz.perms_on(g, r["host_id"])
         if "share.live" not in have or (r["share_writable"] and "share.live_write" not in have):
-            async with txhub.revoking(r["id"]):
-                await db.execute("UPDATE sessions SET share_token=NULL, share_expires=NULL,"
-                                 " share_writable=0 WHERE id=?", r["id"])
-            hub = core.hubs.get(r["id"])
-            if hub:
-                await hub.revoke_shares()
+            # M5: doar linkul evaluat (acelaşi token, acelaşi emitent); un link dat între timp de
+            # altcineva pe acelaşi terminal rămâne, cu invitaţii lui
+            await _revoke_link(r["id"], r["share_token"], " AND share_by_id=?", uid)
     links = await db.fetchall(
         "SELECT l.id, s.host_id, s.created_by_id FROM replay_links l LEFT JOIN sessions s ON s.id=l.sid"
         " WHERE l.user_id=?", uid)
@@ -172,14 +169,27 @@ async def live_share_issuer_ok(row) -> bool:
 async def revoke_shares_of_web_sessions(token_hashes) -> None:
     """Linkurile live date de pe aceste sesiuni web (dispozitive scoase) mor acum, cu invitaţii lor."""
     for h in {x for x in token_hashes if x}:
-        rows = await db.fetchall("SELECT id FROM sessions WHERE share_token IS NOT NULL AND share_by_session=?", h)
+        rows = await db.fetchall(
+            "SELECT id, share_token FROM sessions WHERE share_token IS NOT NULL AND share_by_session=?", h)
         for r in rows:
-            async with txhub.revoking(r["id"]):
-                await db.execute("UPDATE sessions SET share_token=NULL, share_expires=NULL,"
-                                 " share_writable=0 WHERE id=?", r["id"])
-            hub = core.hubs.get(r["id"])
-            if hub:
-                await hub.revoke_shares()
+            await _revoke_link(r["id"], r["share_token"], " AND share_by_session=?", h)
+
+
+async def _revoke_link(sid: str, tok: str, cond: str = "", *args) -> bool:
+    """Revocă linkul live (sid, tokenul CITIT) — compare-and-clear (verificare finală 3.9.1, M5):
+    între citire şi scriere sunt `await`-uri; un link NOU pus între timp pe acelaşi terminal (alt
+    token, poate de pe alt dispozitiv) nu e şters, iar din hub ies doar invitaţii tokenului citit.
+    `cond` = criteriul pentru care a fost ales rândul, re-verificat la scriere. True = revocat."""
+    async with txhub.revoking(sid):
+        hit = await db.execute_returning(
+            "UPDATE sessions SET share_token=NULL, share_expires=NULL, share_writable=0"
+            " WHERE id=? AND share_token=?" + cond + " RETURNING id", sid, tok, *args)
+    if hit is None:
+        return False
+    hub = core.hubs.get(sid)
+    if hub:
+        await hub.revoke_shares(token_hashes={tok})
+    return True
 
 
 async def sweep_dead_live_links() -> int:
@@ -194,17 +204,10 @@ async def sweep_dead_live_links() -> int:
     n = 0
     for sid, tok in dead:
         # Cheiat şi pe TOKENUL citit (verificare 3.9.1, L-a): între citire şi scriere au fost
-        # `await`-uri; un link NOU, valid, pus între timp pe acelaşi rând nu e atins.
-        async with txhub.revoking(sid):
-            hit = await db.execute_returning(
-                "UPDATE sessions SET share_token=NULL, share_expires=NULL, share_writable=0"
-                " WHERE id=? AND share_token=? RETURNING id", sid, tok)
-        if hit is None:
-            continue
-        n += 1
-        hub = core.hubs.get(sid)
-        if hub:
-            await hub.revoke_shares()
+        # `await`-uri; un link NOU, valid, pus între timp pe acelaşi rând nu e atins — şi (M5) nici
+        # invitaţii lui, dacă intră între scriere şi deconectare.
+        if await _revoke_link(sid, tok):
+            n += 1
     return n
 
 

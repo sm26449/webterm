@@ -23,9 +23,11 @@ check = U.Checker()
 class FakeHub:
     def __init__(self):
         self.revoked = 0
+        self.scopes = []                  # token_hashes cu care a fost chemat (None = toţi invitaţii)
 
-    async def revoke_shares(self):
+    async def revoke_shares(self, token_hashes=None):
         self.revoked += 1
+        self.scopes.append(token_hashes)
 
 
 async def _share(sid, uid, writable=0):
@@ -161,6 +163,31 @@ async def main():
     check("L-a: linkul nou, pus pe rând în timpul sweep-ului, rămâne valid; invitaţii lui nu sunt scoşi",
           r.status_code == 200 and hr.revoked == 0, (r.status_code, hr.revoked))
     core.hubs.pop(sr, None)
+
+    # ── verificare finală 3.9.1, M5: scoaterea dispozitivului A nu şterge linkul nou dat de pe B ──
+    sm = await U.add_session(hid, created_by=op)
+    await _share(sm, op)
+    row_a = await db.fetchone("SELECT share_token, share_by_session FROM sessions WHERE id=?", sm)
+    hm = FakeHub()
+    core.hubs[sm] = hm
+    real_fa = db.fetchall
+    fresh = {}
+
+    async def fetch_then_reshare(sql, *a):
+        res = await real_fa(sql, *a)
+        if "share_by_session=?" in sql and not fresh:
+            fresh["tok"] = await _share(sm, op)      # B publică un link nou chiar acum, pe acelaşi terminal
+        return res
+    db.fetchall = fetch_then_reshare
+    try:
+        await shares.revoke_shares_of_web_sessions([row_a["share_by_session"]])
+    finally:
+        db.fetchall = real_fa
+    r = await anon.get(f"/api/shared/{fresh['tok']}")
+    check("M5: linkul nou de pe B, pus între citire şi scriere, rămâne valid", r.status_code == 200, r.status_code)
+    check("M5: …iar din hub ies doar invitaţii linkului de pe A (nu toţi)",
+          all(sc == {row_a["share_token"]} for sc in hm.scopes), hm.scopes)
+    core.hubs.pop(sm, None)
 
     # ── audit 3.9.1, L2: dispozitivul unui emitent SSO, mai vechi decât WEBTERM_OIDC_SESSION_MAX_HOURS ──
     from app import config
