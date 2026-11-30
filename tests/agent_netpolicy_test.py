@@ -177,8 +177,8 @@ check("eşec DNS → codul vechi `resolve` (nu blocked_target)",
 # review L6: căile din comentariile / documentele care descriu vectorii există
 import re as _re  # noqa: E402
 _src = open(os.path.join(HERE, "..", "agent", "ptyd.py"), encoding="utf-8").read()
-_doc = open(os.path.join(HERE, "..", "docs", "design", "AGENT-62.md"), encoding="utf-8").read() \
-    if os.path.exists(os.path.join(HERE, "..", "docs", "design", "AGENT-62.md")) else \
+_doc = open(os.path.join(HERE, "..", "docs", "design", "AGENT-63.md"), encoding="utf-8").read() \
+    if os.path.exists(os.path.join(HERE, "..", "docs", "design", "AGENT-63.md")) else \
     open(os.path.join(HERE, "..", "docs", "design", "AGENT-63.md"), encoding="utf-8").read()
 _paths = set(_re.findall(r"tests/[A-Za-z0-9_./-]+\.(?:json|py)", _src + _doc))
 check("review L6: fiecare cale tests/… citată în ptyd.py şi în documentul de design există",
@@ -186,7 +186,7 @@ check("review L6: fiecare cale tests/… citată în ptyd.py şi în documentul 
       sorted(p for p in _paths if not os.path.exists(os.path.join(HERE, "..", p))))
 
 # ── 4. capabilităţi ──
-check("AGENT_VERSION = 62 şi capabilităţile anunţate", ptyd.AGENT_VERSION == 62
+check("AGENT_VERSION = 63 şi capabilităţile anunţate", ptyd.AGENT_VERSION == 63
       and set(ptyd.AGENT_CAPS) == {"fwd_addr_policy", "kill_if_quiet/2"}, (ptyd.AGENT_VERSION, ptyd.AGENT_CAPS))
 src = open(os.path.join(HERE, "..", "agent", "ptyd.py"), encoding="utf-8").read()
 hello = src[src.index('"event": "hello"'):]

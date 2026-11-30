@@ -551,7 +551,7 @@ or a `tail -f` is never idle. A command that runs silently for days does look id
 - WebTerm only closes a session it can see. If the host is offline, the session's output is not
   reaching the gateway, or anything is unclear, it waits for the next check (every ~10 minutes).
 - **Which sessions can be closed automatically** (since 3.9.2): only **tmux** sessions on an agent
-  host whose agent is version 62 or later and whose tmux is **3.4 or later**. The host's agent makes the final
+  host whose agent is version 63 or later and whose tmux is **3.4 or later**. The host's agent makes the final
   check, and the check and the close happen in a single tmux command: it closes the session only if
   it has seen no output, no typing and no tmux activity for the whole idle period, and nobody
   attached to the tmux session directly on the host. If it has, the notice is withdrawn and the idle

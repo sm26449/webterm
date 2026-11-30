@@ -47,9 +47,9 @@ import termios
 import threading
 import time
 
-AGENT_VERSION = 62
+AGENT_VERSION = 63
 
-# v62: ce ştie agentul, anunţat în `hello` (docs/design/AGENT-62.md §1). Gateway-ul decide după
+# v62: ce ştie agentul, anunţat în `hello` (docs/design/AGENT-63.md §1). Gateway-ul decide după
 # capabilitate, nu după versiune: build-urile 62 abandonate în 3.7.1 (feat/agent62-autoclose) raportau
 # tot 62, cu o închidere respinsă de audit, dar n-au trimis niciodată aceste nume.
 AGENT_CAPS = ("fwd_addr_policy", "kill_if_quiet/2")
@@ -861,7 +861,7 @@ QUIET_BUDGET = 6.0             # buget TOTAL al op-ului (loop-ul e single-thread
 _QUIET_SID_HEX = re.compile(r"[0-9a-f]{1,64}\Z")
 _QUIET_NONCE_HEX = re.compile(r"[0-9a-f]{16,64}\Z")
 # Cât poate sta o cerere `kill_if_quiet` în inbox-ul agentului după ce cititorul a primit-o. Peste asta =
-# `expired`, nimic omorât. Gateway-ul ţine rezervarea până la răspuns sau până cade conexiunea (AGENT-62 §3.4);
+# `expired`, nimic omorât. Gateway-ul ţine rezervarea până la răspuns sau până cade conexiunea (AGENT-63.md §3.4);
 # termenul ăsta e jumătatea de la agent: un frame citit nu supravieţuieşte rezervării.
 KILL_TTL = 10.0
 # review agent 62 (L1): legătura trebuie să fie confirmată de gateway de curând (hb_ack). Fără ack de atâta
@@ -3887,7 +3887,7 @@ class Agent:
                 ok()
 
             elif op == "sync":
-                # v62: barieră pentru `kill_if_quiet` (AGENT-62.md §3.4). Frame-urile se tratează în ordine şi
+                # v62: barieră pentru `kill_if_quiet` (AGENT-63.md §3.4). Frame-urile se tratează în ordine şi
                 # răspunsurile pleacă pe aceeaşi coadă: răspunsul ăsta pleacă DUPĂ al oricărei cereri primite înainte
                 ok()
 

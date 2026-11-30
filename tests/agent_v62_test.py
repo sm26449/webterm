@@ -53,6 +53,9 @@ def check(name, cond, detail=""):
 
 
 check("AGENT_VERSION >= 62 (kill_if_quiet)", ptyd.AGENT_VERSION >= 62, ptyd.AGENT_VERSION)
+# review M2: un 62 respins (3.7.1) a fost semnat pe main; agenţii acceptă doar versiuni MAI MARI
+check("review M2: AGENT_VERSION > 62 (hosturile cu 62-ul respins trebuie să se poată actualiza)",
+      ptyd.AGENT_VERSION > 62, ptyd.AGENT_VERSION)
 
 HOUR = 3600.0
 

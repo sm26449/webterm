@@ -81,7 +81,7 @@ def _host_json(row, crown: bool = False) -> dict:
                              if is_agent and core.agent_python_old.get(row["id"]) in ("likely", "confirmed")
                              else None),
         "conflict": core.host_conflict(row["id"]),
-        # 3.9.2 (agent 62, audit 3.9.1 H1): agentul conectat verifică adresele în care rezolvă numele unui
+        # 3.9.2 (agent 63, audit 3.9.1 H1): agentul conectat verifică adresele în care rezolvă numele unui
         # forward / jump. False = agent mai vechi: doar literalul e verificat (pe gateway) → „actualizare
         # recomandată". None = offline sau nu e agent (nu ştim / nu se aplică).
         "fwd_addr_policy": (conn.has_cap(core.CAP_FWD_ADDR_POLICY)

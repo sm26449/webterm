@@ -82,7 +82,7 @@ export function summaryText(r: TestResult, t: T, telnet: boolean): string {
 export function failingField(r: TestResult): 'hostname' | 'port' | 'username' | 'secret' | 'via' | null {
   const failed = r.stages.find((s) => !s.ok && !s.warn && !s.skipped)
   if (!failed) return null
-  // agent 62: agentul `via` a rezolvat numele la o adresă interzisă — de vină e numele, nu portul
+  // agent 63: agentul `via` a rezolvat numele la o adresă interzisă — de vină e numele, nu portul
   if (failed.code === 'sshjump.unreachable' || failed.code === 'host.blockedTarget') return 'hostname'
   if (failed.id === 'tcp') return failed.code === 'hosttest.dns' ? 'hostname' : 'port'
   if (failed.id === 'banner') return 'port'

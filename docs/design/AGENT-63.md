@@ -1,6 +1,6 @@
-# Agent 62 (EverShell 3.9.2)
+# Agent 63 (EverShell 3.9.2)
 
-Agent 62 bundles two agent-side changes into one `AGENT_VERSION` bump: the agent checks the
+Agent 63 bundles two agent-side changes into one `AGENT_VERSION` bump: the agent checks the
 address of every outbound TCP connection the gateway asks it to open, and it can close an idle
 session conditionally, so that the gateway's idle-session policy can close sessions automatically.
 This page records the protocol, how the gateway decides what an agent can do, and the failure
@@ -10,12 +10,18 @@ modes. The rules themselves are INV-13 (idle close) and the address policy in `d
 
 The agent's `hello` gains a `caps` list. The gateway stores at most 16 short strings from it
 (`AgentConnection.caps`) and gates the new behaviour on a capability, not on
-`agent_version >= 62`:
+`agent_version` (`KILL_IF_QUIET_MIN_AGENT` stays 62 as a floor; the capability decides):
 
 | Capability | Meaning |
 |---|---|
 | `fwd_addr_policy` | `fwd_open` resolves the name once, classifies every address and connects only to a checked one (section 2). |
 | `kill_if_quiet/2` | `kill_if_quiet` with the agent-side request expiry and the marker-free tmux close (section 3). |
+
+**Why 63, not 62.** The rejected 3.7.1 implementation was signed as `AGENT_VERSION = 62` and sat on
+`origin/main` for about 11 hours (27f23f4, 1a5c079 "sign agent 62"). Hosts that picked it up report 62,
+and agents only ever accept a higher version, so they would never update to a new 62. This release
+is therefore agent 63. Those hosts keep the old 62 until they update to 63; without the capabilities
+below they get notices only and the gateway's literal check.
 
 Why not the version: the abandoned 3.7.1 work (`feat/agent62-autoclose`) built agents that also
 reported 62 with an implementation the audit rejected. A capability string that those builds never
@@ -66,7 +72,7 @@ classifiers cannot drift without a red test.
 
 Request (unchanged): `{"op": "fwd_open", "id", "stream", "host", "port"}`.
 
-New refusal (agent 62):
+New refusal (agent 63):
 `{"ok": false, "id", "code": "blocked_target", "reason": "<class>", "msg": "<english text>"}` with
 `reason` one of `metadata`, `link_local`, `unspecified`, `multicast`, `broadcast`, `scoped`,
 `noncanonical`, `unreadable` (a resolved address the agent cannot parse). Nothing is connected. The gateway turns it into `core.ForwardBlocked` (a
@@ -147,7 +153,7 @@ sit in the agent's inbox after that. Now, after the frame may have left (`still_
 
 - a reply settles it (table above);
 - no reply in 20 s (`KILL_IF_QUIET_REPLY_WAIT`): the gateway sends `{"op": "sync"}` barriers (new in
-  agent 62, answers `ok`). The agent handles frames in order and sends replies on one queue, so a
+  agent 63, answers `ok`). The agent handles frames in order and sends replies on one queue, so a
   barrier's answer arrives after the close's answer: once a barrier is answered, the close has been
   handled;
 - the connection drops (`AgentGone`), the send times out or the task is cancelled after the send:
@@ -171,7 +177,7 @@ sweep moves on, so one mute agent cannot hold up notices and closes elsewhere.
 
 | Failure | Outcome |
 |---|---|
-| Agent ≤ 61, or 62 without `kill_if_quiet/2` | notice only, no deadline stored |
+| Agent ≤ 61, or 62 (the rejected 3.7.1 build), or anything without `kill_if_quiet/2` | notice only, no deadline stored |
 | Direct PTY backend, tmux < 3.4, probe mismatch | `active` ("cannot close here"), notice only from then on for that hub |
 | Output/input/foreign client between the pre-check and the kill | tmux evaluates the condition in the same command queue run as the kill: not killed, `active` |
 | Agent backlog / suspended VM after reading the frame | `expired` (TTL or dead connection) |
@@ -186,6 +192,6 @@ session close (the session was idle for the whole period and its owner was notif
 
 ## 4. Version and signing
 
-`AGENT_VERSION = 62`. `agent/ptyd.py.sig` must be re-made by Stefan with the offline key before a
+`AGENT_VERSION = 63`. `agent/ptyd.py.sig` must be re-made by Stefan with the offline key before a
 tag (`scripts/sign-agent.py` signs the `ptyd.py` next to the script, so run it from the checkout
 that holds the release). Until then CI's main-push signature gate is red, as expected.

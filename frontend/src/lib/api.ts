@@ -127,7 +127,7 @@ export interface Host {
   agent_user: string | null
   /** 3.6.9: Python-ul agentului e (probabil / sigur) sub minimul 3.6 — operaţiile pe fişiere cad */
   agent_python_old?: 'likely' | 'confirmed' | null
-  /** 3.9.2: agentul conectat verifică adresele în care rezolvă numele unui forward / jump (agent 62);
+  /** 3.9.2: agentul conectat verifică adresele în care rezolvă numele unui forward / jump (agent 63);
    *  false = agent mai vechi (actualizare recomandată), null = offline / nu e agent */
   fwd_addr_policy?: boolean | null
   /** 3.7.0: the agent's client certificate (mTLS); null = not an agent host */

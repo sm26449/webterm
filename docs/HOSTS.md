@@ -114,12 +114,12 @@ What you need to know:
   development override, never for production.
 - **Private networks stay allowed**, and so does loopback on the far side of an agent: a forward to
   `127.0.0.1` is the service on the agent's host.
-- **Names resolved by an agent (agent 62, EverShell 3.9.2).** For port forwards and Telnet-jump /
+- **Names resolved by an agent (agent 63, EverShell 3.9.2).** For port forwards and Telnet-jump /
   SSH-jump targets reached through an agent, the *agent* resolves the name in its own network. Agent
   62 checks the name, resolves it once, checks **every** address it gets with the same rules, and
   connects only to a checked address; one refused address refuses the connection
   (*host.blockedTarget*, and a `forward_target_refused` event in the host's agent log). Loopback and
-  private ranges stay allowed there. **Older agents (61 and earlier) do not**: the gateway checks
+  private ranges stay allowed there. **Older agents (62 and earlier, including the 3.7.1 build signed as 62) do not**: the gateway checks
   only addresses written literally, so a DNS name that resolves to a metadata or link-local address
   in that agent's network is not caught. The host page shows *Agent update recommended* for such an
   agent, and System health lists those that open forwards or jump connections by name; update them

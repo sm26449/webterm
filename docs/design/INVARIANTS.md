@@ -348,7 +348,7 @@ main-push gate. **Tests**: `git_panel`, `pyruntime`.
   The close counts as done only when the session's exit arrives; an agent error or no exit within
   30 s is audited as "not confirmed", sends no "closed" alert and is not retried for an hour.
 - Closing goes through the source's **conditional** kill (`kill_if_quiet`, an agent that announces the
-  `kill_if_quiet/2` capability: agent 62 from 3.9.2, not the 3.7.1 pre-release builds that also said 62), so the
+  `kill_if_quiet/2` capability: agent 63 from 3.9.2, not the rejected 3.7.1 build that was signed as 62), so the
   recording is kept like with the Stop button, and is audited as `system:idle-sessions`. The gateway
   sends how long it has seen no activity (at least 60 s, or the agent answers `bad_request`), padded
   by the longest time the request may wait for the send lock and the send (10 s + 10 s), so the

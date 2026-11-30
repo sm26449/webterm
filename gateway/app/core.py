@@ -2389,13 +2389,13 @@ class ForwardError(Exception):
 class ForwardBlocked(ForwardError):
     """Ţinta e interzisă de politica de adrese (metadate cloud, link-local, multicast…): refuzul
     gateway-ului pe literal, sau — de la agentul 62 (`fwd_addr_policy`) — al agentului, pe numele sau
-    pe o adresă în care l-a rezolvat. Rutele o arată ca `host.blockedTarget` (docs/design/AGENT-62.md §2)."""
+    pe o adresă în care l-a rezolvat. Rutele o arată ca `host.blockedTarget` (docs/design/AGENT-63.md §2)."""
     def __init__(self, msg: str, reason: str = ""):
         super().__init__(msg)
         self.reason = reason
 
 
-# Capabilităţile anunţate de agent în `hello` (v62, AGENT-62.md §1). Gateway-ul decide după ele, nu după
+# Capabilităţile anunţate de agent în `hello` (v62, AGENT-63.md §1). Gateway-ul decide după ele, nu după
 # AGENT_VERSION: build-urile 62 abandonate în 3.7.1 raportau tot 62, fără aceste nume.
 CAP_FWD_ADDR_POLICY = "fwd_addr_policy"
 CAP_KILL_IF_QUIET = "kill_if_quiet/2"
@@ -2860,7 +2860,7 @@ class AgentConnection(SessionSource):
 
     def can_kill_if_quiet(self) -> bool:
         # v62 refăcut în 3.9.2: versiunea ŞI capabilitatea (un 62 din 3.7.1, fără expirarea cererii la agent
-        # şi cu marcajul prin run-shell, nu primeşte op-ul — AGENT-62.md §1)
+        # şi cu marcajul prin run-shell, nu primeşte op-ul — AGENT-63.md §1)
         return (self.agent_version or 0) >= KILL_IF_QUIET_MIN_AGENT and self.has_cap(CAP_KILL_IF_QUIET)
 
     async def kill_if_quiet(self, sid, quiet_secs: float, still_ok=None) -> dict:

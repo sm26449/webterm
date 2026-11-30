@@ -9,15 +9,19 @@ back.
 
 ## [Unreleased]
 
-Agent 62. The agent file changes, so every host updates its agent (Settings → Updates; sessions
-survive the restart). Hosts on agent 61 keep working; the two features below need agent 62.
+Agent 63. The agent file changes, so every host updates its agent (Settings → Updates; sessions
+survive the restart). Hosts on older agents keep working; the two features below need agent 63.
+
+Why 63 and not the planned 62: the 3.7.1 automatic-close attempt, later rejected, was briefly published
+on `main` signed as agent 62. A host that picked it up would never accept another 62, so this release
+skips to 63. Such a host updates to 63 like any other.
 
 ### Security
 - **The agent now checks where a host name points before it connects.** Port forwards and
   Telnet-jump / SSH-jump targets reached through an agent are resolved by the agent, in its own
   network. Until now the gateway could only refuse an address written literally, so a DNS name that
   pointed at the cloud metadata service (or another link-local address) inside that network got
-  through to anyone allowed to manage forwards there (known issue in 3.9.1). Agent 62 checks the
+  through to anyone allowed to manage forwards there (known issue in 3.9.1). Agent 63 checks the
   name, resolves it once, checks every address it gets with the same rules as the gateway and
   connects only to a checked address; the request is refused with the usual *blocked address*
   message and recorded in the host's agent log. Loopback and private networks stay allowed. Hosts
@@ -28,7 +32,7 @@ survive the restart). Hosts on agent 61 keep working; the two features below nee
 ### Added
 - **Idle sessions can be closed automatically** (Settings → Security policy → Idle sessions, off by
   default). 3.7.1 shipped the notices only, because the host could not yet prove at the moment of
-  closing that nothing had happened in the session. With agent 62 and tmux 3.4 or later, a session
+  closing that nothing had happened in the session. With agent 63 and tmux 3.4 or later, a session
   that is still unused the set number of days after its notice is closed like **Stop**: the agent
   checks for output, typing, tmux activity and anyone attached on the host, and the check and the
   close run as one tmux command, so nothing can slip in between. The 3.7.1 reviews found two ways a

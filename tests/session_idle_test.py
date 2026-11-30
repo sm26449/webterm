@@ -32,7 +32,7 @@ class FakeSource(core.AgentConnection):
         self.killed = []
         self.fail = False
         self.agent_version = version
-        # 3.9.2: gateway-ul decide după capabilitate (AGENT-62.md §1), nu doar după versiune
+        # 3.9.2: gateway-ul decide după capabilitate (AGENT-63.md §1), nu doar după versiune
         self.caps = (frozenset({core.CAP_KILL_IF_QUIET, core.CAP_FWD_ADDR_POLICY}) if version >= 62
                      else frozenset())
         self.quiet_asked = []         # `quiet_secs` primit la fiecare kill_if_quiet
