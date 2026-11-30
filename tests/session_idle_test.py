@@ -1098,6 +1098,22 @@ async def agent62_fixes(hid, src, owner, alice):
           hB.activity_at() >= t1 and (rB["last_active"] or 0) >= t1, (hB.activity_at(), rB["last_active"]))
     await sweep_at(t1 + 3 * DAY + 60)
     check("v62: …nicio notificare nouă imediat după refuz", (await srow(sB))["idle_notified_at"] is None)
+    # review agent 62 (L4): agentul repornit nu ştie ce s-a întâmplat → «unknown»: nimic închis, audit cu motivul
+    # real (nu „activitate"), iar notificările următoare pot promite din nou închiderea (nu close_refused)
+    sU, hU = await new_session(hid, alice, days_old=20)
+    tU = time.time()
+    await sweep_at(tU)
+    src.quiet_reply = {"ok": False, "code": "active",
+                       "msg": "unknown: the agent has not watched this session for the whole period"}
+    try:
+        await sweep_at(tU + 3 * DAY)
+    finally:
+        src.quiet_reply = None
+    rowsU = await audit_rows(sU, 409)
+    check("review L4: «unknown» → nu e închisă, audit 409 «could not confirm», fără close_refused",
+          sU not in src.killed and len(rowsU) == 1 and "could not confirm" in (rowsU[0]["detail"] or "")
+          and "activity on the host" not in (rowsU[0]["detail"] or "") and not hU.close_refused
+          and hU.idle_closing is False, [dict(r) for r in rowsU])
     # review agent 62: după un refuz nu mai promitem închiderea (altfel un email „se închide” la fiecare ciclu)
     await sweep_at(t1 + 3 * DAY + 30 * DAY)
     rB2 = await srow(sB)

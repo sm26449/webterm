@@ -390,6 +390,10 @@ main-push gate. **Tests**: `git_panel`, `pyruntime`.
 - Accepted residuals: the tmux queries are subprocess calls that block the agent's loop (all PTYs and
   the heartbeat) for up to the 6 s budget; output produced in the microseconds while the tmux server
   itself processes the `if-shell` is covered only by the tmux server's own atomicity.
+- An agent that has not watched the session for the whole window (it restarted and adopted the
+  session) cannot vouch for it: it refuses with `active` and the reason `unknown: …`, never with an
+  invented "output". The gateway audits that as "could not confirm the session was idle", withdraws
+  the notice like any refusal, and does not mark the session as one that can never be closed.
 - A refusal is use: the notice is withdrawn, the hub's activity moves to now (a new idle period), no
   alert, audit 409.
 - **Point of no return:** right before the request leaves, under the agent connection's send lock,

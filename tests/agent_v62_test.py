@@ -70,6 +70,7 @@ class FakeSession:
         self.pending_input = b""
         self.last_out_mono = time.monotonic() - quiet_for
         self.last_in_mono = time.monotonic() - quiet_for
+        self.watch_since = time.monotonic() - quiet_for
 
 
 class R:
@@ -167,6 +168,17 @@ check("…interogările ţintesc EXACT sesiunea (`=nume`), pe list-windows şi l
 s = FakeSession()
 s.last_out_mono = time.monotonic() - 60
 check("output citit acum un minut → output", reason(s, Q, FakeTmux()) == "output")
+s = FakeSession()
+s.watch_since = s.last_out_mono = s.last_in_mono = time.monotonic() - 60   # adoptată după un restart
+f = FakeTmux()
+check("review L4: sesiune urmărită de mai puţin decât fereastra (agent repornit) → «unknown…», nu «output»",
+      reason(s, Q, f).startswith("unknown") and f.calls == [], reason(s, Q, FakeTmux()))
+s = FakeSession()
+del s.watch_since
+check("review L4: fără reper de urmărire → unknown (fail closed)", reason(s, Q, FakeTmux()).startswith("unknown"))
+real = object.__new__(ptyd.Session)
+check("review L4: Session.__init__ pune watch_since", "self.watch_since = self.last_out_mono" in
+      open(os.path.join(os.path.dirname(__file__), "..", "agent", "ptyd.py"), encoding="utf-8").read())
 s = FakeSession()
 s.last_in_mono = time.monotonic() - 60
 check("input primit acum un minut → input", reason(s, Q, FakeTmux()) == "input")

@@ -540,7 +540,11 @@ async def _host_active(row, hub, now: float, notified, detail: str) -> None:
     hub.exit_reason = "exited"
     hub.idle_pending = False
     hub.idle_notice_seen = None
-    hub.close_refused = True
+    # review agent 62 (L4): „unknown" = agentul a repornit şi n-a urmărit sesiunea toată perioada. Nu e
+    # activitate şi nici o imposibilitate permanentă: notificarea se retrage (nimic nu se închide), dar
+    # următoarele notificări pot promite din nou închiderea
+    unknown = detail.startswith("unknown")
+    hub.close_refused = not unknown
     hub.last_host_activity_at = time.time()
     await db.execute("UPDATE sessions SET idle_notified_at=NULL, idle_close_after=NULL, idle_close_gen=NULL,"
                      " last_active=MAX(COALESCE(last_active, 0), ?) WHERE id=? AND idle_notified_at=?",
@@ -548,7 +552,9 @@ async def _host_active(row, hub, now: float, notified, detail: str) -> None:
     # review 4ec916d: un refuz pentru că hostul nu POATE închide condiţionat (PTY direct, tmux vechi) nu e
     # „activitate" — auditul spune ce s-a întâmplat de fapt
     cannot = detail.startswith(("not a tmux session", "tmux too old", "tmux format unsupported"))
-    what = "this session cannot be closed automatically on this host" if cannot else "activity on the host"
+    what = ("this session cannot be closed automatically on this host" if cannot
+            else "the host could not confirm the session was idle for the whole period (its agent restarted)"
+            if unknown else "activity on the host")
     log.info("idle session %s not closed: %s (%s)", sid, what, detail or "active")
     await audit.record(now, "system:idle-sessions", "-", "IDLE", "/api/sessions/%s/kill" % sid, 409,
                        ("idle close of \"%s\" skipped: %s%s"

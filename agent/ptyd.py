@@ -930,6 +930,11 @@ def session_activity_reason(s, quiet_secs, now_mono=None, now_wall=None, deadlin
     mono = time.monotonic() if now_mono is None else now_mono
     if deadline is None:
         deadline = time.monotonic() + QUIET_BUDGET
+    since = getattr(s, "watch_since", None)
+    if not isinstance(since, (int, float)) or mono - since < window:
+        # review agent 62 (L4): agentul (repornit / sesiune adoptată) n-a urmărit sesiunea toată fereastra.
+        # Tot refuz, dar cu motivul real — nu o activitate inventată.
+        return "unknown: the agent has not watched this session for the whole period"
     if s.pending_input:
         return "input pending"
     if mono - s.last_out_mono < window:
@@ -1883,6 +1888,9 @@ class Session:
         # trecutul îl spun marcajele tmux (`session_activity` / `window_activity`).
         self.last_out_mono = time.monotonic()
         self.last_in_mono = self.last_out_mono
+        # review agent 62 (L4): de când urmăreşte ACEST proces sesiunea (creare sau adopţie după un restart
+        # al agentului). Înainte de asta agentul nu ştie nimic: „necunoscut", nu „output"
+        self.watch_since = self.last_out_mono
         self.exited_at = None
         self.alive = True
         self.exit_status = None
