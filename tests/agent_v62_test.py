@@ -293,12 +293,13 @@ class WS:
     dead = False
 
 
-def op(msg, session=None, fake=None, ver=(3, 4), reaped=None, frame="fresh", hb_age=0.0):
+def op(msg, session=None, fake=None, ver=(3, 4), reaped=None, frame="fresh", hb_age=0.0, hb_wall_age=None):
     """`frame`: "fresh" (conexiunea curentă, primit acum), un număr (primit acum N secunde), "dead"
     (conexiunea marcată moartă de cititor), "stale" (alt ws decât cel curent), None (fără context)."""
     ag = object.__new__(ptyd.Agent)
     ag.ws = WS()
-    ag._last_hb_ack = time.time() - (hb_age or 0.0)
+    ag._last_hb_ack = time.time() - ((hb_age if hb_wall_age is None else hb_wall_age) or 0.0)
+    ag._last_hb_ack_steady = (None if hb_age is None else ptyd._steady() - hb_age)
     if frame is None:
         ag._frame_ctx = None
     elif frame == "stale":
@@ -509,6 +510,13 @@ for label, hb in (("ultimul hb_ack mai vechi de 2 × heartbeat", ptyd.KILL_HB_AC
     s = FakeSession()
     r, calls = op({"op": "kill_if_quiet", "sid": s.sid, "quiet_secs": Q}, s, hb_age=hb)
     check("review L1: %s → expired, tmux neîntrebat" % label, r.get("code") == "expired" and calls == [], (r, calls))
+# review agent 63, L-c: ceasul de perete a sărit ÎNAPOI → ack-ul pare proaspăt pe perete, dar e vechi pe
+# ceasul continuu → tot expired (înainte de L-c verificarea folosea ceasul de perete şi trecea)
+s = FakeSession()
+r, calls = op({"op": "kill_if_quiet", "sid": s.sid, "quiet_secs": Q}, s,
+              hb_age=ptyd.KILL_HB_ACK_MAX + 30, hb_wall_age=0.0)
+check("review L-c: ack vechi pe ceasul continuu, proaspăt pe perete → expired",
+      r.get("code") == "expired" and calls == [], (r, calls))
 seen_q = []
 saved_sar = ptyd.session_activity_reason
 ptyd.session_activity_reason = lambda sess, q, **kw: seen_q.append(q) or "output"

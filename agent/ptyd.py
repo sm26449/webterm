@@ -2511,9 +2511,9 @@ def net_classify_ip(ip):
 def net_parse_ip(text):
     """(ip, necanonic) ca le înţelege getaddrinfo din glibc (şi formele inet_aton); (None, False) = nume."""
     h = text.strip().strip("[]")
-    # review agent 62 (L7): `ipaddress` din Python 3.6-3.9.4 citeşte `010.0.0.1` ZECIMAL (10.0.0.1), iar
-    # glibc (getaddrinfo / inet_aton) îl citeşte OCTAL (8.0.0.1): forma cu zero în faţă e necanonică, ca pe
-    # gateway (unde ipaddress nou o refuză), înainte ca ipaddress să apuce s-o accepte
+    # review agent 62 (L7): forma IPv4 cu zero în faţă e necanonică, ca pe gateway. glibc (getaddrinfo /
+    # inet_aton) o citeşte OCTAL, iar `ipaddress` a variat între versiuni (3.9.0-3.9.4 o citea zecimal,
+    # altele o refuză sau o acceptă pentru octeţi 0-7); o decidem noi, la fel pe orice Python
     if _NET_DOTTED.match(h) and any(len(o) > 1 and o[0] == "0" for o in h.split(".")):
         try:
             return ipaddress.IPv4Address(socket.inet_aton(h)), True
@@ -3257,6 +3257,7 @@ class Agent:
         now0 = time.time()
         self._connected_since = now0
         self._last_hb_ack = now0
+        self._last_hb_ack_steady = _steady()   # verificarea închiderii: ceas continuu, nu de perete
         self._hb_seq = 0
         self._hb_sent_at.clear()
         if self._ever_connected:
@@ -3735,6 +3736,7 @@ class Agent:
 
         if msg.get("type") == "hb_ack":     # ack de heartbeat (health de link + RTT dus-întors)
             self._last_hb_ack = time.time()
+            self._last_hb_ack_steady = _steady()
             sent = self._hb_sent_at.pop(msg.get("seq", 0), None)
             if sent is not None:
                 self._last_rtt = round((time.time() - sent) * 1000)
@@ -3857,7 +3859,10 @@ class Agent:
                 age = self._frame_age()
                 if age is None or age > KILL_TTL:
                     return err("expired", "close request too old or from a closed connection")
-                if time.time() - (getattr(self, "_last_hb_ack", 0.0) or 0.0) > KILL_HB_ACK_MAX:
+                # ceas continuu (review agent 63, L-c): un salt înapoi al ceasului de perete nu mai poate
+                # face un ack vechi să pară proaspăt; lipsa mărcii = vechi (refuz)
+                hb_s = getattr(self, "_last_hb_ack_steady", None)
+                if hb_s is None or _steady() - hb_s > KILL_HB_ACK_MAX:
                     return err("expired", "the gateway has not confirmed the link recently")
                 # fereastra se lărgeşte cu timpul petrecut în inbox: agentul dovedeşte linişte pe o perioadă
                 # cel puţin cât cea cerută, socotită de când a plecat cererea
