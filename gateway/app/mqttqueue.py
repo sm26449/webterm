@@ -255,7 +255,8 @@ _FIXED = {
 # §2 „Later"), `session_idle`, `system` (§6.2 „Never")
 # (literal: mqttevents se încarcă după noi pe lanţul security → email_alerts; testul cere egalitatea)
 SNAPSHOT_KINDS = frozenset({"host_offline", "health", "gateway_disk", "alert_delivery", "backup_failed", "tls_cert"})
-NOT_EVENT_KINDS = SNAPSHOT_KINDS | {"resource", "session_idle", "system"}
+# 3.9.2: închiderea automată (`session_idle_closed`) e din aceeaşi familie ca notificarea: nu e eveniment
+NOT_EVENT_KINDS = SNAPSHOT_KINDS | {"resource", "session_idle", "session_idle_closed", "system"}
 
 
 def dispatch(kind: str, key, severity: str, what_key=None) -> tuple:

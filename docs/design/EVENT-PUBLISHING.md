@@ -366,7 +366,7 @@ previously published is replayed (INV-15).
 | `signing_locked` | gateway | critical | `behind` | on |
 | `test` / `events_lost` | system | info / warning | `user_id` / `count`, `since`, `reasons` (§9) | — / always |
 
-- **Never:** `session_idle`, `system`, anything about MQTT itself.
+- **Never:** `session_idle` (and `session_idle_closed`, the automatic close of 3.9.2), `system`, anything about MQTT itself.
 - **Dispatch** is in `email_alerts._fire`'s fan-out, on (kind, message key, severity, `what_key`
   for `security_change`). A tuple not in the table is not sent and is counted (`unmapped`); a test
   drives every call site and asserts zero, and that message keys owned by a snapshot family

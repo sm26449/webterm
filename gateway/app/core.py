@@ -2582,6 +2582,8 @@ async def wrap_tls_forward(fs: "ForwardStream",
 class AgentConnection(SessionSource):
     # agentul ţine un ring de output: o ataşare de la un offset re-trimite octeţii de acolo
     has_ring = True
+    # v62: implicit nicio capabilitate (obiecte construite fără __init__, agenţi vechi); `reconcile` o setează
+    caps: frozenset = frozenset()
 
     def __init__(self, ws, host_id: int):
         self.ws = ws

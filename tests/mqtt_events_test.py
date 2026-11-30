@@ -1366,6 +1366,9 @@ def drive_producers():
 
     calls = {
         "notify_lockout": lambda: email_alerts.notify_lockout(S_IP, 10),
+        # 3.9.2: închiderea automată a unei sesiuni inactive (agent 62) — nu e eveniment MQTT
+        "notify_session_idle_closed": lambda: email_alerts.notify_session_idle_closed(
+            7, S_TITLE, S_HOST, 12, "a" * 32, 9),
         "notify_agent_relocation": lambda: email_alerts.notify_agent_relocation(S_HOST, "4f1c2d3e", host_id=12),
         "notify_agent_ip_change": lambda: email_alerts.notify_agent_ip_change(S_HOST, S_AGENT_IP, "198.51.100.9",
                                                                              host_id=12),
@@ -1491,7 +1494,9 @@ async def walk_tests():
     C("snapshot-owned message keys (host_offline*, host_online, health*, backup_*, cert_*) and resource "
       "never become events", all(outcomes.get(n) == {"not_event"} for n in snap_owned),
       {n: outcomes.get(n) for n in snap_owned})
-    ev = [n for n in got if n not in snap_owned]
+    C("3.9.2: the idle-close producer is never an event", outcomes.get("notify_session_idle_closed") == {"not_event"},
+      outcomes.get("notify_session_idle_closed"))
+    ev = [n for n in got if n not in snap_owned and n != "notify_session_idle_closed"]
     C("every event producer queued exactly its event", all(outcomes[n] == {"queued"} for n in ev),
       {n: outcomes[n] for n in ev if outcomes[n] != {"queued"}})
     kinds = sorted({e.kind for e in MQ.Q.q})
@@ -1502,6 +1507,8 @@ async def walk_tests():
     C("an unknown tuple is unmapped and not sent", MQ.capture("new_login", "new_login", "critical", {}) == "unmapped"
       and MQ.capture("admin_change", "security_change", "warning", {"what_key": "nope"}) == "unmapped"
       and MQ.Q.stats["unmapped"] == 2)
+    C("session_idle_closed is never an event (3.9.2)",
+      MQ.dispatch("session_idle_closed", "session_idle_closed", "info")[1] == "not_event")
     C("session_idle and system are never events", MQ.dispatch("session_idle", "session_idle", "info")[1] == "not_event"
       and MQ.dispatch("system", None, "info")[1] == "not_event")
     C("signing_locked: the event severity is §6.2's (critical), not the email's",
