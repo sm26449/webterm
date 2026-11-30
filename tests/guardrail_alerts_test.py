@@ -107,6 +107,10 @@ async def main():
     check("…iar confirmată explicit, trece (o regulă confirm nu devine block)", not refused)
     row = await db.fetchone("SELECT count(*) n FROM audit_log WHERE actor='system:guardrail'")
     check("…şi lasă urmă în jurnalul de audit, cu regula numită", row["n"] >= 1)
+    # local L7 (verificare finală 3.9.1): urma spune ce s-a întâmplat — potrivită, nu „sărită"
+    det = await db.fetchone("SELECT detail FROM audit_log WHERE actor='system:guardrail' ORDER BY id DESC LIMIT 1")
+    check("L7: rândul de audit spune counted as matched, nu sărită",
+          "counted as matched" in det["detail"] and "sărit" not in det["detail"], det["detail"][:120])
     check("worker-ul nu rămâne viu între cereri", security._re_worker is None)
 
     transport = httpx.ASGITransport(app=app)

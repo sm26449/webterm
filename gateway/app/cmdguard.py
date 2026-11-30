@@ -55,13 +55,14 @@ GUARD_RE_BUDGET = security.REGEX_BUDGET
 
 
 async def guard_rule_over_budget(pattern: str, where: str) -> None:
-    """O regulă a depăşit bugetul: worker-ul a fost omorât şi regula NU se aplică pe comanda
-    asta. Lăsăm urmă (log + jurnal de audit, cu regula numită) — altfel plasa de siguranţă
-    s-ar rări în tăcere, iar adminul n-ar afla decât când o comandă „interzisă" trece."""
-    log.warning("command guard: rule %r exceeded the %.2fs budget (%s) — skipped",
+    """O regulă a depăşit bugetul: worker-ul a fost omorât şi regula se socoteşte POTRIVITĂ (INV-08:
+    `block` blochează, `confirm` întreabă). Lăsăm urmă (log + jurnal de audit, cu regula numită),
+    ca adminul să afle de ce o comandă nevinovată a fost oprită. Textul spunea „sărită" (local L7,
+    verificare finală 3.9.1) — exact pe dos faţă de ce se întâmplă de la 3.9.1."""
+    log.warning("command guard: rule %r exceeded the %.2fs budget (%s) — counted as matched",
                 pattern[:120], GUARD_RE_BUDGET, where)
     await audit.record(time.time(), "system:guardrail", "-", "GUARD", "/api/settings/command-guard",
-                       408, "regulă de guardrail peste buget (%.2fs), sărită la %s: %s"
+                       408, "guardrail rule over its %.2fs budget at %s, counted as matched: %s"
                        % (GUARD_RE_BUDGET, where, pattern[:200]))
 
 
