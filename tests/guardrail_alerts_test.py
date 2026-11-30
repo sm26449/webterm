@@ -403,9 +403,12 @@ async def main():
                       r.status_code == 400 and r.headers.get("x-webterm-error") == "settings.smtpBlocked",
                       r.text[:100])
             await db.set_setting("alert_webhook", "https://hooks.example/x")
+            # o alertă trimisă în fundal de un pas anterior (alt URL) poate ateriza în `posted` oricând:
+            # verificăm doar POST-ul testului (CI main 3.9.1 a picat pe ordinea asta, nu pe cod)
+            posted.clear()
             r = await c.post("/api/settings/webhook/test")
             check("test webhook cu URL → 200 şi POST pe URL", r.status_code == 200
-                  and posted == ["https://hooks.example/x"], f"{r.status_code} {posted}")
+                  and posted.count("https://hooks.example/x") == 1, f"{r.status_code} {posted}")
             # fără SMTP poarta de cod-pe-email nu se aplică (altfel ar cere un cod de la un dispozitiv nou)
             await db.execute("DELETE FROM app_settings WHERE key IN ('smtp_host','smtp_to','smtp_from')")
             config.SMTP_HOST = ""
