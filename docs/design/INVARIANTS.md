@@ -415,9 +415,13 @@ main-push gate. **Tests**: `git_panel`, `pyruntime`.
   (10 s) in the inbox, and it widens the quiet window by the time it waited. The gateway does not
   release on a timer while the frame may still run: it waits for the answer while the connection
   lives, and after 20 s sends `sync` barriers (the agent answers in order on the same queue, so a
-  barrier's answer means the close was handled); a dropped connection settles it too (the agent
-  reconnects only after handling every frame of the old one, and refuses those frames). A 10-minute
-  cap with the connection alive but mute is the last resort; by then `KILL_TTL` has refused the frame. Once the frame has been written, turning automatic closing off no longer cancels that
+  barrier's answer means the close was handled). When there is no answer at all (the connection
+  dropped, a timeout, a cancel after the send) the reservation stays until the session exits or the
+  host comes back on a **new** connection that has sent its `hello` (the agent reconnects only after
+  handling every frame of the old one, and refuses those frames). The agent also answers `expired` if
+  the gateway has not acknowledged a heartbeat for more than two heartbeat intervals (the gateway may
+  already have dropped the link). A 10-minute cap is the last resort; by then `KILL_TTL` has refused
+  the frame. Once the frame has been written, turning automatic closing off no longer cancels that
   one close; the agent still re-checks that the session is quiet.
 - The notice never promises a close as a certainty: it says the session *may* be closed after the
   grace period if it stays unused, and only if the host confirms it is idle.

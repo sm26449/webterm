@@ -150,10 +150,13 @@ sit in the agent's inbox after that. Now, after the frame may have left (`still_
   agent 62, answers `ok`). The agent handles frames in order and sends replies on one queue, so a
   barrier's answer arrives after the close's answer: once a barrier is answered, the close has been
   handled;
-- the connection drops (`AgentGone`): settled too. The agent marks the connection dead before it
-  queues the disconnect, refuses its remaining `kill_if_quiet` frames (`expired`), and reconnects
-  only after it has handled every frame of the old connection, so no attach through a newer
-  connection can reach the agent before the old close has run or been refused;
+- the connection drops (`AgentGone`), the send times out or the task is cancelled after the send:
+  no answer at all, so `idlesess` keeps the reservation until the session exits or the host is back
+  on a **new** connection that has sent its `hello` (`_settled_by_new_connection`). The agent marks
+  the connection dead before it queues the disconnect, refuses its remaining `kill_if_quiet` frames
+  (`expired`), and reconnects only after it has handled every frame of the old connection; it also
+  answers `expired` when its last `hb_ack` is older than two heartbeat intervals
+  (`KILL_HB_ACK_MAX`), since the gateway may already have dropped the link;
 - a last bound, `KILL_IF_QUIET_HOLD_MAX` (10 min) with the connection alive but mute: a timeout,
   then the usual "not confirmed" path (audit 504, released after `CLOSE_CONFIRM`). By then the
   agent's own `KILL_TTL` refuses the frame.

@@ -278,11 +278,12 @@ class WS:
     dead = False
 
 
-def op(msg, session=None, fake=None, ver=(3, 4), reaped=None, frame="fresh"):
+def op(msg, session=None, fake=None, ver=(3, 4), reaped=None, frame="fresh", hb_age=0.0):
     """`frame`: "fresh" (conexiunea curentă, primit acum), un număr (primit acum N secunde), "dead"
     (conexiunea marcată moartă de cititor), "stale" (alt ws decât cel curent), None (fără context)."""
     ag = object.__new__(ptyd.Agent)
     ag.ws = WS()
+    ag._last_hb_ack = time.time() - (hb_age or 0.0)
     if frame is None:
         ag._frame_ctx = None
     elif frame == "stale":
@@ -488,6 +489,11 @@ for label, frame in (("frame fără context (vârstă necunoscută)", None),
     cp.kill()
     cp.wait()
 check("KILL_TTL e scurt (≤ 10 s)", 0 < ptyd.KILL_TTL <= 10, ptyd.KILL_TTL)
+for label, hb in (("ultimul hb_ack mai vechi de 2 × heartbeat", ptyd.KILL_HB_ACK_MAX + 5),
+                  ("niciun hb_ack pe conexiune", 10 ** 9)):
+    s = FakeSession()
+    r, calls = op({"op": "kill_if_quiet", "sid": s.sid, "quiet_secs": Q}, s, hb_age=hb)
+    check("review L1: %s → expired, tmux neîntrebat" % label, r.get("code") == "expired" and calls == [], (r, calls))
 seen_q = []
 saved_sar = ptyd.session_activity_reason
 ptyd.session_activity_reason = lambda sess, q, **kw: seen_q.append(q) or "output"

@@ -324,7 +324,8 @@ async def body():
         check("Recheck 4: kill eşuat după armare (AgentGone) → vie, rezervarea PĂSTRATĂ până la confirmare",
               s6 not in src.killed and (await srow(s6))["state"] == "live" and h6.idle_closing is True
               and not await audit_rows(s6, 504), str(st))
-        await asyncio.sleep(1.5)
+        held = await held_until_new_hello(hid, src, h6, 0.5)
+        check("L1: fără răspuns, rezervarea ţine după CLOSE_CONFIRM până la un hello pe o conexiune nouă", held)
         check("…după CLOSE_CONFIRM: rezervarea eliberată, motivul de ieşire resetat, 504 + backoff",
               h6.idle_closing is False and h6.exit_reason == "exited" and len(await audit_rows(s6, 504)) == 1
               and idlesess._backed_off(s6))
@@ -807,6 +808,21 @@ async def rereview_fixes(hid, src, owner, alice):
     check("…iar o salvare reuşită ridică suprascrierea", idlesess._state.get("strict") is None)
 
 
+async def held_until_new_hello(hid, src, hub, confirm):
+    """Review agent 62 (L1): fără niciun răspuns al agentului, rezervarea rămâne şi după CLOSE_CONFIRM, până
+    când hostul revine pe o conexiune NOUĂ cu `hello`; apoi CLOSE_CONFIRM obişnuit. Întoarce True dacă a ţinut."""
+    await asyncio.sleep(confirm + 1.0)
+    held = hub.idle_closing is True
+    fresh_src = FakeSource()
+    fresh_src.hello_seen = True
+    core.sources[hid] = fresh_src
+    try:
+        await asyncio.sleep(confirm + 1.0)
+    finally:
+        core.sources[hid] = src
+    return held
+
+
 class SshLikeSource:
     """O sursă care NU e un agent (SSH / telnet / serial): nu poate închide condiţionat."""
     backend = "pty"
@@ -1207,7 +1223,8 @@ async def agent62_fixes(hid, src, owner, alice):
             # review 4ec916d: frame-ul poate fi pe drum → ataşările rămân refuzate până la confirmare/expirare
             check("Recheck 3: CancelledError %s → re-ridicată, rezervarea PĂSTRATĂ cât rezultatul e necunoscut" % label,
                   got_cancel and hG.idle_closing is True, (got_cancel, dict(rG)))
-            await asyncio.sleep(2.0)
+            held = await held_until_new_hello(hid, src, hG, 0.8)
+            check("L1: anulare după trimitere → rezervarea ţine până la un hello pe o conexiune nouă", held)
             check("…după CLOSE_CONFIRM fără ieşire: rezervarea eliberată, rezultat necunoscut (504 + backoff)",
                   hG.idle_closing is False and hG.exit_reason != "idle"
                   and len(await audit_rows(sG, 504)) == 1 and idlesess._backed_off(sG))
@@ -1334,7 +1351,11 @@ async def recheck4_fixes(hid, src, owner, alice):
             check("Recheck 4: %s după armare → rezervarea PĂSTRATĂ (ataşările refuzate), fără 504 încă" % label,
                   hC.idle_closing is True and hC.exit_reason == "idle" and not await audit_rows(sC, 504)
                   and sC not in src.killed, (str(st), hC.idle_closing))
-            await asyncio.sleep(1.6)
+            if attr == "after_send":
+                held = await held_until_new_hello(hid, src, hC, 0.6)
+                check("L1: %s → rezervarea ţine până la un hello pe o conexiune nouă" % label, held)
+            else:
+                await asyncio.sleep(1.6)            # agentul a răspuns: rezultatul e lămurit, doar confirmarea
             check("Recheck 4: …după CLOSE_CONFIRM fără ieşire → eliberată, 504 + backoff, fără alertă „închisă”",
                   hC.idle_closing is False and hC.exit_reason != "idle" and len(await audit_rows(sC, 504)) == 1
                   and idlesess._backed_off(sC) and not await audit_rows(sC, 200))

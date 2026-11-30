@@ -864,6 +864,9 @@ _QUIET_NONCE_HEX = re.compile(r"[0-9a-f]{16,64}\Z")
 # `expired`, nimic omorât. Gateway-ul ţine rezervarea până la răspuns sau până cade conexiunea (AGENT-62 §3.4);
 # termenul ăsta e jumătatea de la agent: un frame citit nu supravieţuieşte rezervării.
 KILL_TTL = 10.0
+# review agent 62 (L1): legătura trebuie să fie confirmată de gateway de curând (hb_ack). Fără ack de atâta
+# vreme, gateway-ul poate să fi închis deja conexiunea (şi eliberat rezervarea) fără ca noi s-o ştim încă.
+KILL_HB_ACK_MAX = 2 * HEARTBEAT_INTERVAL
 # Formatele folosite de verificarea atomică (`#{e|<:…}`, `#{&&:…}`, `#{W:…}`, `#{L:…}`) le-am verificat
 # pozitiv şi negativ pe 3.4; sub 3.4 nu închidem niciodată automat (doar notificare).
 TMUX_ATOMIC_MIN = (3, 4)
@@ -3834,6 +3837,8 @@ class Agent:
                 age = self._frame_age()
                 if age is None or age > KILL_TTL:
                     return err("expired", "close request too old or from a closed connection")
+                if time.time() - (getattr(self, "_last_hb_ack", 0.0) or 0.0) > KILL_HB_ACK_MAX:
+                    return err("expired", "the gateway has not confirmed the link recently")
                 # fereastra se lărgeşte cu timpul petrecut în inbox: agentul dovedeşte linişte pe o perioadă
                 # cel puţin cât cea cerută, socotită de când a plecat cererea
                 q = float(q) + age

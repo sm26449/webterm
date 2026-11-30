@@ -55,6 +55,9 @@ MAX_ACTIONS = 20                 # notificări + închideri pe sweep (restul la 
 MAX_RECIPIENT_SCAN = 500         # conturi verificate pentru `session.manage` (sesiune fără proprietar)
 MIN_ATTACHED = 600.0             # hub ataşat la sursa curentă de ≥10 min: output-ul din întrerupere a sosit
 CLOSE_CONFIRM = 30.0             # cât aşteptăm `on_exit` după kill (pe un task, nu în sweep)
+# review agent 62 (L1): o închidere fără niciun răspuns de la agent ţine rezervarea până la o conexiune nouă
+# cu `hello` (sau ieşirea sesiunii); acesta e doar plafonul, egal cu cel din core._await_kill_reply
+UNSETTLED_HOLD_MAX = 600.0
 BACKOFF_FAILED = 3600.0          # după un kill eşuat / neconfirmat / o notificare neînregistrată
 BACKOFF_NO_RECIPIENT = 6 * 3600.0
 _CACHE_TTL = 30.0
@@ -449,6 +452,7 @@ async def _close(row, hub, uids: list, now: float, mono: float) -> str:
     hub.idle_closing = True                   # din acest moment ataşările sunt refuzate (api [ws])
     hub.exit_reason = "idle"
     why = ""
+    unsettled = False
     resp: dict = {}
     # ceasurile sweep-ului (injectabile în teste) avansate cu timpul real scurs până la trimitere
     w0, m0 = time.time(), time.monotonic()
@@ -484,7 +488,8 @@ async def _close(row, hub, uids: list, now: float, mono: float) -> str:
             # review 4ec916d: frame-ul poate fi deja pe drum — ataşările rămân refuzate până se lămureşte
             # (ieşire confirmată sau CLOSE_CONFIRM expirat → _unconfirmed eliberează rezervarea)
             try:
-                bgtasks.spawn(_await_exit(row, fresh, hub, uids, now), "idle close after cancel")
+                bgtasks.spawn(_await_exit(row, fresh, hub, uids, now, "cancelled after send", source),
+                              "idle close after cancel")
             except RuntimeError:
                 hub.idle_closing = False
                 if not hub.closed:
@@ -492,6 +497,7 @@ async def _close(row, hub, uids: list, now: float, mono: float) -> str:
         raise
     except Exception as e:                    # noqa: BLE001 — host plecat, timeout: rezultat necunoscut
         why = type(e).__name__ or "error"
+        unsettled = True                      # niciun răspuns al agentului: frame-ul poate fi încă la el
     if why == "cancelled" and not armed["go"]:
         # nimic trimis: ca un „skip" (fără alertă, fără backoff); ataşările nu mai sunt refuzate
         hub.idle_closing = False
@@ -514,7 +520,8 @@ async def _close(row, hub, uids: list, now: float, mono: float) -> str:
         # conexiuni moarte şi reconectează abia după ce le-a tratat pe toate), fie KILL_IF_QUIET_HOLD_MAX a
         # trecut (frame-ul e mai vechi decât KILL_TTL de la agent). Vezi core.AgentConnection._await_kill_reply.
         try:
-            bgtasks.spawn(_await_exit(row, fresh, hub, uids, now, why), "idle close, result unknown")
+            bgtasks.spawn(_await_exit(row, fresh, hub, uids, now, why, source if unsettled else None),
+                          "idle close, result unknown")
         except RuntimeError:
             await _unconfirmed(row, hub, now, why)
         return "failed"
@@ -549,8 +556,24 @@ async def _host_active(row, hub, now: float, notified, detail: str) -> None:
                        host_id=row["host_id"])
 
 
-async def _await_exit(row, fresh, hub, uids: list, now: float, why: str = "") -> None:
-    """Confirmarea: `on_exit` (hub închis) în cel mult CLOSE_CONFIRM secunde; altfel „neconfirmat"."""
+def _settled_by_new_connection(row, old) -> bool:
+    """Hostul are o conexiune NOUĂ, care a trimis deja `hello`: agentul reconectează abia după ce a tratat
+    toate frame-urile conexiunii vechi (şi le refuză pe cele de pe o legătură moartă), deci o închidere
+    trimisă pe cea veche nu mai poate rula după asta."""
+    cur = core.sources.get(row["host_id"])
+    return cur is not None and cur is not old and bool(getattr(cur, "hello_seen", False))
+
+
+async def _await_exit(row, fresh, hub, uids: list, now: float, why: str = "", unsettled_on=None) -> None:
+    """Confirmarea: `on_exit` (hub închis) în cel mult CLOSE_CONFIRM secunde; altfel „neconfirmat".
+    Review agent 62 (L1): cu `unsettled_on` (conexiunea pe care a plecat frame-ul, fără niciun răspuns de la
+    agent: AgentGone, timeout, anulare după trimitere) rezervarea rămâne întâi până se lămureşte — sesiunea
+    a ieşit, hostul a revenit pe o conexiune nouă cu `hello`, sau a trecut KILL_IF_QUIET_HOLD_MAX."""
+    if unsettled_on is not None:
+        t_hold = time.monotonic() + UNSETTLED_HOLD_MAX
+        while (not hub.closed and not _settled_by_new_connection(row, unsettled_on)
+               and time.monotonic() < t_hold):
+            await asyncio.sleep(0.5)
     t_end = time.monotonic() + CLOSE_CONFIRM
     while not hub.closed and time.monotonic() < t_end:
         await asyncio.sleep(0.5)
