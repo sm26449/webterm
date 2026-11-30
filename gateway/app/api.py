@@ -3057,13 +3057,30 @@ async def import_hosts(body: HostImportIn, request: Request, user=Depends(authz.
             parsed.append((i, None))
     is_agent = lambda p: p[1] is not None and p[1].connection_type.strip().lower() == "agent"  # noqa: E731
     order = [p for p in parsed if is_agent(p)] + [p for p in parsed if not is_agent(p)]
+    # Local L4 (verificare finală 3.9.1): o ţintă jump printr-un bastion `require_2fa` cere factor PE
+    # bastion (INV-04, ca la Add host). Rând cu rând, fiecare ţintă pica cu un cod de step-up în
+    # rezultat, fără nicio cerere de factor. Acum bastioanele distincte (pe care contul are
+    # `forward.manage`) se verifică ÎNAINTE de import: refuzul (403, cu `vars.host_id`) nu creează
+    # nimic, iar clientul cere factorul pe fiecare bastion şi reia importul.
+    grants = authz.grants_of(request)
+    vias = set()
+    for _i, r in parsed:
+        if r is not None and r.connection_type.strip().lower() in conntypes.JUMP:
+            try:
+                via = await _resolve_via(r.via_host)
+                await authz.require_on(grants, via, "forward.manage")
+            except (ApiError, HTTPException):
+                continue                          # rândul îşi primeşte codul lui la import
+            vias.add(via)
+    for via in sorted(vias):
+        await stepup.require_host_stepup(via, user)
     results = {}
     created = 0
     for i, r in order:
         try:
             if r is None:
                 raise ApiError(400, "hostcsv.badRow", "a row must be an object of text cells")
-            row, enroll, pw = await _import_row(r, opts, user, authz.grants_of(request))
+            row, enroll, pw = await _import_row(r, opts, user, grants)
         except ApiError as e:
             results[i] = {"index": i, "ok": False, "code": e.code, "vars": e.vars,
                           "skipped": e.code == "hostcsv.duplicate"}

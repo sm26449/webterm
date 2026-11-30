@@ -1,5 +1,5 @@
 import { DragEvent, useEffect, useMemo, useRef, useState } from 'react'
-import { api, errText, Host } from '../lib/api'
+import { api, errText, Host, withStepupEach } from '../lib/api'
 import { useI18n } from '../lib/i18n'
 import { useFocusTrap } from '../lib/useFocusTrap'
 import { csvToRows, CsvRow, importPayload, IMPORT_MAX, previewRows, RowStatus } from '../lib/hostscsv'
@@ -96,10 +96,11 @@ export function HostsCsvImport(props: { onClose: () => void; onImported?: () => 
     setBusy(true); setError('')
     const idx = rows.map((_, i) => i).filter((i) => selected[i])
     try {
-      const r = await api<{ created: number; skipped: number; results: ImportResult[] }>('/api/hosts/import', {
+      // ţintele jump printr-un bastion cu 2FA: serverul cere factorul pe fiecare bastion ÎNAINTE de import
+      const r = await withStepupEach(() => api<{ created: number; skipped: number; results: ImportResult[] }>('/api/hosts/import', {
         method: 'POST',
         body: JSON.stringify({ rows: importPayload(rows, selected), options: { folder, tags, credential_policy: policy } }),
-      })
+      }))
       const byRow: Record<number, ImportResult> = {}
       for (const x of r.results) byRow[idx[x.index]] = x
       setResult({ created: r.created, skipped: r.skipped, byRow })

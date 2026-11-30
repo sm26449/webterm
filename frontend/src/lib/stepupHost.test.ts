@@ -2,7 +2,7 @@
    clientul îl foloseşte înaintea ghicitului din URL / din apelant: o ţintă jump editată poate fi
    refuzată pentru VIA, iar crearea şi testul de conexiune n-au niciun host în URL. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, ApiError, setStepupHandler, stepupHostOf, withFreshFactor, withStepup } from './api'
+import { api, ApiError, setStepupHandler, stepupHostOf, withFreshFactor, withStepup, withStepupEach } from './api'
 
 const refusal = (code: string, hostId?: number) =>
   new ApiError(403, 'step-up', code, hostId === undefined ? {} : { host_id: hostId })
@@ -101,5 +101,36 @@ describe('api(): rute fără host în URL', () => {
       : new Response(JSON.stringify({ ok: true }), { status: 200 }))))
     await api('/api/hosts/9', { method: 'PATCH', body: '{}' })
     expect(asked).toEqual([5])
+  })
+})
+
+describe('withStepupEach: factor pe mai multe hosturi, pe rând (local L4)', () => {
+  it('doi bastioni 2FA → câte un step-up pe fiecare, apoi cererea trece', async () => {
+    const asked: number[] = []
+    setStepupHandler(async (h) => { asked.push(h); return true })
+    let n = 0
+    const fn = vi.fn(async () => {
+      n++
+      if (n === 1) throw refusal('stepup.totp', 4)
+      if (n === 2) throw refusal('stepup.passkey', 6)
+      return 'ok'
+    })
+    await expect(withStepupEach(fn)).resolves.toBe('ok')
+    expect(asked).toEqual([4, 6])
+  })
+  it('acelaşi host refuzat din nou → nu mai întreabă, eroarea trece', async () => {
+    const asked: number[] = []
+    setStepupHandler(async (h) => { asked.push(h); return true })
+    const fn = vi.fn(async () => { throw refusal('stepup.totp', 4) })
+    await expect(withStepupEach(fn)).rejects.toBeInstanceOf(ApiError)
+    expect(asked).toEqual([4])
+  })
+  it('omul renunţă → eroarea trece; un refuz fără host nu cere nimic', async () => {
+    setStepupHandler(async () => false)
+    await expect(withStepupEach(async () => { throw refusal('stepup.totp', 4) })).rejects.toBeInstanceOf(ApiError)
+    const asked: number[] = []
+    setStepupHandler(async (h) => { asked.push(h); return true })
+    await expect(withStepupEach(async () => { throw refusal('stepup.totp') })).rejects.toBeInstanceOf(ApiError)
+    expect(asked).toEqual([])
   })
 })

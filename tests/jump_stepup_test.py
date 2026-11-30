@@ -103,8 +103,19 @@ async def main():
         finally:
             config.OIDC_ENABLED = old_oidc
             await db.execute("UPDATE users SET sso_subject=NULL, totp_enabled=1 WHERE id=?", uid)
+        # verificare finală 3.9.1 (local L4): importul CSV al unei ţinte jump printr-un bastion 2FA
+        csv_row = {"name": "csv-jump", "connection_type": "ssh-jump", "hostname": "10.0.0.31", "port": "22",
+                   "username": "u", "via_host": "bastion-2fa"}
+        r = await c.post("/api/hosts/import", json={"rows": [csv_row]})
+        made = await db.fetchone("SELECT 1 FROM hosts WHERE name='csv-jump'")
+        check("L4: import CSV prin bastion 2FA, fără fereastră → 403 stepup.* cu vars.host_id = bastionul, nimic creat",
+              r.status_code == 403 and _code(r).startswith("stepup.") and _hid(r) == via2 and made is None,
+              r.text[:200])
         r = await c.post(f"/api/hosts/{via2}/stepup", json={"stepup_totp": totp_mod.generate(secret)})
         check("POST /stepup cu TOTP pe via → 200", r.status_code == 200, r.text[:160])
+        r = await c.post("/api/hosts/import", json={"rows": [csv_row]})
+        check("L4: …după step-up pe bastion, importul trece şi rândul e creat",
+              r.status_code == 200 and r.json()["results"][0].get("ok") is True, r.text[:200])
         r = await c.post("/api/hosts", json=jump(via2, "t2"))
         check("…apoi crearea prin via 2FA → 200", r.status_code == 200, r.text[:160])
         r = await c.patch(f"/api/hosts/{t1}", json={"via_host_id": via2})

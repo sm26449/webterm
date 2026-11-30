@@ -526,6 +526,25 @@ export async function withStepup<T>(hostId: number, fn: () => Promise<T>): Promi
   }
 }
 
+/** Local L4 (verificare finală 3.9.1): o cerere care poate cere factorul pe MAI MULTE hosturi, pe rând
+    (importul CSV: câte un bastion 2FA per ţintă jump). Serverul numeşte hostul în fiecare refuz
+    (`vars.host_id`); fiecare host e cerut cel mult o dată, renunţarea opreşte, un refuz fără host sau
+    peste `max` hosturi trece mai departe. Serverul rămâne singurul care decide. */
+export async function withStepupEach<T>(fn: () => Promise<T>, max = 10): Promise<T> {
+  const asked = new Set<number>()
+  for (;;) {
+    try {
+      return await fn()
+    } catch (e) {
+      if (!(e instanceof ApiError) || !isStepupError(e)) throw e
+      const target = stepupHostOf(e.vars, null)
+      if (target === null || asked.has(target) || asked.size >= max) throw e
+      asked.add(target)
+      if (!(await ensureStepup(target, e.code))) throw e
+    }
+  }
+}
+
 /* 3.8, acţiunile Owner pe înregistrări criptate (ştergere, recuperare, retry/discard, retragere de
    destinaţie, rezolvarea unui conflict): serverul cere `stepup.require_fresh_factor(real_factor=True)`
    cu factorul ÎN CORPUL cererii (`stepup_grant` / `stepup_totp`), legat de hostul sesiunii sau de
