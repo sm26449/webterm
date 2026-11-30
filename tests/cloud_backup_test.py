@@ -150,6 +150,66 @@ async def main():
               str(r["value"]) for r in
               await db.fetchall("SELECT value FROM app_settings WHERE key LIKE 'cloud_%'")))
 
+    # ── M3 (verificare finală 3.9.1): un schimb OAuth în zbor nu scrie după deconectare / reconfigurare ──
+    import threading
+    real_exchange = fake.exchange
+
+    async def _race(during, still_allowed=None):
+        """Porneşte un flux, opreşte schimbul cu providerul la mijloc, rulează `during()`, apoi îl
+        lasă să termine. Întoarce (eroare?, refresh token stocat după)."""
+        await cloudbackup.save_config("fake", "cid", "csecret", BK_PASS, 3, False)
+        await cloudbackup._set(cloudbackup.K_REFRESH, "")
+        started, go = threading.Event(), threading.Event()
+
+        def slow_exchange(*a):
+            started.set()
+            go.wait(5)
+            return real_exchange(*a)
+        fake.exchange = slow_exchange
+        try:
+            st_ = (await cloudbackup.authorize_url(1, "w1")).split("state=")[1]
+            args = (1, "code-r", st_, "w1") + ((still_allowed,) if still_allowed is not None else ())
+
+            async def _call():                   # o semnătură greşită pică în task, nu aici
+                return await cloudbackup.finish_authorization(*args)
+            task = asyncio.create_task(_call())
+            for _ in range(500):                 # mărginit: o regresie pică, nu atârnă
+                if started.is_set() or task.done():
+                    break
+                await asyncio.sleep(0.01)
+            if during is not None:
+                await during()
+            go.set()
+            try:
+                await task
+                err = False
+            except cloudbackup.CloudError:
+                err = True
+            except Exception as e:               # noqa: BLE001 — altă eroare ≠ refuzul aşteptat
+                err = repr(e)
+        finally:
+            fake.exchange = real_exchange
+        return err, (await cloudbackup.get_config())["refresh"]
+
+    err, ref = await _race(None)
+    check("M3: control — fără nimic în timpul schimbului, tokenul se scrie", not err and ref == "refresh-code-r")
+    err, ref = await _race(cloudbackup.disconnect)
+    check("M3: deconectare în timpul schimbului cu providerul → refuzat, niciun token scris", err is True and not ref)
+
+    async def _same_client():
+        await cloudbackup.save_config("fake", "cid", "", BK_PASS, 3, False)
+    err, ref = await _race(_same_client)
+    check("M3: reconfigurare (acelaşi client id) în timpul schimbului → refuzat, niciun token scris",
+          err is True and not ref)
+
+    async def _no():
+        return False
+    err, ref = await _race(None, still_allowed=_no)
+    check("M3: dispozitivul scos / dreptul pierdut până la scriere → refuzat, niciun token scris",
+          err is True and not ref)
+    url = await cloudbackup.authorize_url(1, "w1")
+    await cloudbackup.finish_authorization(1, "code-x", url.split("state=")[1], "w1")
+
     # ── invariantul: NU urcăm arhive necriptate ──
     await cloudbackup._set(cloudbackup.K_PASSPHRASE, "")
     try:

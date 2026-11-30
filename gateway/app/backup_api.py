@@ -630,8 +630,16 @@ async def cloud_callback(request: Request, code: str = "", state: str = "", erro
     else:
         try:
             ck = request.cookies.get(security.COOKIE_NAME)
+            uid = user["id"]
+
+            async def still_allowed() -> bool:
+                # M3 (verificare finală 3.9.1): la momentul scrierii, după schimbul lent cu providerul:
+                # dispozitivul care a pornit fluxul încă e valid (nu l-a scos nimeni) şi contul încă
+                # are `backups.manage` — altfel tokenul nu se mai scrie
+                return bool(ck) and await security.session_valid(ck) \
+                    and "backups.manage" in (await authz.grants_for_user(uid)).global_perms
             provider = await cloudbackup.finish_authorization(
-                user["id"], code, state, security.sha256_hex(ck) if ck else "")
+                user["id"], code, state, security.sha256_hex(ck) if ck else "", still_allowed)
             msg = ""
         except cloudbackup.CloudError as e:
             msg = str(e)

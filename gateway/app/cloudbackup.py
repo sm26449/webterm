@@ -396,6 +396,12 @@ async def save_config(provider: str, client_id: str, client_secret: str,
         raise CloudError("provider necunoscut")
     if len(passphrase) < 8:
         raise CloudError("the encryption passphrase must be at least 8 characters")
+    async with DEST_LOCK:                  # M3: aceeaşi secţiune cu scrierea finală a unui flux OAuth
+        await _save_config_locked(provider, client_id, client_secret, passphrase, keep, include_transcripts)
+
+
+async def _save_config_locked(provider: str, client_id: str, client_secret: str,
+                              passphrase: str, keep: int, include_transcripts: bool) -> None:
     drop_pending_states()                  # L6: reconfigurare = autorizările în aşteptare nu mai valorează
     prev = await get_config()
     if _is_direct(prev["provider"]):
@@ -426,6 +432,14 @@ async def save_config_direct(kind: str, host: str, port: int, user: str, path: s
         raise CloudError("the encryption passphrase must be at least 8 characters")
     if not host.strip() or not user.strip():
         raise CloudError("host and user are required")
+    async with DEST_LOCK:                  # M3
+        await _save_direct_locked(kind, host, port, user, path, ssh_key, password, hostkey, ca,
+                                  passphrase, keep, include_transcripts)
+
+
+async def _save_direct_locked(kind: str, host: str, port: int, user: str, path: str,
+                              ssh_key: str, password: str, hostkey: str, ca: str,
+                              passphrase: str, keep: int, include_transcripts: bool) -> None:
     drop_pending_states()                  # L6
     # Lot 3 (raport de securitate 2026-11): secretul şi pinul aparţin destinaţiei pentru care au
     # fost salvate. Gol = „păstrează" era corect pe ACEEAŞI destinaţie; mutată pe alt server, parola
@@ -505,13 +519,14 @@ async def disconnect() -> None:
     """OAuth: uită autorizarea (tokenul), păstrează client id/secret ca să te poți reconecta.
     Direct (sftp/ftps): nu există „token” de uitat — şterge toată destinaţia, inclusiv credenţialele
     (cheie SSH / parolă) şi ancora de încredere (host-key / CA), şi resetează providerul."""
-    drop_pending_states()                  # L6: o filă OAuth veche nu mai poate relega destinaţia
-    if _is_direct(await _get(K_PROVIDER)):
-        await _set(K_PROVIDER, "")
-    await _wipe_direct()                   # mereu: şi resturile unei destinaţii directe de dinainte
-    await _set(K_REFRESH, "")
-    await _set(K_ACCOUNT, "")
-    await _set(K_FOLDER, "")
+    async with DEST_LOCK:                  # M3: un schimb OAuth în zbor nu mai scrie după noi
+        drop_pending_states()              # L6: o filă OAuth veche nu mai poate relega destinaţia
+        if _is_direct(await _get(K_PROVIDER)):
+            await _set(K_PROVIDER, "")
+        await _wipe_direct()               # mereu: şi resturile unei destinaţii directe de dinainte
+        await _set(K_REFRESH, "")
+        await _set(K_ACCOUNT, "")
+        await _set(K_FOLDER, "")
 
 
 # ── flux OAuth ─────────────────────────────────────────────────────────────────
@@ -524,6 +539,14 @@ async def disconnect() -> None:
 _states: dict = {}
 _STATE_TTL = 600
 
+# M3 (verificare finală 3.9.1): `state`-ul e scos din dicţionar la începutul callback-ului, iar
+# schimbul cu providerul (I/O lent) vine după. O deconectare sau o reconfigurare făcută între timp
+# golea `_states` şi câmpurile, raporta succes — şi schimbul în zbor scria apoi tokenul. Acum:
+# fiecare deconectare / reconfigurare avansează generaţia destinaţiei, iar scrierea finală a
+# fluxului se face sub ACELAŞI lock, doar dacă generaţia e încă cea de la pornirea fluxului.
+DEST_LOCK = asyncio.Lock()
+_dest_gen = 0
+
 
 def _sweep_states(now: float) -> None:
     for s, v in list(_states.items()):
@@ -532,7 +555,10 @@ def _sweep_states(now: float) -> None:
 
 
 def drop_pending_states() -> None:
+    """Toate autorizările în aşteptare (şi cele în zbor, prin generaţie) nu mai valorează."""
+    global _dest_gen
     _states.clear()
+    _dest_gen += 1
 
 
 async def authorize_url(user_id: int, web_hash: str = "") -> str:
@@ -543,14 +569,17 @@ async def authorize_url(user_id: int, web_hash: str = "") -> str:
     now = time.time()
     _sweep_states(now)
     state = security.new_token()
-    _states[state] = (user_id, now + _STATE_TTL, web_hash, (c["provider"], c["client_id"]))
+    _states[state] = (user_id, now + _STATE_TTL, web_hash, (c["provider"], c["client_id"]), _dest_gen)
     return p.authorize_url(c["client_id"], redirect_uri(), state)
 
 
-async def finish_authorization(user_id: int, code: str, state: str, web_hash: str = "") -> str:
+async def finish_authorization(user_id: int, code: str, state: str, web_hash: str = "",
+                               still_allowed=None) -> str:
     """Schimbă `code` pe refresh token. `state` e legat de userul care a pornit fluxul —
     fără el, un link fabricat ar putea lega contul TĂU de Drive-ul altcuiva — şi (L6) de browserul
-    care l-a cerut şi de configuraţia de atunci."""
+    care l-a cerut şi de configuraţia de atunci. M3: scrierea finală, sub `DEST_LOCK`, doar dacă nicio
+    deconectare / reconfigurare n-a avut loc de la pornirea fluxului şi `still_allowed()` (sesiunea
+    web care l-a pornit + dreptul `backups.manage`, verificate de rută) încă e adevărat."""
     owner = _states.pop(state, None)
     if not owner or owner[0] != user_id or owner[1] < time.time() \
             or not owner[2] or not security.tokens_equal(owner[2], web_hash or ""):
@@ -558,15 +587,26 @@ async def finish_authorization(user_id: int, code: str, state: str, web_hash: st
     c = await get_config()
     if (c["provider"], c["client_id"]) != owner[3]:
         raise CloudError("authorization expired or invalid — connect again")
+    gen = owner[4] if len(owner) > 4 else None
+    if gen != _dest_gen:
+        raise CloudError("authorization expired or invalid — connect again")
     p = PROVIDERS[c["provider"]]
     tok = await _to_thread(p.exchange, c["client_id"], c["client_secret"], code, redirect_uri())
-    await _set(K_REFRESH, security.encrypt_secret(tok["refresh"]))
     access = tok["access"] or await _to_thread(p.refresh, c["client_id"], c["client_secret"],
                                                tok["refresh"])
     try:
-        await _set(K_ACCOUNT, await _to_thread(p.account, access))
+        account = await _to_thread(p.account, access)
     except CloudError:
-        pass                                # contul e doar cosmetic în UI
+        account = None                      # contul e doar cosmetic în UI
+    async with DEST_LOCK:
+        # tot I/O-ul cu providerul s-a terminat; de aici până la scriere nimic nu poate interveni
+        c2 = await get_config()
+        if gen != _dest_gen or (c2["provider"], c2["client_id"]) != owner[3] \
+                or (still_allowed is not None and not await still_allowed()):
+            raise CloudError("authorization expired or invalid — connect again")
+        await _set(K_REFRESH, security.encrypt_secret(tok["refresh"]))
+        if account is not None:
+            await _set(K_ACCOUNT, account)
     return c["provider"]
 
 
