@@ -841,7 +841,7 @@ async def still_ok_send_path():
 
     def conn():
         c = object.__new__(core.AgentConnection)
-        c.agent_version, c._req_id, c._pending = 62, 0, {}
+        c.agent_version, c._req_id, c._pending, c.host_id = 62, 0, {}, 1
         c.caps = frozenset({core.CAP_KILL_IF_QUIET})
         c._send_lock = asyncio.Lock()
         c.ws = WS(c)
@@ -977,6 +977,51 @@ async def still_ok_send_path():
     finally:
         core.KILL_IF_QUIET_REPLY_WAIT = saved_rw
         core.AgentConnection.request = saved_req
+    # review agent 62, M1: send_bytes care atârnă (frame poate deja în buffer) → NU AgentGone imediat;
+    # barierele `sync` lămuresc rezultatul, rezervarea rămâne cât e necunoscut
+    saved_sw, saved_rw2, saved_req2 = core.KILL_IF_QUIET_SEND_WAIT, core.KILL_IF_QUIET_REPLY_WAIT, \
+        core.AgentConnection.request
+    core.KILL_IF_QUIET_SEND_WAIT, core.KILL_IF_QUIET_REPLY_WAIT = 0.05, 0.05
+
+    async def fast_request2(self, op, timeout=20.0, **fields):
+        return await saved_req2(self, op, timeout=min(timeout, 0.1), **fields)
+    core.AgentConnection.request = fast_request2
+    try:
+        c = conn()
+
+        class HangWS(WS):
+            """primul frame (kill) „rămâne" în transport: send_bytes nu se termină; agentul îl tratează totuşi
+            şi răspunde, iar răspunsul soseşte înaintea celui la barieră"""
+            def __init__(self, conn):
+                super().__init__(conn)
+                self.kill_id = None
+
+            async def send_bytes(self, b):
+                self.sent.append(b)
+                msg = _json.loads(b[len(core.FRAME_CTRL):])
+                if msg["op"] == "kill_if_quiet":
+                    self.kill_id = msg["id"]
+                    await asyncio.sleep(3600)
+                f = self.conn._pending.get(self.kill_id)
+                if f is not None and not f.done():
+                    f.set_result({"ok": False, "code": "active", "msg": "tmux activity", "id": self.kill_id})
+                self.conn._pending[msg["id"]].set_result({"ok": True, "id": msg["id"]})
+        c.ws = HangWS(c)
+
+        async def _sc2(obj):
+            await c.ws.send_bytes(core.FRAME_CTRL + _json.dumps(obj).encode())
+        c.send_ctrl = _sc2
+        try:
+            r = await asyncio.wait_for(c.kill_if_quiet("a" * 32, 3 * DAY, still_ok=lambda: True), 5)
+            gone = False
+        except core.AgentGone:
+            r, gone = None, True
+        ops = [_json.loads(b[len(core.FRAME_CTRL):])["op"] for b in c.ws.sent]
+        check("review M1: send_bytes care atârnă → fără AgentGone; bariera aduce rezultatul real",
+              not gone and r and r.get("code") == "active" and "sync" in ops, (gone, r, ops))
+    finally:
+        core.KILL_IF_QUIET_SEND_WAIT, core.KILL_IF_QUIET_REPLY_WAIT = saved_sw, saved_rw2
+        core.AgentConnection.request = saved_req2
     check("3.9.2: HOLD_MAX (600 s) acoperă KILL_TTL-ul agentului de multe ori, iar `expired` nu omoară nimic",
           core.KILL_IF_QUIET_HOLD_MAX >= 60 * 10 and "expired" in idlesess._DEFINITE_NO_KILL)
 

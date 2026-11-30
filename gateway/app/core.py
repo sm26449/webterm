@@ -2854,7 +2854,8 @@ class AgentConnection(SessionSource):
         nu mai anulează ACEA închidere (agentul tot re-verifică liniştea).
 
         Recheck 3, Medium 7: aşteptarea lock-ului are termen (KILL_IF_QUIET_LOCK_WAIT) → `cancelled`, nimic
-        trimis; trimiterea are termen (KILL_IF_QUIET_SEND_WAIT) → AgentGone (poate a plecat: necunoscut)."""
+        trimis; o trimitere care nu se termină în KILL_IF_QUIET_SEND_WAIT e un rezultat necunoscut, lămurit de
+        `_await_kill_reply` (bariere `sync` / căderea legăturii), nu un AgentGone imediat (review agent 62, M1)."""
         if not self.can_kill_if_quiet():
             return {"ok": False, "code": "unsupported"}
         self._req_id += 1
@@ -2877,6 +2878,12 @@ class AgentConnection(SessionSource):
                     return {"ok": False, "code": "cancelled"}
                 try:
                     await asyncio.wait_for(self.ws.send_bytes(frame), KILL_IF_QUIET_SEND_WAIT)
+                except asyncio.TimeoutError:
+                    # review agent 62 (M1): frame-ul poate fi deja în buffer-ul transportului — rezultat
+                    # NECUNOSCUT, nu „agent plecat". Rezervarea rămâne; barierele `sync` (sau căderea
+                    # legăturii) îl lămuresc în _await_kill_reply (INV-13).
+                    log.info("host %s: kill_if_quiet send did not finish in %.0fs; waiting for the result",
+                             self.host_id, KILL_IF_QUIET_SEND_WAIT)
                 except Exception:
                     raise AgentGone()
             finally:
