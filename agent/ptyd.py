@@ -2457,6 +2457,7 @@ _NET_SIIT = ipaddress.ip_network("::ffff:0:0:0/96")
 _NET_THIS = ipaddress.ip_network("0.0.0.0/8")
 _NET_BROADCAST = ipaddress.ip_address("255.255.255.255")
 _NET_ALWAYS = ("broadcast", "link_local", "metadata", "unspecified", "multicast")
+_NET_DOTTED = re.compile(r"[0-9]+(?:\.[0-9]+){3}\Z")
 
 
 def _net_embedded(ip):
@@ -2510,6 +2511,14 @@ def net_classify_ip(ip):
 def net_parse_ip(text):
     """(ip, necanonic) ca le înţelege getaddrinfo din glibc (şi formele inet_aton); (None, False) = nume."""
     h = text.strip().strip("[]")
+    # review agent 62 (L7): `ipaddress` din Python 3.6-3.9.4 citeşte `010.0.0.1` ZECIMAL (10.0.0.1), iar
+    # glibc (getaddrinfo / inet_aton) îl citeşte OCTAL (8.0.0.1): forma cu zero în faţă e necanonică, ca pe
+    # gateway (unde ipaddress nou o refuză), înainte ca ipaddress să apuce s-o accepte
+    if _NET_DOTTED.match(h) and any(len(o) > 1 and o[0] == "0" for o in h.split(".")):
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(h)), True
+        except (OSError, ValueError):
+            return None, False
     try:
         return ipaddress.ip_address(h), False
     except ValueError:
