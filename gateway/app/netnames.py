@@ -107,20 +107,28 @@ def _embedded(ip) -> list:
 
 def classify_ip(ip) -> str:
     """'' = o adresă obişnuită; altfel clasa: metadata, link_local, unspecified, multicast,
-    broadcast, loopback. Clasa adresei ascunse contează la fel ca a celei vizibile."""
+    broadcast, loopback. Clasa adresei ascunse contează la fel ca a celei vizibile.
+    Local L1 (verificare finală 3.9.1): o adresă IPv6 poate avea MAI MULTE citiri IPv4 (NAT64 local-use
+    cu aşezare ambiguă, Teredo server + client). Se întorcea clasa primei citiri: un loopback citit
+    întâi (permis la un forward) ascundea un link-local / metadate citit al doilea. Acum se cântăresc
+    toate citirile şi câştigă clasa cea mai strictă, în aceeaşi ordine ca înainte."""
+    found = set()
     for c in _embedded(ip):
         if c == _BROADCAST:
-            return "broadcast"
-        if c.is_link_local:                  # inclusiv 169.254.169.254 (clasa istorică din MQTT §10.4)
-            return "link_local"
-        if c in _METADATA_IPS:
-            return "metadata"
-        if c.is_unspecified or (c.version == 4 and c in _THIS_NET):
-            return "unspecified"
-        if c.is_multicast:
-            return "multicast"
-        if c.is_loopback:
-            return "loopback"
+            found.add("broadcast")
+        elif c.is_link_local:                # inclusiv 169.254.169.254 (clasa istorică din MQTT §10.4)
+            found.add("link_local")
+        elif c in _METADATA_IPS:
+            found.add("metadata")
+        elif c.is_unspecified or (c.version == 4 and c in _THIS_NET):
+            found.add("unspecified")
+        elif c.is_multicast:
+            found.add("multicast")
+        elif c.is_loopback:
+            found.add("loopback")
+    for cls in ("broadcast", "link_local", "metadata", "unspecified", "multicast", "loopback"):
+        if cls in found:
+            return cls
     return ""
 
 

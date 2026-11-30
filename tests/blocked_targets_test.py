@@ -74,6 +74,12 @@ async def main():
               netnames.classify_ip(ipaddress.ip_address(h)))
     check("L5: …ambiguu (ambele aşezări nenule, una spre metadate) → refuzat",
           netnames.blocked_target("64:ff9b:1:c000:2:2100:a9fe:a9fe"))
+    # verificare finală 3.9.1 (local L1): două citiri IPv4, prima loopback (permis la un forward), a doua
+    # link-local / metadate — clasa cea mai strictă câştigă
+    for h in ("64:ff9b:1:a9fe:a9:fe00:7f00:1", "2001:0:7f00:1::5601:5601"):
+        check("L1: blocked_target(%r) — loopback citit întâi nu ascunde metadatele" % h,
+              netnames.blocked_target(h) and netnames.classify_ip(ipaddress.ip_address(h)) == "link_local",
+              netnames.classify_ip(ipaddress.ip_address(h)))
     check("direct: loopback refuzat (dial al gateway-ului)", netnames.blocked_target("127.0.0.1", direct=True)
           and netnames.blocked_target("::ffff:127.0.0.1", direct=True) and netnames.blocked_target("127.1", direct=True))
     os.environ["WEBTERM_ALLOW_LOOPBACK_TARGETS"] = "1"
