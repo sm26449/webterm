@@ -360,7 +360,7 @@ main-push gate. **Tests**: `git_panel`, `pyruntime`.
   continuous clock since the session started (checked at the start and again right before the final
   tmux command), or a tmux timestamp lies in the future (tmux epochs can no longer be trusted). The
   margin covers twice the 30 s tolerance plus 5 s (offset −30 s when tmux stamped the activity and
-  +30 s at the check), so an undetected jump cannot hide activity inside the window. Anything it cannot check is a refusal, and the whole check has a 6 s budget.
+  +30 s at the check), so an undetected jump cannot hide activity inside the window. Anything it cannot check is a refusal. Every tmux command of the operation, including the cleanup after the decision, gets at most what is left of one 6 s budget (and at most 3 s each); with no budget left the cleanup is skipped (the stale value is an old nonce, never proof), so one close blocks the agent's loop for at most about 6 s.
 - Only **tmux** sessions can be closed automatically. A direct-PTY session (no tmux) is always
   refused (`active`, "not a tmux session: cannot close atomically"): its child can write from another
   process between the last check and the signal, and nothing ties the check to the kill. It gets the

@@ -609,6 +609,18 @@ finally:
         os.kill(gpid, signal.SIGKILL)
     except OSError:
         pass
+# review L3: TOATE comenzile tmux ale op-ului, inclusiv curăţenia de după decizie, stau în buget
+saved_b3 = ptyd.QUIET_BUDGET
+try:
+    ptyd.QUIET_BUDGET = 0.5
+    s = FakeSession()
+    f = FakeTmux()
+    r, calls = op({"op": "kill_if_quiet", "sid": s.sid, "quiet_secs": Q}, s, f)
+    check("review L3: buget 0.5 s → niciun timeout tmux peste el (nici la ştergerea opţiunii)",
+          r.get("ok") is True and calls[-1][:2] == ("set-option", "-gu")
+          and all(t is not None and t <= 0.5 for t in f.timeouts), list(zip([c[0] for c in calls], f.timeouts)))
+finally:
+    ptyd.QUIET_BUDGET = saved_b3
 # Recheck 2, Medium 5: buget TOTAL
 saved_b = ptyd.QUIET_BUDGET
 try:

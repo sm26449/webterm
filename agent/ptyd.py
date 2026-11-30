@@ -1043,10 +1043,12 @@ def _quiet_proof(deadline, opt, nonce):
     return r.returncode == 0 and r.stdout.strip() == nonce.encode("ascii")
 
 
-def _quiet_unset(opt):
-    """Curăţenie best-effort a opţiunii-dovadă (fără buget: op-ul s-a terminat oricum)."""
+def _quiet_unset(deadline, opt):
+    """Curăţenie best-effort a opţiunii-dovadă, ÎN bugetul op-ului (review agent 62, L3: loop-ul e
+    single-threaded, deci şi curăţenia contează la blocare). Fără buget rămas o lăsăm: valoarea e un nonce
+    vechi, care nu poate trece drept dovadă, iar încercarea următoare o şterge înainte de if-shell."""
     try:
-        tmux_cmd("set-option", "-gu", opt, timeout=QUIET_TMUX_TIMEOUT)
+        _quiet_tmux(deadline, "set-option", "-gu", opt)
     except (OSError, subprocess.TimeoutExpired):
         pass
 
@@ -1121,7 +1123,7 @@ def tmux_kill_if_quiet(s, quiet_secs, deadline, now_wall=None, now_steady=None):
         except (OSError, subprocess.TimeoutExpired, ValueError):
             return "kill_failed", "tmux did not answer"
     finally:
-        _quiet_unset(opt)
+        _quiet_unset(deadline, opt)
     if rh.returncode == 0:
         if proved:
             # ramura kill a rulat, dar sesiunea e încă acolo: kill-ul a eşuat → neconfirmat, fără semnal
