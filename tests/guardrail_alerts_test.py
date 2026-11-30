@@ -286,8 +286,13 @@ async def main():
             pass
         def send_message(self, m):
             pass
-    orig_smtp, orig_ssl = smtplib.SMTP, smtplib.SMTP_SSL
-    smtplib.SMTP, smtplib.SMTP_SSL = _Fake("plain"), _Fake("ssl")
+    # local L5: trimiterea trece prin clasele cu poarta netnames (subclase SMTP / SMTP_SSL)
+    # (smtplib = doar pentru verificarea „fără fix", codul de dinainte de L5)
+    smtp_mod, names = ((email_alerts, ("_CheckedSMTP", "_CheckedSMTPS")) if hasattr(email_alerts, "_CheckedSMTP")
+                       else (smtplib, ("SMTP", "SMTP_SSL")))
+    orig_smtp, orig_ssl = getattr(smtp_mod, names[0]), getattr(smtp_mod, names[1])
+    setattr(smtp_mod, names[0], _Fake("plain"))
+    setattr(smtp_mod, names[1], _Fake("ssl"))
     try:
         base = {"host": "mx", "user": "", "password": "", "from": "a@b", "to": "c@d", "starttls": True}
         email_alerts._send_blocking(dict(base, port=465), "s", "b")
@@ -297,7 +302,41 @@ async def main():
         email_alerts._send_blocking(dict(base, port=587), "s", "b")
         check("port 587 → SMTP + STARTTLS (neschimbat)", used == [("plain", 587, False), ("starttls",)], str(used))
     finally:
-        smtplib.SMTP, smtplib.SMTP_SSL = orig_smtp, orig_ssl
+        setattr(smtp_mod, names[0], orig_smtp)
+        setattr(smtp_mod, names[1], orig_ssl)
+
+    # ── verificare finală 3.9.1, local L5: webhook-ul şi SMTP-ul trec prin clasificatorul comun ──
+    import socket as _socket
+    real_gai, real_cc = _socket.getaddrinfo, _socket.create_connection
+    dialed = []
+
+    def _gai(host, port, *a, **k):
+        if host in ("hooks.evil.example", "mail.evil.example"):
+            return [(_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("169.254.169.254", port or 80))]
+        return real_gai(host, port, *a, **k)
+
+    def _cc(addr, *a, **k):
+        dialed.append(addr)
+        raise OSError("test: no network")
+    _socket.getaddrinfo, _socket.create_connection = _gai, _cc
+    try:
+        try:
+            email_alerts._post_webhook("http://hooks.evil.example/x", "s", "b")
+            refused = False
+        except OSError as e:
+            refused = "refused" in str(e)
+        check("L5: webhook al cărui nume se rezolvă la metadate → refuzat la trimitere, fără conexiune",
+              refused and dialed == [], (refused, dialed))
+        try:
+            email_alerts._send_blocking({"host": "mail.evil.example", "port": 25, "user": "", "password": "",
+                                         "from": "a@b", "to": "c@d", "starttls": False}, "s", "b")
+            refused = False
+        except OSError as e:
+            refused = "refused" in str(e)
+        check("L5: server SMTP al cărui nume se rezolvă la metadate → refuzat la trimitere, fără conexiune",
+              refused and dialed == [], (refused, dialed))
+    finally:
+        _socket.getaddrinfo, _socket.create_connection = real_gai, real_cc
 
     posted = []
     orig_post = email_alerts._post_webhook
@@ -313,6 +352,17 @@ async def main():
             r = await c.post("/api/settings/webhook/test")
             check("test webhook fără URL → 400 cu cod", r.status_code == 400
                   and r.headers.get("x-webterm-error") == "settings.webhookSendFailed", r.text[:80])
+            # local L5: la salvare, acelaşi clasificator ca hosturile (forme ascunse / necanonice incluse)
+            for wh in ("http://0xa9fea9fe/x", "http://[::ffff:a9fe:a9fe]/x", "http://100.100.100.200/x"):
+                r = await c.post("/api/settings/smtp", json={"webhook": wh, "current_password": "parolabuna1"})
+                check("L5: webhook %s → 400 settings.webhookBlocked" % wh,
+                      r.status_code == 400 and r.headers.get("x-webterm-error") == "settings.webhookBlocked",
+                      r.text[:100])
+            for sh in ("0xa9fea9fe", "fe80::1", "100.100.100.200"):
+                r = await c.post("/api/settings/smtp", json={"host": sh, "current_password": "parolabuna1"})
+                check("L5: SMTP %s → 400 settings.smtpBlocked" % sh,
+                      r.status_code == 400 and r.headers.get("x-webterm-error") == "settings.smtpBlocked",
+                      r.text[:100])
             await db.set_setting("alert_webhook", "https://hooks.example/x")
             r = await c.post("/api/settings/webhook/test")
             check("test webhook cu URL → 200 şi POST pe URL", r.status_code == 200

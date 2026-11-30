@@ -203,3 +203,31 @@ def blocked_target(host, direct: bool = False) -> bool:
     Rezidual cunoscut: ţintele rezolvate de AGENT (forward, *-jump) cu un NUME care rezolvă intern
     la metadate nu pot fi verificate aici — cere ca agentul să refuze la `fwd_open` (agent nou)."""
     return bool(target_refused(host, direct))
+
+
+def create_checked_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+    """`socket.create_connection` pentru destinaţiile pe care gateway-ul le contactează singur în afară
+    (webhook-ul de alerte, serverul SMTP — local L5, verificare finală 3.9.1). Numele se rezolvă AICI,
+    fiecare adresă rezultată trece prin `blocked_ip`, iar conexiunea merge la adresa verificată (fără
+    a doua rezolvare: un DNS care se schimbă între verificare şi conectare nu ocoleşte poarta). Orice
+    adresă interzisă printre rezultate = refuz (fail-closed). Loopback-ul rămâne permis (un releu SMTP
+    local e legitim), ca la verificarea din Setări."""
+    host, port = address[0], address[1]
+    why = target_refused(host)
+    if why:
+        raise OSError("destination refused (%s)" % why)
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addrs = []
+    for family, _t, _p, _c, sa in infos:
+        ip = ipaddress.ip_address(str(sa[0]).split("%", 1)[0])
+        if blocked_ip(ip):
+            raise OSError("destination refused (%s resolves to a blocked address)" % host)
+        addrs.append((family, sa))
+    err = OSError("no address for %s" % host)
+    for _family, sa in addrs:
+        try:
+            return socket.create_connection((sa[0], sa[1]), timeout, source_address)
+        except OSError as e:
+            err = e
+    raise err
+

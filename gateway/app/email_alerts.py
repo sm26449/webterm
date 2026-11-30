@@ -7,13 +7,15 @@ blocat, sau un login reușit de pe un IP nevăzut până acum.
 """
 
 import asyncio
+import http.client
 import logging
 import smtplib
 import ssl
 import time
+import urllib.request
 from email.message import EmailMessage
 
-from . import alert_history, config, db, mqttqueue
+from . import alert_history, config, db, mqttqueue, netnames
 
 log = logging.getLogger("webterm")
 
@@ -66,13 +68,55 @@ async def alert_status() -> dict:
     return out
 
 
+class _CheckedSMTP(smtplib.SMTP):
+    """SMTP care se conectează doar prin `netnames.create_checked_connection` (local L5): numele
+    serverului se verifică la FIECARE trimitere, pe adresele în care se rezolvă — nu doar textul
+    salvat în Setări. `_host` rămâne numele, deci STARTTLS verifică certificatul pe nume."""
+
+    def _get_socket(self, host, port, timeout):
+        if timeout is not None and not timeout:
+            raise ValueError("Non-blocking socket (timeout=0) is not supported")
+        return netnames.create_checked_connection((host, port), timeout, self.source_address)
+
+
+class _CheckedSMTPS(smtplib.SMTP_SSL, _CheckedSMTP):
+    """SMTPS (465): `SMTP_SSL._get_socket` cere socketul de la `_CheckedSMTP` (MRO), apoi îl
+    împachetează TLS cu numele serverului."""
+
+
+class _CheckedHTTP(http.client.HTTPConnection):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = netnames.create_checked_connection
+
+
+class _CheckedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = netnames.create_checked_connection
+
+
+class _CheckedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_CheckedHTTP, req)
+
+
+class _CheckedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_CheckedHTTPS, req, context=self._context)
+
+
+def _checked_http_opener():
+    """urllib cu aceeaşi poartă la conectare (şi la redirecturi: fiecare conexiune nouă trece pe aici)."""
+    return urllib.request.build_opener(_CheckedHTTPHandler, _CheckedHTTPSHandler)
+
+
 def _post_webhook(url: str, subject: str, body: str) -> None:
     """Aceleaşi alerte, pe un webhook (Slack / Discord / Teams / orice endpoint).
     Emailul e potrivit pentru arhivă, dar prost pentru reacţie: la un lockout sau la o
     flotă care cade vrei un ping în chat. Payload compatibil cu Slack/Discord (`text` +
     `content`), plus câmpuri proprii pentru cine parsează JSON."""
     import json as _json
-    import urllib.request
     payload = _json.dumps({
         "text": "[EverShell] %s\n%s" % (subject, body),      # Slack / Mattermost
         "content": "**[EverShell] %s**\n%s" % (subject, body),  # Discord
@@ -84,7 +128,7 @@ def _post_webhook(url: str, subject: str, body: str) -> None:
         raise ValueError("webhook URL must be http(s)")
     req = urllib.request.Request(url, data=payload, method="POST", headers={  # noqa: S310 — schemă validată mai sus
         "Content-Type": "application/json", "User-Agent": "EverShell"})
-    with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310
+    with _checked_http_opener().open(req, timeout=10) as r:  # noqa: S310 — poartă netnames la conectare
         r.read(2048)
 
 
@@ -135,13 +179,13 @@ def _send_blocking(cfg: dict, subject: str, body: str) -> None:
     # aştepta acolo un banner în clar şi expira tăcut. Îl tratăm separat, cu acelaşi context care
     # verifică certificatul; pe orice alt port rămâne SMTP + STARTTLS opţional (3.5.2).
     if int(cfg["port"]) == 465:
-        with smtplib.SMTP_SSL(cfg["host"], 465, timeout=15,
-                              context=ssl.create_default_context()) as s:
+        with _CheckedSMTPS(cfg["host"], 465, timeout=15,
+                           context=ssl.create_default_context()) as s:
             if cfg["user"]:
                 s.login(cfg["user"], cfg["password"])
             s.send_message(msg)
         return
-    with smtplib.SMTP(cfg["host"], cfg["port"], timeout=15) as s:
+    with _CheckedSMTP(cfg["host"], cfg["port"], timeout=15) as s:
         if cfg["starttls"]:
             # M2: context care VERIFICĂ certificatul serverului (hostname + CA). Fără el,
             # starttls() nu autentifică peer-ul → un MITM pe rețea putea intercepta

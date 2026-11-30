@@ -28,7 +28,7 @@ from . import webauthn_api
 from . import (accounts, alert_history, audit, authz, backup, certmon, cmdguard, config,
                agentca, agentgate, core, db, edgeguard, edgelists, edgemtls, email_alerts, errors, fserrors, health, healthcmd, hostcmd, hostmodel, idlesess, push,
                pyruntime, replay, scim, security, sessctl, shares, conntypes, fwddomain, signing, ssomap,
-               stepup, syshealth, totp, txhub, txstore, updatecheck, watermark)
+               netnames, stepup, syshealth, totp, txhub, txstore, updatecheck, watermark)
 
 log = logging.getLogger("webterm")
 # Garda de la nivel de router (3.6, fail-closed): o rută care nu-şi declară permisiunea
@@ -2474,8 +2474,9 @@ async def save_smtp(body: SmtpIn, request: Request, user=Depends(authz.perm('set
         if u.scheme not in ("http", "https"):
             raise ApiError(400, "settings.webhookScheme",
                            "the webhook must be an http:// or https:// URL")
-        if (u.hostname or "").strip("[]") in ("169.254.169.254", "metadata.google.internal",
-                                              "fd00:ec2::254"):
+        # local L5 (verificare finală 3.9.1): acelaşi clasificator ca hosturile şi forward-urile
+        # (netnames), nu o listă proprie de trei adrese; la trimitere se verifică şi adresele rezolvate
+        if netnames.target_refused(u.hostname or ""):
             raise ApiError(400, "settings.webhookBlocked",
                            "that address is the cloud metadata service, not a chat webhook")
     # Aceeaşi poartă ca la webhook, altfel asimetria e greu de apărat: acolo blocăm adresa
@@ -2483,7 +2484,7 @@ async def save_smtp(body: SmtpIn, request: Request, user=Depends(authz.perm('set
     # comandă — un scaner de porturi din interiorul reţelei. Reţelele private rămân permise
     # (un Postfix în LAN e legitim la un produs self-hosted); blocăm doar metadatele cloud.
     sh = body.host.strip()
-    if sh.strip("[]").lower() in ("169.254.169.254", "metadata.google.internal", "fd00:ec2::254"):
+    if netnames.target_refused(sh):
         raise ApiError(400, "settings.smtpBlocked",
                        "that address is the cloud metadata service, not an SMTP server")
     # Auditul intern (2026-09-23): DOAR webhook-ul cerea re-autentificare — dar serverul SMTP e
