@@ -58,7 +58,7 @@ Python 3.6 stdlib (`ipaddress`, `socket.inet_aton`):
 lookup. One refused address among the results refuses the whole request (fail closed, as
 `netnames.create_checked_connection` does on the gateway).
 
-The test vectors live in one fixture, `tests/fixtures/netnames_vectors.json`. `tests/netnames_test.py`
+The test vectors live in one fixture, `tests/fixtures/netnames/vectors.json`. `tests/netnames_test.py`
 runs them against the gateway and `tests/agent_netpolicy_test.py` against the agent, so the two
 classifiers cannot drift without a red test.
 
@@ -69,7 +69,7 @@ Request (unchanged): `{"op": "fwd_open", "id", "stream", "host", "port"}`.
 New refusal (agent 62):
 `{"ok": false, "id", "code": "blocked_target", "reason": "<class>", "msg": "<english text>"}` with
 `reason` one of `metadata`, `link_local`, `unspecified`, `multicast`, `broadcast`, `scoped`,
-`noncanonical`. Nothing is connected. The gateway turns it into `core.ForwardBlocked` (a
+`noncanonical`, `unreadable` (a resolved address the agent cannot parse). Nothing is connected. The gateway turns it into `core.ForwardBlocked` (a
 `ForwardError`), records an agent event (`forward_target_refused`, visible in the host's agent log)
 and an audit detail on the request, and the routes answer the existing `host.blockedTarget`
 (forward proxy and probe, telnet/ssh-jump dial, Add-host test).
@@ -78,8 +78,8 @@ An old agent never sends `blocked_target`; its errors keep their current mapping
 
 ### 2.4 Showing the gap
 
-`hostmodel` exposes `forward_addr_policy` per agent host (true when the connected agent has the
-capability). The host view shows "Agent update recommended: this agent cannot check where a host
+The host JSON (`hosts_api._host_json`) exposes `fwd_addr_policy` per agent host (true when the
+connected agent has the capability, false for an older connected agent, null when offline). The host view shows "Agent update recommended: this agent cannot check where a host
 name used by a forward or jump host points" on agent hosts that lack it, and System health lists
 how many connected agents lack it. The gateway's literal check still runs for every agent.
 
@@ -109,11 +109,12 @@ Replies:
 
 ### 3.3 Agent side
 
-1. The reader thread stamps each frame with the monotonic receive time and its connection
+1. The reader thread stamps each frame with its receive time on `CLOCK_BOOTTIME` (it keeps counting
+   while a VM is suspended) and its connection
    (`("__frame__", payload, ws, mono)`); when the connection fails it marks it dead **before**
    queueing the disconnect marker.
 2. `kill_if_quiet` refuses with `expired` if the frame's connection is not the current one or is
-   marked dead, or if `monotonic() - received > KILL_TTL` (10 s). This is the fix for the 3.7.1
+   marked dead, or if the frame waited more than `KILL_TTL` (10 s, suspend included). This is the fix for the 3.7.1
    finding "a frame already read by the agent outlives the gateway's hold".
 3. The window the agent checks is `quiet_secs + QUIET_MARGIN + (time spent in the inbox)`: the
    agent proves silence over a period at least as long as the one the gateway asked for, measured
@@ -141,16 +142,23 @@ Replies:
 ### 3.4 Gateway hold (the other half of the expiry)
 
 3.7.1 released the reservation 30 s after an unknown result (`CLOSE_CONFIRM`). A frame could still
-sit in the agent's inbox after that. Now, after the frame may have left (`still_ok` said yes):
+sit in the agent's inbox after that. Now, after the frame may have left (`still_ok` said yes),
+`AgentConnection._await_kill_reply` waits until the result is settled:
 
 - a reply settles it (table above);
-- if there is no reply, the reservation stays while the **same** agent connection is current and
-  open. It is released when the connection closes or is replaced: the agent handles frames in order
-  and only reconnects after it has handled every frame of the old connection, so no attach through
-  a newer connection can reach the agent before the old kill has run or been refused;
-- a last bound, `CLOSE_HOLD_MAX` (10 min) with the connection still alive, releases it with an audit
-  504. By then the agent has read the frame (heartbeats flow on the same connection) and its own
-  `KILL_TTL` has refused it.
+- no reply in 20 s (`KILL_IF_QUIET_REPLY_WAIT`): the gateway sends `{"op": "sync"}` barriers (new in
+  agent 62, answers `ok`). The agent handles frames in order and sends replies on one queue, so a
+  barrier's answer arrives after the close's answer: once a barrier is answered, the close has been
+  handled;
+- the connection drops (`AgentGone`): settled too. The agent marks the connection dead before it
+  queues the disconnect, refuses its remaining `kill_if_quiet` frames (`expired`), and reconnects
+  only after it has handled every frame of the old connection, so no attach through a newer
+  connection can reach the agent before the old close has run or been refused;
+- a last bound, `KILL_IF_QUIET_HOLD_MAX` (10 min) with the connection alive but mute: a timeout,
+  then the usual "not confirmed" path (audit 504, released after `CLOSE_CONFIRM`). By then the
+  agent's own `KILL_TTL` refuses the frame.
+
+Only after one of these does `idlesess` start its 30 s exit-confirmation window.
 
 ### 3.5 Failure modes
 

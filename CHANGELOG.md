@@ -9,6 +9,35 @@ back.
 
 ## [Unreleased]
 
+Agent 62. The agent file changes, so every host updates its agent (Settings → Updates; sessions
+survive the restart). Hosts on agent 61 keep working; the two features below need agent 62.
+
+### Security
+- **The agent now checks where a host name points before it connects.** Port forwards and
+  Telnet-jump / SSH-jump targets reached through an agent are resolved by the agent, in its own
+  network. Until now the gateway could only refuse an address written literally, so a DNS name that
+  pointed at the cloud metadata service (or another link-local address) inside that network got
+  through to anyone allowed to manage forwards there (known issue in 3.9.1). Agent 62 checks the
+  name, resolves it once, checks every address it gets with the same rules as the gateway and
+  connects only to a checked address; the request is refused with the usual *blocked address*
+  message and recorded in the host's agent log. Loopback and private networks stay allowed. Hosts
+  still on an older agent show *Agent update recommended*, and System health lists the ones that
+  open forwards or jump connections by name. Connections through an SSH bastion (direct-tcpip) are
+  resolved by the bastion's SSH server and cannot be checked by EverShell.
+
+### Added
+- **Idle sessions can be closed automatically** (Settings → Security policy → Idle sessions, off by
+  default). 3.7.1 shipped the notices only, because the host could not yet prove at the moment of
+  closing that nothing had happened in the session. With agent 62 and tmux 3.4 or later, a session
+  that is still unused the set number of days after its notice is closed like **Stop**: the agent
+  checks for output, typing, tmux activity and anyone attached on the host, and the check and the
+  close run as one tmux command, so nothing can slip in between. The 3.7.1 reviews found two ways a
+  close could still hit a session in use, both fixed here: the proof that the close ran no longer
+  pauses tmux between the check and the close, and a close request that waited too long on the host,
+  or arrived on a connection that has since dropped, is refused instead of run late. Sessions on
+  older agents, without tmux or on older tmux, and SSH, telnet and serial sessions are still only
+  notified. **Keep open** in the session's ⋯ menu excludes a session from both.
+
 ## [3.9.1] — 2026-11-30 · agent (61)
 
 ### Upgrade notes (3.9.0 → 3.9.1)
@@ -563,6 +592,21 @@ about; the others grant no access.
   main button.
 
 ### Fixed
+- **Closing idle sessions automatically can no longer close one that was used at the last moment
+  (agent 62).** The gateway decides that a session is idle, but between its last check and the moment
+  the agent ended the session, new output, a key or a person attached to tmux directly on the host
+  could slip in unseen. The close is now conditional on the host: the gateway says how long it has
+  seen nothing, and the agent closes the session only if it saw nothing either (no output read, no
+  input written, no tmux activity, no other tmux client attached; a tmux query that fails counts as
+  use). When the agent says "used", the notice is withdrawn and a new idle period starts, with no
+  alert. Only sessions on agents 62 and later are closed automatically; sessions on older agents and
+  SSH, telnet or serial sessions still get the notice, without a closing date. Found by an external
+  review of 3.7.1.
+- **Automatic closing is now limited to sessions where the host can prove the session is idle when it
+  closes it: tmux sessions on tmux 3.4 or later.** A session without tmux could print something
+  between the agent's last check and the close, so it now gets the notice only, and the notice says a
+  session *may* be closed if it stays unused instead of promising a date; a grace period raised (or a
+  reconnect) just before the close also cancels it. Found by the third external re-check of 3.7.1.
 - **Search in Settings** finds mTLS, client certificates, connected agents and refused connections, and
   "email alerts" finds the per-event choices as well as the mail server; partial words match.
 - **A false critical alarm** "Agent mTLS is not working" on installs without the shared edge directory
