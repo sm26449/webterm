@@ -215,6 +215,11 @@ def ssh_dial_error(e: BaseException, row) -> ApiError:
     """Clasificatorul COMUN al eşecurilor de dial SSH (direct / jump): conectarea reală
     (`connect_direct`) şi testul de conexiune (`POST /api/hosts/test`) dau ACELAŞI cod pentru
     aceeaşi cauză, deci omul vede acelaşi mesaj în formular şi la prima conectare."""
+    if isinstance(e, core.ForwardBlocked):
+        # v62: agentul a rezolvat numele la o adresă interzisă (metadate, link-local…), sau literalul
+        return ApiError(400, "host.blockedTarget",
+                        "that address is the cloud metadata service, a link-local, broadcast or unspecified "
+                        "address, or a non-standard way of writing one")
     if isinstance(e, core.ForwardError):
         # agentul nu poate deschide TCP spre ţintă (refuzat / fără rută / gazdă greşită)
         return ApiError(502, "sshjump.unreachable",

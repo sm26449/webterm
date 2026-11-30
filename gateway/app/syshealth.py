@@ -44,7 +44,7 @@ from typing import Awaitable, Callable, Optional
 
 # INV-10 (docs/design/INVARIANTS.md): gateway-ul nu capătă puteri noi pe host: detectează, anunță, recomandă comanda.
 from . import (agentca, alert_history, backup, bootkeys, config, conntypes, ctlsock, db, edgeguard, edgemtls, erasure,
-               migration, fwddomain, healthcmd, hoststatus, mqttevents, mqtthold, mqttlink, owners)
+               migration, fwddomain, healthcmd, hoststatus, mqttevents, mqtthold, mqttlink, netnames, owners)
 
 log = logging.getLogger("webterm")
 
@@ -764,6 +764,30 @@ async def c_agents_outdated() -> Optional[Result]:
     return Result("ok", "agents_current", {"version": expected})
 
 
+async def c_agents_fwd_policy() -> Optional[Result]:
+    """3.9.2 (audit 3.9.1, H1): agenţi CONECTAŢI fără `fwd_addr_policy` (≤ 61) care deschid conexiuni spre
+    un NUME (forward cu ţintă nume, sau host jump prin ei). Gateway-ul le verifică doar literalul; un nume
+    care rezolvă în reţeaua hostului la metadatele cloud-ului trece. Se închide cu agentul 62."""
+    from . import core
+    ids = {r["id"] for r in await _agent_rows()}
+    online = {h: src for h, src in list(core.sources.items())
+              if h in ids and isinstance(src, core.AgentConnection)}
+    if not online:
+        return None
+    by_name = set()
+    for r in await db.fetchall("SELECT host_id, target_host FROM port_forwards"):
+        if netnames.parse_ip(r["target_host"] or "")[0] is None and (r["target_host"] or "").strip():
+            by_name.add(r["host_id"])
+    for r in await db.fetchall("SELECT via_host_id, hostname FROM hosts WHERE via_host_id IS NOT NULL"):
+        if netnames.parse_ip(r["hostname"] or "")[0] is None and (r["hostname"] or "").strip():
+            by_name.add(r["via_host_id"])
+    gap = sorted(h for h, src in online.items() if h in by_name and not src.has_cap(core.CAP_FWD_ADDR_POLICY))
+    if gap:
+        return Result("warning", "agents_fwd_policy_gap", {"count": len(gap)},
+                      rec="force_update", action="agent_update", hosts=gap[:MAX_HOSTS_IN_RESULT])
+    return Result("ok", "agents_fwd_policy_ok")
+
+
 async def c_agents_autostart() -> Optional[Result]:
     off, known = [], 0
     for r in await _agent_rows():
@@ -1418,6 +1442,8 @@ CHECKS: list = [
     Check("alerts.mqtt", "fast", c_mqtt, kind="alert_delivery", critical=True),
     Check("agents.outdated", "fast", c_agents_outdated),
     Check("agents.autostart", "fast", c_agents_autostart),
+    # 3.9.2: doar în panou (fiecare instalare cu forward-uri pe nume îl vede până se actualizează agenţii)
+    Check("agents.fwd_policy", "fast", c_agents_fwd_policy, alert="none"),
     Check("agents.python", "fast", c_agents_python, critical=True),
     Check("agents.update_blocked", "fast", c_agents_blocked, alert="none"),   # update_refused alerts
     Check("agents.clock", "fast", c_agents_clock),

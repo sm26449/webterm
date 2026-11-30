@@ -260,6 +260,12 @@ export default function HostOverview(props: {
                 {t('host.pythonOldBadge')}
               </Badge>
             )}
+            {/* 3.9.2: agent < 62 — numele forward-urilor / jump-urilor nu sunt verificate pe host (audit 3.9.1 H1) */}
+            {host.fwd_addr_policy === false && (
+              <Badge tone="warn" size="md" data-testid="wt-host-fwd-policy" title={t('host.fwdPolicyHint')}>
+                {t('host.fwdPolicyBadge')}
+              </Badge>
+            )}
           </div>
           <div className="mt-0.5 truncate text-sm text-slate-500">
             <span className="font-mono">{host.hostname ? `${host.ssh_username || host.agent_user || ''}@${host.hostname}` : t('host.notConfigured')}</span>

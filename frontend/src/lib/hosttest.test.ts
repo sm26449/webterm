@@ -68,6 +68,7 @@ describe('failingField', () => {
     expect(failingField(at('tcp', 'hosttest.refused'))).toBe('port')
     expect(failingField(at('tcp', 'hosttest.dns'))).toBe('hostname')
     expect(failingField(at('tcp', 'sshjump.unreachable'))).toBe('hostname')
+    expect(failingField(at('tcp', 'host.blockedTarget'))).toBe('hostname')
     expect(failingField(at('banner', 'ssh.noBanner'))).toBe('port')
     expect(failingField(at('auth', 'ssh.authFailed'))).toBe('secret')
     expect(failingField(okSsh)).toBeNull()

@@ -21,7 +21,7 @@ from fastapi.responses import PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
 from .errors import ApiError
-from . import authz, config, core, db, edgemtls, errors, fwddomain, hostmodel, netnames, security, stepup
+from . import audit, authz, config, core, db, edgemtls, errors, fwddomain, hostmodel, netnames, security, stepup
 
 log = logging.getLogger("webterm")
 # Aceeaşi gardă ca api.router (fail-closed): o rută fără permisiune declarată → 500 authz.undeclared.
@@ -139,6 +139,12 @@ async def proxy_forward_http(request: Request, host_id: int, thost: str,
         raise ApiError(409, "forward.hostOffline", "the host is offline (or an SSH host that needs an open session)")
     try:
         fs = await _open_target(conn, thost, tport, scheme)
+    except core.ForwardBlocked as e:
+        # v62 (audit 3.9.1 H1): agentul (sau literalul, pe gateway) refuză ţinta — urma în jurnal
+        audit.detail(request, "forward target refused (%s)" % (e.reason or "blocked"))
+        raise ApiError(403, "host.blockedTarget",
+                       "that address is the cloud metadata service, a link-local, broadcast or unspecified "
+                       "address, or a non-standard way of writing one")
     except core.ForwardError:
         raise ApiError(502, "forward.proxyError", "the forwarded service is not responding")
     except (core.AgentGone, TimeoutError):
@@ -280,6 +286,11 @@ async def forward_probe(fid: int,
         raise ApiError(409, "forward.hostOffline", "the host is offline (or an SSH host that needs an open session)")
     try:
         fs = await _open_target(conn, row["target_host"], row["target_port"], row["scheme"])
+    except core.ForwardBlocked as e:
+        # GET, deci fără rând de audit; refuzul agentului e deja în evenimentele agentului (core.open_forward)
+        log.info("forward probe %s: target refused (%s)", fid, e.reason or "blocked")
+        return {"reachable": False, "code": "host.blockedTarget",
+                "detail": "the forward's target is a blocked address"}
     except core.ForwardError as e:
         # detaliul brut (adresă/eroare de reţea a ţintei) rămâne în logul serverului; clientul
         # primeşte un cod stabil — un Viewer cu `forward.use` nu vede ţinta nici aşa (3.6)
@@ -684,6 +695,11 @@ async def open_forward_telnet(fid: int, body: TelnetOpenIn, request: Request,
         return result
     except core.AgentGone:
         raise ApiError(409, "host.offline", "the host is offline (the agent is not connected)")
+    except core.ForwardBlocked as e:
+        audit.detail(request, "telnet forward target refused (%s)" % (e.reason or "blocked"))
+        raise ApiError(400, "host.blockedTarget",
+                       "that address is the cloud metadata service, a link-local, broadcast or unspecified "
+                       "address, or a non-standard way of writing one")
     except core.SessionLimitReached:
         raise ApiError(409, "telnet.limit", "the telnet session limit was reached — close one first")
     except RuntimeError as e:

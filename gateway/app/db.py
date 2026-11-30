@@ -833,9 +833,7 @@ MIGRATIONS = [
     "ALTER TABLE sessions ADD COLUMN idle_close_after REAL",
     "ALTER TABLE sessions ADD COLUMN keep_open INTEGER DEFAULT 0",
     # 3.7.1 (auditul Codex): generaţia politicii sub care s-a fixat termenul — un termen dintr-o
-    # generaţie mai veche (închidere oprită/pornită, notificare oprită între timp) nu închide nimic.
-    # 3.7.1 final: doar notificare — `idle_close_after` / `idle_close_gen` rămân (DB-urile rc le au deja,
-    # migraţiile sunt doar aditive), dar nimic nu le mai citeşte sau scrie; rezervate pentru 3.8.
+    # generaţie mai veche (închidere oprită/pornită, notificare oprită între timp) nu închide nimic
     "ALTER TABLE sessions ADD COLUMN idle_close_gen INTEGER",
     # 3.9.1 (audit 2026-11-29, INV-05): sesiunea WEB (hash-ul cookie-ului) din care s-a creat linkul
     # live — scoaterea dispozitivului sau expirarea lui omoară şi linkurile date de pe el

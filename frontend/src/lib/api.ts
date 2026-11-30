@@ -127,6 +127,9 @@ export interface Host {
   agent_user: string | null
   /** 3.6.9: Python-ul agentului e (probabil / sigur) sub minimul 3.6 — operaţiile pe fişiere cad */
   agent_python_old?: 'likely' | 'confirmed' | null
+  /** 3.9.2: agentul conectat verifică adresele în care rezolvă numele unui forward / jump (agent 62);
+   *  false = agent mai vechi (actualizare recomandată), null = offline / nu e agent */
+  fwd_addr_policy?: boolean | null
   /** 3.7.0: the agent's client certificate (mTLS); null = not an agent host */
   mtls?: HostMtls | null
   agent_version: number | null
@@ -271,22 +274,21 @@ export interface Session {
   last_output?: number | null
   /** 3.7.1: are un link de share live activ (doar booleanul; niciodată tokenul) */
   shared?: boolean
-  /** 3.7.1: „Păstrează deschisă" — fără notificări de inactivitate */
+  /** 3.7.1: „Păstrează deschisă" — fără notificări de inactivitate, fără închidere automată */
   keep_open?: boolean
-  /** 3.7.1: notificarea de inactivitate în curs (null = niciuna); fără dată de închidere (doar notificare) */
+  /** 3.7.1: notificarea de inactivitate în curs (null = niciuna); `close_at` = închiderea automată programată */
   idle_notice?: IdleNotice | null
 }
 
-export interface IdleNotice { at: number; days: number }
+export interface IdleNotice { at: number; days: number; close_at: number | null }
 
 /** Politica instanţei pentru sesiunile inactive (GET/POST /api/settings/idle-sessions, 3.7.1) */
 export interface IdleSessionsPolicy {
   notify: boolean
   notify_days: number
-  /** 3.7.1: mereu false (închiderea automată nu există încă); `autoclose_available` false → UI-ul o ascunde */
   autoclose: boolean
-  autoclose_available?: boolean
-  bounds?: { notify_days: [number, number] }
+  grace_days: number
+  bounds?: { notify_days: [number, number]; grace_days: [number, number] }
 }
 
 /* Rezumatul de securitate (GET /api/security/summary, 3.5.4). Serverul NU trimite proză: doar

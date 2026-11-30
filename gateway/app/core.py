@@ -596,6 +596,21 @@ HISTORY_MIN_AGENT = 57
 # Op-ul `scroll_exit` („întoarce-mă la prompt": scoate pane-ul din copy-mode-ul tmux fără nicio
 # tastă) există din agentul 59. Sub el nu-l trimitem: un agent vechi ar răspunde `bad_op`.
 SCROLL_EXIT_MIN_AGENT = 59
+# Op-ul `kill_if_quiet` (închidere condiţionată, INV-13) există din agentul 62: agentul refuză dacă EL a
+# văzut activitate (output, input, un client tmux străin) în fereastra în care gateway-ul n-a văzut nimic.
+# Sub el, închiderea automată nu se face deloc (doar notificare).
+KILL_IF_QUIET_MIN_AGENT = 62
+# Codex Recheck 3, Medium 7: cât aşteaptă o închidere automată lock-ul de trimitere / trimiterea însăşi.
+# Lock-ul neobţinut la timp = nimic trimis (`cancelled`); o trimitere care nu se termină = rezultat necunoscut.
+KILL_IF_QUIET_LOCK_WAIT = 10.0
+KILL_IF_QUIET_SEND_WAIT = 10.0
+# 3.9.2 (Codex recheck 5, High 2): după trimitere, un răspuns care întârzie NU mai elibera rezervarea la un
+# termen fix (frame-ul putea sta încă în inbox-ul agentului). Gateway-ul aşteaptă răspunsul cât timp
+# conexiunea trăieşte; după KILL_IF_QUIET_REPLY_WAIT trimite câte o barieră `sync`: agentul tratează
+# frame-urile în ordine şi răspunde pe aceeaşi coadă, deci răspunsul la barieră vine DUPĂ cel al închiderii.
+# Plafonul KILL_IF_QUIET_HOLD_MAX e plasa pentru un agent care trăieşte dar nu mai răspunde deloc.
+KILL_IF_QUIET_REPLY_WAIT = 20.0
+KILL_IF_QUIET_HOLD_MAX = 600.0
 SCROLL_EXIT_MIN_INTERVAL = 0.25      # per hub: fiecare cerere e un subprocess tmux pe loop-ul agentului
 HISTORY_MAX_LINES = 20000            # plafon server-side pe `sb` (browserul cere 10000 / 3000)
 HISTORY_MAX_BYTES = 4 * 1024 * 1024  # plafon pe captura DECOMPRIMATĂ (agentul taie la fel)
@@ -1272,18 +1287,31 @@ class SessionHub:
         # Igiena sesiunilor inactive (3.7.1, idlesess.py): „inactivă" = fără input, fără output ŞI fără
         # client ataşat. Ultima tastă (orice client care are voie să scrie) şi ultima schimbare de
         # prezenţă (ataşare/plecare). `idle_pending` = s-a trimis notificarea: PRIMA activitate după ea
-        # o anulează imediat în DB (nu la următorul sweep). `exit_reason` = ce scrie on_exit în close_reason.
+        # o anulează imediat în DB (nu la următorul sweep), ca o închidere programată să nu prindă o
+        # sesiune folosită între timp. `exit_reason` = ce scrie on_exit în close_reason.
         self.last_input_at: Optional[float] = None
         self.last_presence_at: Optional[float] = None
+        # agentul a refuzat o închidere automată pentru că EL a văzut activitate (`kill_if_quiet` →
+        # `active`): o perioadă de inactivitate nouă începe de aici (altfel refuzul s-ar repeta la nesfârşit)
+        self.last_host_activity_at: Optional[float] = None
         keys = row.keys()
         self.idle_pending: bool = bool(row["idle_notified_at"]) if "idle_notified_at" in keys else False
         self._persisted_active: float = (row["last_active"] or 0.0) if "last_active" in keys else 0.0
         self.exit_reason = "exited"
-        # `idle_closing`: în 3.7.1 nimic nu se închide automat, deci rămâne mereu False. Refuzul ataşării
-        # (4410) din browser_ws/shared_ws rămâne pregătit pentru închiderea automată din 3.8.
+        # Auditul Codex 3.7.1 (INV-13): `idle_closing` = un kill de inactivitate e în zbor; setat SINCRON
+        # înainte de trimitere, iar browser_ws/shared_ws refuză ataşarea cât e setat (altfel un client
+        # ataşat cât aştepta kill-ul îşi vedea sesiunea închisă sub el). `idle_notice_seen` =
+        # (idle_notified_at, momentul MONOTON în care ACEST proces a văzut notificarea): grația trebuie
+        # să fi trecut şi pe ceasul monoton, deci un salt al ceasului de perete sau un restart nu o
+        # scurtează (după restart reîncepe). `attached_mono` = când s-a ataşat hub-ul la sursa curentă;
+        # `_replay_expected` = sursa (agentul) trimite `replay_end`, iar până atunci output-ul din
+        # întrerupere poate fi încă pe drum.
         self.idle_closing = False
         self.keep_open = bool(row["keep_open"]) if "keep_open" in row.keys() else False   # sincron (re-review 3.7.1)
         self._owner_id_from_row: Optional[int] = row["created_by_id"] if "created_by_id" in row.keys() else None
+        self.idle_notice_seen: Optional[tuple] = None
+        self.attached_mono: Optional[float] = None
+        self._replay_expected = False
         # Plafonul ABSOLUT de step-up (3.5.13): pe un host require_2fa, terminalul se blochează
         # când au trecut STEPUP_WINDOW_MAX secunde de la factorul care l-a autorizat — oricât de
         # activ ar fi folosit (idle-lock-ul singur nu-l prindea niciodată pe un terminal în uz).
@@ -1682,6 +1710,8 @@ class SessionHub:
             self.agent_epoch = source.epoch
             self.agent_offset = replay_start
             self.attached = True
+            self.attached_mono = time.monotonic()
+            self._replay_expected = isinstance(source, AgentConnection)
             # Drenăm replay-ul bufferat ÎNAINTE de await-ul de resize (o RTT la agent):
             # `_attach_buffer` e deja None, deci output live sosit în fereastra acelui await
             # ar merge direct în _process_output — scris în transcript ÎNAINTEA acestor chunk-uri
@@ -1747,6 +1777,11 @@ class SessionHub:
 
     def on_replay_end(self) -> None:
         self._replay_end.set()
+
+    def replay_settled(self) -> bool:
+        """Replay-ul ataşării curente s-a terminat (agentul a trimis `replay_end`)? Sursele fără ring
+        (SSH, telnet) nu trimit replay, deci pentru ele nu e nimic de aşteptat."""
+        return not getattr(self, "_replay_expected", False) or self._replay_end.is_set()
 
     def on_detached(self) -> None:
         self.attached = False
@@ -1904,7 +1939,8 @@ class SessionHub:
         if self.clients:
             return time.time()
         return max(v for v in (self.created, self.last_output_at, self.last_input_at,
-                               self.last_presence_at, self._persisted_active) if v)
+                               self.last_presence_at, self._persisted_active,
+                               getattr(self, "last_host_activity_at", None)) if v)
 
     def note_presence(self) -> None:
         """Un client s-a ataşat sau a plecat (apelat după `clients.add` / `clients.discard`). Plecarea
@@ -1917,15 +1953,15 @@ class SessionHub:
         bgtasks.spawn(self.persist_activity(), "persist session activity")
 
     def _idle_activity(self) -> None:
-        """Prima activitate după o notificare de inactivitate: anulează notificarea în DB, acum
-        (sincron doar flag-ul — calea de output e fierbinte)."""
+        """Prima activitate după o notificare de inactivitate: anulează notificarea şi închiderea
+        programată, în DB, acum (sincron doar flag-ul — calea de output e fierbinte)."""
         self.idle_pending = False
         bgtasks.spawn(self._idle_cancel(), "cancel idle notice")
 
     async def _idle_cancel(self) -> None:
         at = self.activity_at()
         await db.execute(
-            "UPDATE sessions SET idle_notified_at=NULL,"
+            "UPDATE sessions SET idle_notified_at=NULL, idle_close_after=NULL,"
             " last_active=MAX(COALESCE(last_active, 0), ?) WHERE id=?", at, self.sid)
 
     async def persist_activity(self) -> None:
@@ -2350,6 +2386,30 @@ class ForwardError(Exception):
     pass
 
 
+class ForwardBlocked(ForwardError):
+    """Ţinta e interzisă de politica de adrese (metadate cloud, link-local, multicast…): refuzul
+    gateway-ului pe literal, sau — de la agentul 62 (`fwd_addr_policy`) — al agentului, pe numele sau
+    pe o adresă în care l-a rezolvat. Rutele o arată ca `host.blockedTarget` (docs/design/AGENT-62.md §2)."""
+    def __init__(self, msg: str, reason: str = ""):
+        super().__init__(msg)
+        self.reason = reason
+
+
+# Capabilităţile anunţate de agent în `hello` (v62, AGENT-62.md §1). Gateway-ul decide după ele, nu după
+# AGENT_VERSION: build-urile 62 abandonate în 3.7.1 raportau tot 62, fără aceste nume.
+CAP_FWD_ADDR_POLICY = "fwd_addr_policy"
+CAP_KILL_IF_QUIET = "kill_if_quiet/2"
+_CAPS_MAX = 16
+_CAP_RE = re.compile(r"[a-z0-9_./-]{1,40}\Z")
+
+
+def parse_caps(raw) -> frozenset:
+    """Lista `caps` din `hello`, mărginită (un agent compromis nu umflă memoria): doar şiruri scurte."""
+    if not isinstance(raw, list):
+        return frozenset()
+    return frozenset(c for c in raw[:_CAPS_MAX] if isinstance(c, str) and _CAP_RE.match(c))
+
+
 # Plafon de octeți „în zbor" per stream de forward: octeții primiți de la țintă dar
 # încă ne-drenați de consumator (browser/HTTP lent). `_feed` e apelat din bucla unică
 # de recv a agentului, care servește TOATE stream-urile — deci NU putem bloca acolo
@@ -2530,6 +2590,7 @@ class AgentConnection(SessionSource):
         self.epoch: Optional[str] = None
         self.backend: Optional[str] = None
         self.agent_version: Optional[int] = None
+        self.caps: frozenset = frozenset()          # v62: din `hello` (parse_caps)
         self.via_mtls = False                  # 3.7.0: conexiunea a venit pe ruta mTLS (certificat verificat)
         self.mtls_reported: Optional[str] = None   # 3.7.0: serialul pe care agentul spune că îl are
         self.metrics: Optional[dict] = None
@@ -2609,17 +2670,33 @@ class AgentConnection(SessionSource):
         finally:
             self._pending.pop(rid, None)
 
+    def has_cap(self, cap: str) -> bool:
+        return cap in self.caps
+
     async def open_forward(self, host: str, port: int) -> ForwardStream:
         """Deschide un tunel TCP către host:port văzut de agent (ex. 127.0.0.1:3000
         pe host-ul remote). Se deschide DOAR la trafic real, nu pentru forward-urile
-        doar declarate. Ridică ForwardError dacă agentul refuză/nu ajunge la țintă."""
+        doar declarate. Ridică ForwardError dacă agentul refuză/nu ajunge la țintă
+        (ForwardBlocked dacă ţinta e interzisă de politica de adrese)."""
         # audit 2026-11-29 #6: agentul rezolvă numele în reţeaua lui; aici refuzăm literalul interzis
-        # (metadate cloud, link-local), oricare ar fi calea: forward, telnet-jump, ssh-jump
-        if netnames.blocked_target(host):
-            raise ForwardError("refused: that address is the cloud metadata service or a link-local address")
+        # (metadate cloud, link-local), oricare ar fi calea: forward, telnet-jump, ssh-jump. Un agent ≥ 62
+        # (`fwd_addr_policy`) verifică şi adresele în care rezolvă numele (audit 3.9.1, H1); unul mai vechi
+        # nu — golul DNS rămâne acolo, arătat în System health şi pe pagina hostului.
+        why = netnames.target_refused(host)
+        if why:
+            raise ForwardBlocked("refused: that address is the cloud metadata service or a link-local address",
+                                 why)
         stream = uuid.uuid4().hex            # 32 hex = SID_LEN
         resp = await self.request("fwd_open", stream=stream, host=host, port=port, timeout=15)
         if not resp.get("ok"):
+            if resp.get("code") == "blocked_target":
+                reason = str(resp.get("reason") or "")[:24]
+                log.warning("host %s: the agent refused a connection to %r (%s)", self.host_id, str(host)[:120],
+                            reason)
+                await record_agent_event(self.host_id, "forward_target_refused", reason,
+                                         ("%s:%s" % (str(host)[:120], port)))
+                raise ForwardBlocked("refused by the agent: %s resolves to a blocked address (%s)"
+                                     % (str(host)[:120], reason or "?"), reason)
             raise ForwardError(resp.get("msg") or resp.get("code") or "forward refuzat")
         fs = ForwardStream(self, stream)
         self.forwards[stream] = fs
@@ -2750,6 +2827,87 @@ class AgentConnection(SessionSource):
 
     async def kill(self, sid) -> None:
         await self.request("kill", sid=sid)
+
+    async def kill_checked(self, sid) -> dict:
+        """Ca `kill`, dar întoarce răspunsul agentului (`ok` / `code`, ex. `no_session`): închiderea
+        automată (idlesess) nu numără un refuz drept succes."""
+        r = await self.request("kill", sid=sid)
+        return r if isinstance(r, dict) else {}
+
+    def can_kill_if_quiet(self) -> bool:
+        # v62 refăcut în 3.9.2: versiunea ŞI capabilitatea (un 62 din 3.7.1, fără expirarea cererii la agent
+        # şi cu marcajul prin run-shell, nu primeşte op-ul — AGENT-62.md §1)
+        return (self.agent_version or 0) >= KILL_IF_QUIET_MIN_AGENT and self.has_cap(CAP_KILL_IF_QUIET)
+
+    async def kill_if_quiet(self, sid, quiet_secs: float, still_ok=None) -> dict:
+        """Închidere CONDIŢIONATĂ (agent ≥ 62, INV-13): agentul omoară sesiunea doar dacă nu are dovezi de
+        activitate în ultimele `quiet_secs` secunde; altfel `{"ok": False, "code": "active"}`. Un agent mai
+        vechi nu primeşte op-ul (ar răspunde `bad_op`): răspundem noi `unsupported`, fără nimic trimis.
+
+        `still_ok` (sincron): ultima verificare a gateway-ului, făcută SUB lock-ul de trimitere, chiar înainte
+        ca frame-ul să plece (Codex Recheck 2, High 2: între rezervare şi trimitere cererea poate aştepta
+        lock-ul, timp în care un Admin opreşte închiderea). False / excepţie → nimic trimis,
+        `{"ok": False, "code": "cancelled"}`. Punctul fără întoarcere e `send_bytes`: după el, o dezactivare
+        nu mai anulează ACEA închidere (agentul tot re-verifică liniştea).
+
+        Recheck 3, Medium 7: aşteptarea lock-ului are termen (KILL_IF_QUIET_LOCK_WAIT) → `cancelled`, nimic
+        trimis; trimiterea are termen (KILL_IF_QUIET_SEND_WAIT) → AgentGone (poate a plecat: necunoscut)."""
+        if not self.can_kill_if_quiet():
+            return {"ok": False, "code": "unsupported"}
+        self._req_id += 1
+        rid = self._req_id
+        fut = asyncio.get_running_loop().create_future()
+        self._pending[rid] = fut
+        frame = FRAME_CTRL + json.dumps({"sid": sid, "quiet_secs": max(0.0, float(quiet_secs)),
+                                         "op": "kill_if_quiet", "id": rid}).encode()
+        try:
+            try:
+                await asyncio.wait_for(self._send_lock.acquire(), KILL_IF_QUIET_LOCK_WAIT)
+            except asyncio.TimeoutError:
+                return {"ok": False, "code": "cancelled"}
+            try:
+                try:
+                    go = still_ok is None or bool(still_ok())
+                except Exception:              # noqa: BLE001 — fail-closed: nu ştim → nu trimitem
+                    go = False
+                if not go:
+                    return {"ok": False, "code": "cancelled"}
+                try:
+                    await asyncio.wait_for(self.ws.send_bytes(frame), KILL_IF_QUIET_SEND_WAIT)
+                except Exception:
+                    raise AgentGone()
+            finally:
+                self._send_lock.release()
+            r = await self._await_kill_reply(fut)
+            return r if isinstance(r, dict) else {}
+        finally:
+            self._pending.pop(rid, None)
+
+    async def _await_kill_reply(self, fut) -> dict:
+        """Răspunsul la `kill_if_quiet`, fără termen care să elibereze rezervarea cât frame-ul poate fi încă
+        executat: AgentGone dacă legătura cade (agentul reconectează abia după ce a tratat tot ce era pe ea),
+        altfel barieră `sync` după barieră până vine răspunsul. TimeoutError doar după HOLD_MAX."""
+        try:
+            return await asyncio.wait_for(asyncio.shield(fut), KILL_IF_QUIET_REPLY_WAIT)
+        except asyncio.TimeoutError:
+            pass
+        t_end = time.monotonic() + KILL_IF_QUIET_HOLD_MAX
+        while time.monotonic() < t_end:
+            if fut.done():
+                return fut.result()
+            try:
+                await self.request("sync", timeout=min(30.0, max(1.0, t_end - time.monotonic())))
+            except asyncio.TimeoutError:
+                continue
+            # bariera a răspuns ⇒ răspunsul închiderii a sosit înaintea ei (aceeaşi coadă, în ordine)
+            if fut.done():
+                return fut.result()
+            await asyncio.sleep(0)
+            if fut.done():
+                return fut.result()
+            # n-ar trebui să se întâmple; agentul a terminat oricum frame-ul (FIFO): nimic nu mai e în zbor
+            return {"ok": False, "code": "kill_failed", "msg": "no reply before the barrier"}
+        raise asyncio.TimeoutError()
 
     async def wake(self, mac: str, broadcast: str = "255.255.255.255", port: int = 9) -> dict:
         """Cere ACESTUI agent (vecin în LAN cu ţinta) să trimită un magic packet WoL."""
@@ -3381,6 +3539,7 @@ async def reconcile(conn: AgentConnection, msg: dict) -> None:
     conn.epoch = msg.get("epoch")
     conn.backend = msg.get("backend")
     conn.agent_version = msg.get("agent_version")
+    conn.caps = parse_caps(msg.get("caps"))
     # 3.7.0: serialul certificatului de client pe care agentul ÎL ARE instalat (edgemtls.provision_hook)
     ms = msg.get("mtls_serial")
     conn.mtls_reported = ms if isinstance(ms, str) and len(ms) <= 64 else None
@@ -4409,6 +4568,8 @@ class ForwardTelnetSource(SessionSource):
     async def create(self, sid, rows, cols, term, tz=None, cmd=None, pw=None) -> dict:  # cmd/pw: doar agentul le foloseşte
         try:
             self._fs = await self._agent.open_forward(self._thost, self._tport)
+        except ForwardBlocked as e:
+            return {"ok": False, "code": "blocked_target", "reason": e.reason, "msg": str(e)}
         except ForwardError as e:
             return {"ok": False, "code": "connect", "msg": str(e)}
         except AgentGone:
@@ -4715,6 +4876,8 @@ async def create_telnet_session(forward_row, title: str, rows: int = 24,
         hub.teardown()
         session_sources.pop(sid, None)
         await db.execute("DELETE FROM sessions WHERE id=?", sid)
+        if resp.get("code") == "blocked_target":
+            raise ForwardBlocked(resp.get("msg") or "blocked target", resp.get("reason") or "")
         raise RuntimeError(resp.get("msg") or resp.get("code") or "telnet connect failed")
     await db.execute("UPDATE sessions SET state='live' WHERE id=?", sid)
     await hub.ensure_attached(src)
@@ -4771,6 +4934,8 @@ async def create_telnet_jump_session(host_row, title: str, rows: int = 24,
         hub.teardown()
         session_sources.pop(sid, None)
         await db.execute("DELETE FROM sessions WHERE id=?", sid)
+        if resp.get("code") == "blocked_target":
+            raise ForwardBlocked(resp.get("msg") or "blocked target", resp.get("reason") or "")
         raise RuntimeError(resp.get("msg") or resp.get("code") or "telnet connect failed")
     await db.execute("UPDATE sessions SET state='live' WHERE id=?", sid)
     await hub.ensure_attached(src)
@@ -5157,7 +5322,8 @@ class SshSource(SessionSource):
         """Deschide un canal direct-tcpip către host:port (loopback pe hostul SSH,
         de regulă). Ține conexiunea vie cât forward-ul e activ."""
         if netnames.blocked_target(host):       # audit 2026-11-29 #6, ca la AgentConnection
-            raise ForwardError("refused: that address is the cloud metadata service or a link-local address")
+            raise ForwardBlocked("refused: that address is the cloud metadata service or a link-local address",
+                                 netnames.target_refused(host))
         # anulează idle-teardown-ul ÎNAINTE de await: altfel timer-ul de inactivitate
         # ar putea închide conexiunea fix în timpul lui open_connection (race).
         if self._idle_task:
