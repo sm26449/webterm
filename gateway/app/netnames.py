@@ -19,7 +19,11 @@ import socket
 # început (opţiune), `@` (ssh desparte user@host), `%` (token ssh_config), `$`, `/`, `:`, spaţii,
 # control. NU e tiparul din rootmove: acolo userul intră în `chown` ca root, unde `john.doe` se poate
 # citi `user.grup` — rootmove îşi păstrează tiparul strict.
-USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9._-]{0,31}$")
+# Lungimea (verificare finală 3.9.1, L4): până la 255 de caractere, limita Linux (LOGIN_NAME_MAX = 256,
+# cu NUL-ul final); 32 e doar implicitul lui `useradd`, iar LDAP / AD / SSSD dau nume mai lungi, valide
+# pe host. Cifra la început e permisă (ssh n-o citeşte ca opţiune); un nume DOAR din cifre nu (ar
+# arăta ca un UID — systemd şi shadow-utils îl refuză la fel).
+USER_RE = re.compile(r"^(?![0-9]+$)[A-Za-z0-9_][A-Za-z0-9._-]{0,254}$")
 _LABEL_RE = re.compile(r"^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$")
 
 

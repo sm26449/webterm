@@ -54,10 +54,12 @@ def unit():
     for h in bad_h:
         check("NOT valid_host(%r)" % (h if not isinstance(h, str) else h[:30]), not netnames.valid_host(h))
     # L-3 (audit 3.9.1): conturi LDAP / AD cu punct sau majuscule sunt valide
-    for u in ["root", "deploy", "_svc", "a-b_c", "john.doe", "Admin", "J.Doe-2", "x" * 32]:
+    # L4 (verificare finală 3.9.1): nume lungi din LDAP / AD (până la limita Linux, 255) şi cifra la început
+    for u in ["root", "deploy", "_svc", "a-b_c", "john.doe", "Admin", "J.Doe-2", "x" * 32, "x" * 40,
+              "firstname.lastname.contractor-eu-west", "x" * 255, "1abc", "9to5"]:
         check("valid_user(%r)" % u, netnames.valid_user(u))
-    for u in ["-oProxyCommand=x", "a b", "a\nb", "", "x" * 40, "a@b", None, ".hidden", "-a.b",
-              "@a", "%h", "a%h", "a$", "a/b", "a:b", "a\tb", "a\x00b", "a\x7fb", "1abc",
+    for u in ["-oProxyCommand=x", "a b", "a\nb", "", "x" * 256, "a@b", None, ".hidden", "-a.b",
+              "@a", "%h", "a%h", "a$", "a/b", "a:b", "a\tb", "a\x00b", "a\x7fb", "12345", "0",
               "a${HOME}", "a;id", "a'b", "j\u00f6rg", " a", "a ", "john\n", "a\r"]:
         check("NOT valid_user(%r)" % u, not netnames.valid_user(u))
 

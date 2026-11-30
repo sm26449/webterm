@@ -36,9 +36,10 @@ This release tightens several rules; read these before upgrading.
   the schedule off or removing the off-host destination asks for the account password.
 - **Unix users reported by agents are checked before use**, but dotted and capitalised names
   (`john.doe`, `Admin`, typical on LDAP/AD-joined hosts) are accepted, so the deploy-key Test and
-  *ssh config* keep working for them. A reported user that starts with `-` or contains `@`, `%`,
-  `$`, `/`, `:`, whitespace or control characters is ignored. *Move as root* still accepts only
-  plain lower-case names.
+  *ssh config* keep working for them, as do names longer than 32 characters (up to the Linux limit
+  of 255) and names that start with a digit. A reported user that starts with `-`, `.` or contains
+  `@`, `%`, `$`, `/`, `:`, whitespace or control characters, or that is only digits, is ignored.
+  *Move as root* still accepts only plain lower-case names of at most 32 characters.
 - **Turning on *Require 2FA* locks the terminals already open on that host** (and their share
   guests); each user unlocks with their own second factor.
 - **Changing your password ends only your own share links, replay links and port-forward
