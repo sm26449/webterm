@@ -139,6 +139,28 @@ async def main():
     check("L1: …linkul cu dispozitiv valid rămâne şi se deschide", rows[sv] is not None and r.status_code == 200,
           r.status_code)
     core.hubs.pop(sl, None)
+    # L-a: un link NOU, valid, pus pe acelaşi rând cât sweep-ul verifica dispozitivul → neatins
+    sr = await U.add_session(hid, created_by=op)
+    await _share(sr, op)
+    await db.execute("UPDATE sessions SET share_by_session=NULL WHERE id=?", sr)       # vechi, mort
+    hr = FakeHub()
+    core.hubs[sr] = hr
+    new_tok = {}
+    real_valid = security.web_session_hash_valid
+
+    async def valid_then_reshare(h):
+        if sr not in new_tok:
+            new_tok[sr] = await _share(sr, op)          # emitentul dă un link nou chiar acum
+        return await real_valid(h)
+    security.web_session_hash_valid = valid_then_reshare
+    try:
+        await shares.sweep_dead_live_links()
+    finally:
+        security.web_session_hash_valid = real_valid
+    r = await anon.get(f"/api/shared/{new_tok[sr]}")
+    check("L-a: linkul nou, pus pe rând în timpul sweep-ului, rămâne valid; invitaţii lui nu sunt scoşi",
+          r.status_code == 200 and hr.revoked == 0, (r.status_code, hr.revoked))
+    core.hubs.pop(sr, None)
 
     # ── audit 3.9.1, L2: dispozitivul unui emitent SSO, mai vechi decât WEBTERM_OIDC_SESSION_MAX_HOURS ──
     from app import config

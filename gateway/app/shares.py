@@ -187,17 +187,25 @@ async def sweep_dead_live_links() -> int:
     L1 / L-4): fără dispozitiv înregistrat (date înainte de 3.9.1) sau cu dispozitivul emitentului
     încheiat. Le revocăm de tot, cu invitaţii lor; rulat de reaper-ul periodic (main) şi deci şi la
     pornire, după upgrade. Întoarce câte a revocat."""
-    rows = await db.fetchall("SELECT id, share_by_session FROM sessions WHERE share_token IS NOT NULL")
-    dead = [r["id"] for r in rows
+    rows = await db.fetchall(
+        "SELECT id, share_token, share_by_session FROM sessions WHERE share_token IS NOT NULL")
+    dead = [(r["id"], r["share_token"]) for r in rows
             if not r["share_by_session"] or not await security.web_session_hash_valid(r["share_by_session"])]
-    for sid in dead:
+    n = 0
+    for sid, tok in dead:
+        # Cheiat şi pe TOKENUL citit (verificare 3.9.1, L-a): între citire şi scriere au fost
+        # `await`-uri; un link NOU, valid, pus între timp pe acelaşi rând nu e atins.
         async with txhub.revoking(sid):
-            await db.execute("UPDATE sessions SET share_token=NULL, share_expires=NULL,"
-                             " share_writable=0 WHERE id=?", sid)
+            hit = await db.execute_returning(
+                "UPDATE sessions SET share_token=NULL, share_expires=NULL, share_writable=0"
+                " WHERE id=? AND share_token=? RETURNING id", sid, tok)
+        if hit is None:
+            continue
+        n += 1
         hub = core.hubs.get(sid)
         if hub:
             await hub.revoke_shares()
-    return len(dead)
+    return n
 
 
 async def revoke_derived_on_host(host_id: int) -> None:
