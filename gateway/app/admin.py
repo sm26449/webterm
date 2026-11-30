@@ -379,15 +379,17 @@ async def cmd_unlock_login(args) -> None:
             print("not an IP address: %s" % ip, file=sys.stderr)
             raise SystemExit(2)
     acct = security.login_key(user["email"])
-    await db.set_setting(security.unlock_setting_key(acct), json.dumps({"t": time.time(), "ips": ips}))
+    await db.set_setting(security.unlock_setting_key(acct), json.dumps({"t": time.time(), "ips": ips,
+                                                                                  "uid": user["id"]}))
     await db.execute(
         "INSERT INTO audit_log(ts, actor, ip, method, path, status, detail, actor_id, via)"
         " VALUES(?,?,?,?,?,?,?,?,?)", time.time(), "admin-cli", "-", "CLI", "/admin/unlock-login", 200,
         "sign-in limits of %s cleared from the server%s" % (user["email"],
                                                           (" (addresses: %s)" % ", ".join(ips)) if ips else ""),
         user["id"], "cli")
-    print("✓ sign-in limits of %s will be cleared at its next sign-in attempt, within %d minutes"
-          % (user["email"], security.UNLOCK_TTL // 60))
+    print("✓ sign-in limits of %s (password and 2FA code) will be cleared at its next sign-in attempt,"
+          " within %d minutes (the gateway picks the marker up within %d seconds)"
+          % (user["email"], security.UNLOCK_TTL // 60, int(security.UNLOCK_REFRESH)))
     if ips:
         print("· and for %s: that address's own lock, plus an exemption from the 1-hour limit" % ", ".join(ips))
     print("· sign in now; if someone keeps guessing, the limits apply again after the reset")

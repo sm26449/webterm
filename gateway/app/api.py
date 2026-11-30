@@ -345,7 +345,7 @@ async def login(request: Request, response: Response):
         raise ApiError(400, "auth.badCredentials", "wrong email or password")
     ip = security.client_ip(request)
     allowed, retry = security.login_allowed(ip)
-    # M6 (audit 3.9.1): deblocarea de pe server (`app.admin unlock-login --ip`) — citită DOAR la refuz
+    # M6 (audit 3.9.1): deblocarea de pe server (`app.admin unlock-login --ip`) — din memorie (M4: fără DB aici)
     if not allowed and await security.apply_admin_unlock(security.login_key(creds.email), ip):
         allowed, retry = security.login_allowed(ip)
     if not allowed:
@@ -442,6 +442,10 @@ async def _login_attempt(request: Request, response: Response, creds, ip: str, r
         # succes pe alt cont nu-i mai dau încercări în plus la cele 10^6 coduri
         tkey = "login-totp:%d" % user["id"]
         t_ok, t_retry = security.login_allowed(tkey)
+        # L1 (verificare finală 3.9.1): `unlock-login` şterge şi plafonul codului 2FA — un Owner cu
+        # parola corectă rămânea altfel blocat aici, cu marcajul neaplicat
+        if not t_ok and await security.apply_admin_unlock(acct, ip):
+            t_ok, t_retry = security.login_allowed(tkey)
         if not t_ok:
             raise rate_limited(t_retry)
         hold.add(tkey)          # M-1: rezervat înainte de `await`, ca parola

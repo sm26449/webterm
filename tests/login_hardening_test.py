@@ -42,6 +42,15 @@ def reset():
     security._global_fails.clear()
 
 
+async def _refresh_markers():
+    """Marcajele `unlock-login` sunt citite de bucla de fundal a gateway-ului (fără lifespan aici).
+    Ramura `_unlock_seen` e doar pentru verificarea „fără fix" (codul de dinainte de M4)."""
+    if hasattr(security, "refresh_unlock_markers"):
+        await security.refresh_unlock_markers()
+    else:
+        security._unlock_seen.clear()
+
+
 def client(ip="203.0.113.10", headers=O):
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(ip, 5555)),
                              base_url="http://t", headers=headers)
@@ -211,7 +220,7 @@ async def main():
         r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
     check("M6: cont sub plafonul dur, IP nou, parola corectă → 429", r.status_code == 429, r.status_code)
     await admin.cmd_unlock_login(argparse.Namespace(email="a@b.co", ip=None))
-    security._unlock_seen.clear()
+    await _refresh_markers()
     async with client(ip="198.51.100.250", headers={}) as c:
         r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
     check("M6: după `unlock-login` → 200 de pe acelaşi IP nou", r.status_code == 200, r.text[:120])
@@ -220,7 +229,7 @@ async def main():
     # marcajul se aplică o singură dată: încă un plafon dur → refuz din nou
     for _ in range(security._HARD_MAX_FAILS):
         security.record_login_failure(hard)
-    security._unlock_seen.clear()
+    await _refresh_markers()
     async with client(ip="198.51.100.251", headers={}) as c:
         r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
     check("M6: marcajul se aplică o dată (plafonul dur atins din nou → 429)", r.status_code == 429, r.status_code)
@@ -231,10 +240,52 @@ async def main():
     for _ in range(security._HARD_MAX_FAILS):
         security.record_login_failure(hard)
     await admin.cmd_unlock_login(argparse.Namespace(email="a@b.co", ip=["203.0.113.99"]))
-    security._unlock_seen.clear()
+    await _refresh_markers()
     async with client(ip="203.0.113.99", headers={}) as c:
         r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
     check("M6: --ip şterge lockout-ul adresei şi pe cel al contului → 200", r.status_code == 200, r.text[:120])
+    # ── verificare finală 3.9.1, M4: refuzul de pe o adresă blocată nu atinge DB-ul, oricare ar fi emailul ──
+    reset()
+    for _ in range(security._IP_MAX_FAILS):
+        security.record_login_failure("203.0.113.120")
+    await _refresh_markers()
+    reads = []
+    real_fo, real_fa, real_gs = db.fetchone, db.fetchall, db.get_setting
+
+    async def _fo(*a, **k):
+        reads.append(" ".join(map(str, a))); return await real_fo(*a, **k)
+
+    async def _fa(*a, **k):
+        reads.append(" ".join(map(str, a))); return await real_fa(*a, **k)
+
+    async def _gs(*a, **k):
+        reads.append(" ".join(map(str, a))); return await real_gs(*a, **k)
+    db.fetchone, db.fetchall, db.get_setting = _fo, _fa, _gs
+    try:
+        codes = []
+        async with client(ip="203.0.113.120", headers={}) as c:
+            for i in range(40):
+                codes.append((await c.post("/api/login", json={"email": "x%d@b.co" % i, "password": "p"})).status_code)
+    finally:
+        db.fetchone, db.fetchall, db.get_setting = real_fo, real_fa, real_gs
+    check("M4: 40 refuzuri cu emailuri diferite de pe o adresă blocată → toate 429", set(codes) == {429}, set(codes))
+    # (alerta de episod a edgeguard-ului citeşte o dată configuraţia de alertă — nu per cerere)
+    check("M4: …nicio căutare de marcaj în DB, şi citirile nu cresc cu numărul de emailuri",
+          not any("login_unlock" in x for x in reads) and len(reads) <= 4, [x[:60] for x in reads[:6]])
+    # IPv6: CLI-ul scrie forma canonică, gateway-ul vede adresa aşa cum o dă proxy-ul (L1)
+    reset()
+    long6, short6 = "2001:db8:0:0:0:0:0:77", "2001:db8::77"
+    for _ in range(security._IP_MAX_FAILS):
+        security.record_login_failure(long6)
+    for _ in range(security._HARD_MAX_FAILS):
+        security.record_login_failure(hard)
+    await admin.cmd_unlock_login(argparse.Namespace(email="a@b.co", ip=[short6]))
+    await _refresh_markers()
+    async with client(ip=long6, headers={}) as c:
+        r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
+    check("L1: --ip în formă scurtă deblochează adresa IPv6 văzută în formă lungă → 200", r.status_code == 200,
+          r.text[:120])
+    check("L1: …şi scutirea de plafonul dur compară forma canonică", security.admin_unlock_ip(acct, long6))
     await db.execute("DELETE FROM app_settings WHERE key=?", security.unlock_setting_key(acct))
     reset()
     await db.execute("UPDATE users SET totp_enabled=0 WHERE email='a@b.co'")
@@ -251,6 +302,18 @@ async def main():
             codes.append((await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1",
                                                            "totp_code": "000000"})).status_code)
     check("#2 codul TOTP greşit de pe IP-uri diferite → 429 după plafon (pe cont)", 429 in codes, codes)
+    # verificare finală 3.9.1, L1: `unlock-login` şterge şi plafonul codului 2FA
+    await db.execute("UPDATE users SET totp_last_counter=NULL WHERE id=?", uid)
+    async with client(ip="203.0.113.70", headers={}) as c:
+        r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1",
+                                             "totp_code": totp_mod.generate(secret)})
+    check("L1: precondiţie — codul 2FA corect, plafonul 2FA atins → 429", r.status_code == 429, r.status_code)
+    await admin.cmd_unlock_login(argparse.Namespace(email="a@b.co", ip=None))
+    await _refresh_markers()
+    async with client(ip="203.0.113.71", headers={}) as c:
+        r = await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1",
+                                             "totp_code": totp_mod.generate(secret)})
+    check("L1: după `unlock-login`, parola + codul corect → 200", r.status_code == 200, r.text[:120])
 
     print(f"\n{ok}/{total} teste trecute")
     return ok == total

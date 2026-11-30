@@ -186,8 +186,10 @@ the 1-hour per-account limit (50 wrong passwords) does not, except from an addre
 has signed in from at least three times over more than a day (IPv6: the same /64), and the
 per-address limit (5) blocks everyone behind that address, including a shared office or VPN exit.
 `unlock-login` clears the account's limits from the server; add `--ip <your address>` to clear
-that address's limit too and exempt it from the 1-hour limit for 15 minutes. The gateway applies
-it at your next attempt (within 15 minutes), once; if the guessing goes on, the limits fill up
+that address's limit too and exempt it from the 1-hour limit for 15 minutes (any spelling of an
+IPv6 address works; it is not widened to its /64). It also clears the account's 2FA-code limit at
+sign-in. The gateway picks the marker up within a few seconds and applies it at your next attempt
+(within 15 minutes), once; if the guessing goes on, the limits fill up
 again, so sign in right away and change the password. Restarting the app container clears every
 limit as well (they live in memory).
 

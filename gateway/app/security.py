@@ -1091,50 +1091,87 @@ async def breakglass_ip_ok(account: str, user_id: Optional[int], ip: str) -> boo
 
 # ── Deblocarea de pe server (`python3 -m app.admin unlock-login`, audit 3.9.1 M6) ──
 # Contoarele de login trăiesc în memoria gateway-ului; CLI-ul e alt proces, deci lasă un marcaj în
-# DB (`app_settings`, cheia de mai jos), iar gateway-ul îl citeşte DOAR când o poartă refuză. Marcajul
-# e valabil UNLOCK_TTL şi se aplică O dată: şterge lockout-urile moale şi dur ale contului (şi
-# lockout-ul per IP al adreselor date cu --ip). Adresele date cu --ip sunt, cât ţine marcajul, şi
+# DB (`app_settings`, cheia de mai jos). Marcajul e valabil UNLOCK_TTL şi se aplică O dată: şterge
+# lockout-urile moale şi dur ale contului, plafonul codului 2FA la login (`login-totp:<uid>`) şi
+# lockout-ul per IP al adreselor date cu --ip. Adresele date cu --ip sunt, cât ţine marcajul, şi
 # scutite de plafonul dur (ca un loc stabilit, INV-07). Calea break-glass independentă de istoricul de
 # login: cine are shell pe server o poate folosi, cine n-are nu-l poate scrie.
+# M4 (verificare finală 3.9.1): o poartă care refuză NU mai citeşte DB-ul. Înainte, fiecare refuz
+# (cu emailul ales de apelant) căuta marcajul în SQLite — o adresă blocată putea genera citiri cu
+# emailuri mereu noi. Acum marcajele active se citesc într-o singură interogare, la UNLOCK_REFRESH
+# secunde, de bucla de fundal (`unlock_marker_loop`, pornită de main), indiferent de trafic.
 UNLOCK_TTL = 900
+UNLOCK_REFRESH = 5.0
+_UNLOCK_MAX = 256               # marcaje active ţinute (CLI-ul le scrie; mai multe = dosar de incident)
+_unlock_markers: dict = {}      # cont -> {"t", "ips", "uid"}: marcajele încă valabile, din ultima citire
 _unlock_applied: dict = {}      # cont -> marcajul deja aplicat
-_unlock_seen: dict = {}         # cont -> ultima citire (cel mult una la 2 s, sub o furtună de refuzuri)
-_unlock_ips: dict = {}          # cont -> adresele date cu --ip la marcajul aplicat
+_unlock_ips: dict = {}          # cont -> adresele (canonice) date cu --ip la marcajul aplicat
 
 
 def unlock_setting_key(account: str) -> str:
     return "login_unlock:" + account[6:]
 
 
-async def _admin_unlock(account: str) -> Optional[dict]:
-    now = time.time()
-    if now - _unlock_seen.get(account, 0) < 2:
-        return None
-    _unlock_seen[account] = now
-    if len(_unlock_seen) > 4096:
-        _unlock_seen.clear()
-    raw = await db.get_setting(unlock_setting_key(account))
-    if not raw:
-        return None
+def canonical_ip(ip: str) -> str:
+    """Forma canonică a unei adrese (IPv6 comprimat, fără zerouri în plus), ca CLI-ul şi gateway-ul
+    să compare la fel `2001:db8::1` şi `2001:0db8:0:0::1` (verificare finală 3.9.1, L1). Altceva decât
+    o adresă rămâne cum e."""
     try:
-        d = json.loads(raw)
-        t = float(d["t"])
-        ips = [str(x) for x in d.get("ips", [])][:16]
-    except (ValueError, KeyError, TypeError):
-        return None
-    if now - t > UNLOCK_TTL:
-        return None
-    return {"t": t, "ips": ips}
+        return str(ipaddress.ip_address((ip or "").strip()))
+    except ValueError:
+        return ip
+
+
+async def refresh_unlock_markers() -> int:
+    """O singură citire a marcajelor active (cel mult `_UNLOCK_MAX`). Întoarce câte sunt valabile."""
+    global _unlock_markers
+    rows = await db.fetchall(
+        "SELECT key, value FROM app_settings WHERE key >= 'login_unlock:' AND key < 'login_unlock;'"
+        " LIMIT ?", _UNLOCK_MAX)
+    now = time.time()
+    out = {}
+    for r in rows:
+        try:
+            d = json.loads(r["value"] or "")
+            t = float(d["t"])
+            ips = [canonical_ip(str(x)) for x in d.get("ips", [])][:16]
+            uid = int(d["uid"]) if d.get("uid") is not None else None
+        except (ValueError, KeyError, TypeError):
+            continue
+        if now - t > UNLOCK_TTL:
+            continue
+        out["login:" + r["key"][len("login_unlock:"):]] = {"t": t, "ips": ips, "uid": uid}
+    _unlock_markers = out
+    return len(out)
+
+
+async def unlock_marker_loop() -> None:
+    while True:
+        try:
+            await refresh_unlock_markers()
+        except Exception:                  # noqa: BLE001 — DB indisponibil: data viitoare
+            log.exception("the unlock-login markers could not be read")
+        await asyncio.sleep(UNLOCK_REFRESH)
 
 
 async def apply_admin_unlock(account: str, ip: str) -> bool:
-    """Aplică marcajul CLI-ului (o dată). True = s-a şters ceva, apelantul re-evaluează porţile."""
-    d = await _admin_unlock(account)
-    if d is None or _unlock_applied.get(account) == d["t"]:
+    """Aplică marcajul CLI-ului (o dată), din memorie — fără nicio citire din DB pe calea de refuz.
+    True = s-a şters ceva, apelantul re-evaluează porţile."""
+    d = _unlock_markers.get(account)
+    if d is None or time.time() - d["t"] > UNLOCK_TTL or _unlock_applied.get(account) == d["t"]:
         return False
     _unlock_applied[account] = d["t"]
+    if len(_unlock_applied) > _UNLOCK_MAX * 4:
+        for k in [k for k, t in _unlock_applied.items() if time.time() - t > UNLOCK_TTL]:
+            _unlock_applied.pop(k, None)
+            _unlock_ips.pop(k, None)
     _unlock_ips[account] = set(d["ips"])
-    for k in [account, "login-hard:" + account[6:]] + d["ips"]:
+    keys = [account, "login-hard:" + account[6:]] + d["ips"]
+    if d.get("uid") is not None:
+        keys.append("login-totp:%d" % d["uid"])     # L1: şi plafonul codului 2FA la login
+    if ip and canonical_ip(ip) in _unlock_ips[account]:
+        keys.append(ip)                              # L1: forma pe care o vede gateway-ul
+    for k in keys:
         _ip_fails.pop(k, None)
         _ip_locked.pop(k, None)
     log.warning("login locks of an account cleared by `app.admin unlock-login`")
@@ -1144,7 +1181,7 @@ async def apply_admin_unlock(account: str, ip: str) -> bool:
 def admin_unlock_ip(account: str, ip: str) -> bool:
     """Adresa a fost dată cu `--ip` la un marcaj încă valabil (scutire de plafonul dur)."""
     d_t = _unlock_applied.get(account)
-    return bool(d_t) and time.time() - d_t < UNLOCK_TTL and ip in _unlock_ips.get(account, ())
+    return bool(d_t) and time.time() - d_t < UNLOCK_TTL and canonical_ip(ip) in _unlock_ips.get(account, ())
 
 
 def record_login_success(ip: str, account: Optional[str] = None) -> None:

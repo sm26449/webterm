@@ -322,6 +322,8 @@ async def lifespan(app: FastAPI):
     janitor = asyncio.create_task(_janitor())
     reaper = asyncio.create_task(_session_reaper())   # reconciliere liveness sesiuni 'live'
     idlelock = asyncio.create_task(_idle_lock_sweep())  # blocare terminal idle pe host 2FA
+    # 3.9.1 (M4): marcajele `app.admin unlock-login`, citite periodic — porţile de login nu ating DB-ul
+    unlockt = asyncio.create_task(security.unlock_marker_loop())
     idlesesst = asyncio.create_task(_idle_session_sweep())  # 3.7.1: sesiuni nefolosite de zile
     lagmon = asyncio.create_task(health.loop_lag_monitor())   # sănătatea gateway-ului
     backupt = asyncio.create_task(_scheduled_backup())        # backup-uri programate (off/daily/weekly)
@@ -368,6 +370,7 @@ async def lifespan(app: FastAPI):
     janitor.cancel()
     reaper.cancel()
     idlelock.cancel()
+    unlockt.cancel()
     idlesesst.cancel()
     lagmon.cancel()
     backupt.cancel()
