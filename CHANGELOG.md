@@ -237,6 +237,12 @@ about; the others grant no access.
   the hourly limit or its alert.
 - Two off-host paths do not use the address classifier: the SFTP backup destination and the
   certificate monitor (both Owner-only and re-authenticated).
+- `app.admin unlock-login`: while sign-in is refused, each refused attempt for that account reads
+  the database at most once every 2 seconds to look for the marker (a small read amplification
+  under a guessing storm), and `--ip` must be the exact address the gateway sees (an IPv6 address
+  is not widened to its /64).
+- Editing a jump target when both the target and its bastion require 2FA asks for the second
+  factor twice, once per host.
 
 ## [3.9.0] — 2026-11-29 · agent (61)
 
