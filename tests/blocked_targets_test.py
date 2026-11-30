@@ -246,6 +246,38 @@ async def main():
             res = await syshealth.c_agents_fwd_policy()
             check("…agent vechi doar cu ţinte LITERALE (verificate pe gateway) → ok, fără zgomot",
                   res is not None and res.severity == "ok", res)
+            # review agent 62, H1: capabilităţile vin din hello şi NU se pierd la heartbeat / reconcile coalescat
+            rc = core.AgentConnection.__new__(core.AgentConnection)
+            rc.host_id, rc.agent_version, rc.metrics, rc.backend = agent, 62, None, "tmux"
+            rc._connect_logged, rc.via_mtls, rc.link = True, False, {}
+            rc.sent_ctrl, rc.scheduled = [], []
+
+            async def _sc(obj):
+                rc.sent_ctrl.append(obj)
+            rc.send_ctrl = _sc
+            rc.schedule_reconcile = lambda m: rc.scheduled.append(m.get("event"))
+            await rc._on_ctrl({"event": "hello", "agent_version": 62, "caps": ["fwd_addr_policy", "kill_if_quiet/2"],
+                               "hb_seq": 1})
+            await rc._on_ctrl({"event": "heartbeat", "agent_version": 62, "hb_seq": 2})
+            await rc._on_ctrl({"event": "heartbeat", "agent_version": 62, "hb_seq": 3})
+            check("H1: caps din hello rămân după heartbeat-uri (fără `caps`)",
+                  rc.has_cap(core.CAP_FWD_ADDR_POLICY) and rc.has_cap(core.CAP_KILL_IF_QUIET) and rc.hello_seen
+                  and rc.scheduled == ["hello", "heartbeat", "heartbeat"], (rc.caps, rc.scheduled))
+            rc.agent_version = core.KILL_IF_QUIET_MIN_AGENT
+            check("H1: …can_kill_if_quiet() încă True după heartbeat", rc.can_kill_if_quiet())
+            src_reconcile = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gateway", "app",
+                                              "core.py"), encoding="utf-8").read()
+            body = src_reconcile[src_reconcile.index("async def reconcile(conn"):]
+            body = body[:body.index("\nasync def ", 10)]
+            check("H1: reconcile (coalescat, rulat şi la heartbeat) nu atinge `caps`", "caps" not in body)
+            core.sources[agent] = rc
+            r = await c.get("/api/hosts")
+            mine = [h for h in r.json() if h["id"] == agent] if r.status_code == 200 else []
+            check("H1: host JSON după heartbeat → fwd_addr_policy=true (fără semn de actualizare)",
+                  mine and mine[0].get("fwd_addr_policy") is True, mine[:1])
+            await db.execute("UPDATE port_forwards SET target_host='grafana.lan' WHERE host_id=?", agent)
+            res = await syshealth.c_agents_fwd_policy()
+            check("H1: health după heartbeat → ok", res is not None and res.severity == "ok", res)
         finally:
             if saved_src is None:
                 core.sources.pop(agent, None)

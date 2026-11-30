@@ -2584,6 +2584,7 @@ class AgentConnection(SessionSource):
     has_ring = True
     # v62: implicit nicio capabilitate (obiecte construite fără __init__, agenţi vechi); `reconcile` o setează
     caps: frozenset = frozenset()
+    hello_seen = False             # a sosit `hello` pe ACEASTĂ conexiune (idlesess: agentul a terminat-o pe cea veche)
 
     def __init__(self, ws, host_id: int):
         self.ws = ws
@@ -3115,6 +3116,12 @@ class AgentConnection(SessionSource):
             if fs:
                 fs._eof()
             return
+        if event == "hello":
+            # review agent 62 (H1): capabilităţile vin DOAR în hello şi se fixează aici, sincron, o dată pe
+            # conexiune. În `reconcile` le ştergea primul heartbeat (fără `caps`), iar coalescarea putea
+            # pierde hello-ul cu totul; închiderea automată şi semnul „actualizare recomandată" depind de ele.
+            self.caps = parse_caps(msg.get("caps"))
+            self.hello_seen = True
         if event in ("hello", "heartbeat"):
             seq = msg.get("hb_seq")
             if seq is not None:
@@ -3541,7 +3548,6 @@ async def reconcile(conn: AgentConnection, msg: dict) -> None:
     conn.epoch = msg.get("epoch")
     conn.backend = msg.get("backend")
     conn.agent_version = msg.get("agent_version")
-    conn.caps = parse_caps(msg.get("caps"))
     # 3.7.0: serialul certificatului de client pe care agentul ÎL ARE instalat (edgemtls.provision_hook)
     ms = msg.get("mtls_serial")
     conn.mtls_reported = ms if isinstance(ms, str) and len(ms) <= 64 else None
