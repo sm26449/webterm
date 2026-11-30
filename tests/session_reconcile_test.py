@@ -6,6 +6,7 @@ corespundă realității backendului. Acoperă:
   - reconcile(): restaurare 'lost' → 'live' când agentul re-adoptă sesiunea
 Fără proces gateway/agent real."""
 import asyncio
+import socket
 import os
 import sys
 import tempfile
@@ -205,8 +206,17 @@ async def main():
 
     orig_connect = core.asyncssh.connect
     orig_ssh = core.SshSource
+    orig_resolve, orig_open = core.resolve_target, core.open_validated
     core.asyncssh.connect = _fake_connect
     core.SshSource = _FakeSsh
+
+    # 3.9.1 (M1): dial-ul rezolvă o dată şi deschide singur socketul spre adresa verificată
+    async def _fake_resolve(h, p):
+        return [(socket.AF_INET, ("10.0.0.9", p))]
+
+    async def _fake_open(addrs, timeout=0):
+        return None
+    core.resolve_target, core.open_validated = _fake_resolve, _fake_open
     try:
         await mk_host(9, None, conn_type="ssh")
         core.sources.pop(9, None)
@@ -223,6 +233,7 @@ async def main():
     finally:
         core.asyncssh.connect = orig_connect
         core.SshSource = orig_ssh
+        core.resolve_target, core.open_validated = orig_resolve, orig_open
 
     async def _cleanup():
         for h in list(core.hubs.values()):
