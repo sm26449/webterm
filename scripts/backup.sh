@@ -58,6 +58,12 @@ fi
 if [ "${#ACCEPT[@]}" -gt 0 ] && [ "$OP" != set-gc ]; then
   echo "--accept-loss goes with --set-gc" >&2; exit 2
 fi
+if [ "$IF_DUE" = 1 ] && [ "$OP" != verify-set ]; then
+  echo "--if-due goes with --verify-set" >&2; exit 2
+fi
+if [ "${#FORCE[@]}" -gt 0 ] && [ "$OP" != retire-set ]; then
+  echo "${FORCE[0]} goes with --retire-set" >&2; exit 2
+fi
 # H1 (review faza 5): timerul restore test-ului e instalat pe ORICE instalare; fără modul set sau fără
 # vreun set pe disc iese aici — înaintea oricărui container, lacăt, chown sau înregistrare host health
 # H2 (review faza 5): $OUT rămâne al root-ului; scriitorul (uid-ul gateway-ului) primește doar
@@ -490,6 +496,11 @@ set_prepare() {   # H2: $OUT and $STATE_DIR stay root's; the gateway uid gets se
 VS_FAILED=0
 verify_set() {   # the whole-set restore test, newest index first, serially (§12.10.2); read-only
   local list setname idx priv out rc sha outcome res=() seq run bundle line
+  # L4: niciun set încă (prima noapte) → nimic de testat, niciun avertisment
+  if ! compgen -G "$SET_ROOT/set-*" >/dev/null; then
+    echo "verify-set: no backup set yet — nothing to test"
+    return 0
+  fi
   rc=0
   list=$(KL_EXTRA=(); keyless ro set-list --root /backup 2>&1) || rc=$?
   if [ "$rc" != 0 ]; then
@@ -608,8 +619,14 @@ set_mode() {   # the set operations; never returns
   res=$(printf '%s\n' "$out" | sed -n 's/^result: //p' | tail -n1)
   case "$res:$rc" in
     committed:0) ;;
-    uncertain:*) bk_refuse "the set run's outcome is uncertain (the next run re-inspects)" \
-                   "ERROR: the index may or may not be committed (exit $rc): the next run re-inspects the set." ;;
+    committed:*)
+      # L4: indexul e publicat (raportul scriitorului o spune), dar containerul a ieșit cu alt cod
+      BK_WARN="the index was committed, but the writer exited $rc — see the journal" ;;
+    uncertain:*)
+      # L4: exit 4 = rezultat incert (ca hostops), documentat: rularea următoare reinspectează setul
+      BK_REASON="the set run's outcome is uncertain (the next run re-inspects)"
+      echo "ERROR: the index may or may not be committed (exit $rc): the next run re-inspects the set." >&2
+      exit 4 ;;
     *) progress_note "$out"
        bk_refuse "the set run was refused: $(printf '%s\n' "$out" | sed -n 's/^reason: //p' | tail -n1 | cut -c1-120)" \
          "REFUSING: no index was committed (exit $rc) — see above." ;;
@@ -629,7 +646,7 @@ set_mode() {   # the set operations; never returns
     # M2: arhivele single dispar doar când setul are un index dovedit bun (ultima trecere reușită,
     # known-good-ul ei încă păstrat) — niciodată cât restore test-ul e eșuat sau încă nefăcut
     rotate_singles "$(printf '%s\n' "$out" | sed -n 's/^readable-indexes: //p')"
-  else
+  elif [ -n "$(find "$OUT" -maxdepth 1 -type f -name 'webterm-*' -print -quit 2>/dev/null)" ]; then
     BK_NOTE="${BK_NOTE:+$BK_NOTE; }single archives kept until the set's restore test has passed"
   fi
   # restore test-ul întregului set era scadent și n-a trecut (eșuat sau sărit): alarma vine prin

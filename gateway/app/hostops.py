@@ -826,12 +826,22 @@ def _write_json(path, doc):
         os.close(dfd)
 
 
+def _prev_last_ok(state):
+    try:
+        with open(_state_path(state, "verify.json"), "rb") as f:
+            v = json.loads(f.read(VERIFY_MAX + 1)).get("last_ok")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
 def record_verify(state, results, now=None):
     """The whole-set pass's report → verify.json. `results` = [(seq, run_id hex, outcome)], newest
     first. Successful only if every index was checked and none is `structural` (§12.10.2). The last
     known-good index is the newest `ok` (kept when there is none)."""
     now = time.time() if now is None else now
     prev = read_verify_state(state)
+    prev_last_ok = _prev_last_ok(state)
     for _s, _r, o in results:
         if o not in _OUTCOMES:
             raise Refused("unknown outcome %r" % o)
@@ -842,7 +852,8 @@ def record_verify(state, results, now=None):
         (prev.known_good[0], prev.known_good[1].hex()) if prev.known_good else None)
     structural_newer = bool(known) and any(o == "structural" and s > known[0] for s, _r, o in results)
     doc = {"v": 1, "ok": ok, "when": now, "known_good": list(known) if known else None,
-           "structural_newer": structural_newer, "last_ok": now if ok else None,
+           # L4 (review faza 5): o trecere eșuată nu șterge momentul ultimei reușite
+           "structural_newer": structural_newer, "last_ok": now if ok else prev_last_ok,
            "report": [{"seq": s, "run_id": r, "outcome": o} for s, r, o in results]}
     _write_json(_state_path(state, "verify.json"), doc)
     return doc

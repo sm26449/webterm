@@ -97,6 +97,9 @@ case "$ARCHIVE" in
       [ "$LEGACY_IMPORT" = 0 ] || { echo "--legacy-import does not apply to a backup set" >&2; exit 2; }
     fi ;;
 esac
+if [ "${#UNLOCKED[@]}" -gt 0 ] && [ "$SET_ROUTE" = 0 ]; then
+  echo "--unlocked-copy applies only to a backup-set index (set-<id>/idx-….wtbi)" >&2; exit 2
+fi
 VOLUME="${WEBTERM_VOLUME:-webterm_webterm-data}"
 OWNER="${WEBTERM_UID:-10001:10001}"
 # Un singur trap: temporarele şi — dacă l-am oprit noi ŞI ştim că volumul e într-o stare bună —

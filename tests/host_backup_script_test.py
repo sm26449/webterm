@@ -2157,6 +2157,61 @@ def test_l2r(e):
           p.returncode == 143 and ("rm -f webterm-bk-l2rv-%d-42" % p.pid) in e.calls(), (p.returncode, e.calls()[-300:]))
 
 
+UNCERTAIN = ("import sys\nif sys.argv[1:2] == ['set-backup']:\n"
+             "    print('result: uncertain'); sys.exit(4)\n")
+COMMITTED_RC5 = ("import sys\nif sys.argv[1:2] == ['set-backup']:\n"
+                 "    from app import hostops\n    hostops.main(sys.argv[1:]); sys.exit(5)\n")
+
+
+def test_l4r(e):
+    """Review phase 5, L4: last_ok survives a failed pass; usage errors; uncertain = exit 4; a committed
+    index with a non-zero writer exit is a warning, not 'no index was committed'; no warning on the
+    first night before a set exists."""
+    print("── review phase 5, L4: small contract fixes")
+    st = tempfile.mkdtemp(dir=e.base)
+    hostops.record_verify(st, [(2, "ab" * 16, "ok")], now=1_800_000_000)
+    doc = hostops.record_verify(st, [(3, "cd" * 16, "structural")], now=1_800_086_400)
+    check("L4: a failed pass keeps last_ok from the previous passing one",
+          doc["ok"] is False and doc["last_ok"] == 1_800_000_000, doc)
+    for args, extra in ((("--if-due",), {}), (("--force-opens",), {}), (("--set-gc", "--force-recent"), {})):
+        rc, o = e.run("backup.sh", *args, extra=extra)
+        check("L4: backup.sh %s → usage error (exit 2)" % " ".join(args), rc == 2 and e.calls() == "", o[-200:])
+    rc, o = e.run("restore.sh", "--unlocked-copy", os.path.join(e.base, "x.wtbk"))
+    open(os.path.join(e.base, "x.wtbk"), "wb").write(b"WTBK2")
+    rc, o = e.run("restore.sh", "--unlocked-copy", os.path.join(e.base, "x.wtbk"))
+    check("L4: restore.sh --unlocked-copy on a non-set archive → usage error", rc == 2 and e.calls() == "", o[-200:])
+    log = _health_log(e)
+    try:
+        kf = e.key_file("l4r.key")
+        set_volume(e, "l4rv", kf)
+        e.app("l4rv", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+        base = os.path.join(e.base, "l4r")
+        X = {"WEBTERM_VOLUME": "l4rv", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": os.path.join(base, "out"),
+             "WEBTERM_BACKUP_STATE_DIR": os.path.join(base, "state"), "WEBTERM_BACKUP_LAYOUT": "set"}
+        rc, o = e.run("backup.sh", extra=X)
+        rec = [r for r in _records(log) if r[0] == "backup"][-1]
+        check("L4: first set night (no set existed) → ok, no false warning or note", rc == 0 and rec[1] == "ok"
+              and "restore test" not in rec[2], rec)
+        e.put("hostops_pre", UNCERTAIN)
+        try:
+            rc, o = e.run("backup.sh", extra=X)
+        finally:
+            e.put("hostops_pre", None)
+        check("L4: an uncertain set run → exit 4 (documented), recorded as an error",
+              rc == 4 and "may or may not be committed" in o
+              and [r for r in _records(log) if r[0] == "backup"][-1][1] == "error", o[-300:])
+        e.put("hostops_pre", COMMITTED_RC5)
+        try:
+            rc, o = e.run("backup.sh", extra=X)
+        finally:
+            e.put("hostops_pre", None)
+        rec = [r for r in _records(log) if r[0] == "backup"][-1]
+        check("L4: committed but the writer exited 5 → exit 0 with a warning, never 'no index was committed'",
+              rc == 0 and "no index was committed" not in o and rec[1] == "warn" and "exited 5" in rec[2], (o[-300:], rec))
+    finally:
+        os.unlink(os.path.join(e.scripts, "host-health.sh"))
+
+
 def main():
     global FOREIGN_DB
     FOREIGN_DB = _foreign_db()
@@ -2172,7 +2227,7 @@ def main():
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r):
             if not want or t.__name__ in want:
                 t(e)
     finally:
