@@ -1,0 +1,1321 @@
+"""Backup sets `WTBS1` (3.9.x, docs/design/ENCRYPTION-AT-REST.md §12.10.2): the keyless set store.
+
+Phase 2 of the plan: everything the set writer does on the backup directory, against a *source*
+(the four control-socket calls of §12.10.2 "Writer"; phase 3 implements them over the socket and
+in process). The store holds the passphrase only: never the master key, keys.wtk or a data file.
+
+    root/                                  WEBTERM_BACKUP_DIR (pinned dirfd)
+      .webterm-backup.lock                 flock; created once by an exclusive caller, never replaced
+      set-<set_id hex32>/                  0700
+        SET                                WTBS1
+        idx-<seq %012d>-<run_id hex32>.wtbi  the commit
+        objects/<gg>/<gen>.<sha256>.wtbo
+        objects/.bad/<object name>.<run_id hex32>
+        .tmp/
+
+Every file is created 0600 with O_EXCL|O_NOFOLLOW relative to a pinned directory fd and published
+without replacement (link + unlink of the temp; never `rename` over a name); every directory is
+created with mkdir and fsynced in its parent before anything inside it is published. A symlink, a
+non-regular file or a name outside the layout is refused by every reader, reported, never deleted.
+
+Entry points (all under the set lock, taken here, once per process):
+
+    write_run(root, passphrase, source, keep=…, evidence=…, …)   steps 1–11 of "Order" → Report
+    set_gc(root, passphrase, installation=…, evidence=…, accept_loss=…)   no snapshot, no rotation
+    retire_set(root, passphrase, set_id)                         operator-only deletion of a set
+    SetLock(root_fd, exclusive=…, unlocked_copy=…)               the lock alone (bundle builder)
+
+Fail closed: anything that may reference an object (an unreadable index, a lost newest or middle
+index, an fsync that failed after a deletion) is *doubt*, and doubt deletes nothing.
+"""
+import errno
+import fcntl
+import hmac
+import json
+import os
+import re
+import stat
+import time
+from dataclasses import dataclass, field
+
+from . import backup
+from . import backupset as bs
+from . import wtbk
+
+LOCK_NAME = ".webterm-backup.lock"
+SET_FILE = "SET"
+TMP_DIR = ".tmp"
+OBJ_DIR = "objects"
+BAD_DIR = ".bad"
+READ_MAX = 1 << 20                      # un apel source.read / source.object (≤ 1 MiB, ca socket-ul)
+PAGE = 256                              # snapshot.objects: limit 1–256
+META_BYTES = 1 << 20                    # admiterea: 1 MiB de metadate peste fișiere
+DIR_BYTES = 4096                        # un director nou (SET-ul și directoarele unui set nou)
+INODE_SLACK = 16
+OVERDUE_SECS = 8 * 86400                # trecerea întregului set: > 8 zile = întârziată
+NEW_FILE_MODE = 0o600
+NEW_DIR_MODE = 0o700
+
+_SHARD = re.compile(r"[0-9a-f]{2}")
+_BAD_NAME = re.compile(r"([0-9a-f]{32}\.[0-9a-f]{64}\.wtbo)\.([0-9a-f]{32})")
+# arhivele single-file ale lui backup.sh (nivelul rădăcinii) și temporarele lui
+_SINGLE = re.compile(r"webterm-([0-9]{8}-[0-9]{6})\.(wtbk|tar\.gz\.enc|tar\.gz)")
+_SINGLE_TMP = re.compile(r"\.webterm-[0-9]{8}-[0-9]{6}\.[A-Za-z0-9]+\.wtbk\.tmp")
+_OPEN_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_OPEN_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+_CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+
+# exact o achiziție a lacătului de set per proces (§12.10.2 "Locks"): un părinte nu-l ține pentru copil
+_HELD = []
+
+
+class Refused(Exception):
+    """Known uncommitted: nothing was published (exit 3)."""
+
+
+class Uncertain(Exception):
+    """A failure at or after the index link: the next run re-inspects (exit 4)."""
+
+
+# ── punctele de barieră (injecție de erori în teste) ──
+
+class Ops:
+    """Every syscall that changes the backup directory or proves durability goes through here, so
+    a test can crash (raise anything) or fail an fsync at each barrier by label. `statvfs` too
+    (admission). The default does exactly the syscall."""
+
+    def point(self, label):
+        """Called before the operation named `label`; a test raises here."""
+
+    def fsync(self, fd, label):
+        self.point("fsync:" + label)
+        os.fsync(fd)
+
+    def link(self, src_dir, src, dst_dir, dst, label):
+        self.point("link:" + label)
+        os.link(src, dst, src_dir_fd=src_dir, dst_dir_fd=dst_dir, follow_symlinks=False)
+
+    def unlink(self, dir_fd, name, label):
+        self.point("unlink:" + label)
+        os.unlink(name, dir_fd=dir_fd)
+
+    def rmdir(self, dir_fd, name, label):
+        self.point("rmdir:" + label)
+        os.rmdir(name, dir_fd=dir_fd)
+
+    def mkdir(self, dir_fd, name, label):
+        self.point("mkdir:" + label)
+        os.mkdir(name, NEW_DIR_MODE, dir_fd=dir_fd)
+
+    def create(self, dir_fd, name, label):
+        self.point("create:" + label)
+        return os.open(name, _CREATE, NEW_FILE_MODE, dir_fd=dir_fd)
+
+    def statvfs(self, fd):
+        return os.fstatvfs(fd)
+
+
+# ── dovada independentă (starea host health, în afara directorului de backup) ──
+
+class Evidence:
+    """Host health's per-set record (§12.10.2 "Trust boundaries"): the last committed (seq, run_id)
+    of each set. Phase 5 stores it in host health's state; this file-backed one is the reference
+    implementation (temp + fsync + rename + fsync of its directory: it lives outside the set)."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def _load(self):
+        try:
+            with open(self.path, "rb") as f:
+                doc = json.loads(f.read(1 << 20) or b"{}")
+        except FileNotFoundError:
+            return {}
+        if type(doc) is not dict:
+            raise ValueError("evidence: not an object")
+        return doc
+
+    def last(self, set_id):
+        v = self._load().get(set_id.hex())
+        if v is None:
+            return None
+        seq, run = v
+        if type(seq) is not int or not 1 <= seq < bs.MAX_SEQ:
+            raise ValueError("evidence: bad seq")
+        return seq, bytes.fromhex(run)
+
+    def record(self, set_id, seq, run_id):
+        doc = self._load()
+        doc[set_id.hex()] = [seq, run_id.hex()]
+        d = os.path.dirname(os.path.abspath(self.path))
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.write(fd, json.dumps(doc, sort_keys=True).encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, self.path)
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+
+
+@dataclass
+class VerifyState:
+    """The last whole-set pass as host health recorded it (phase 5 fills it): `ok` True / False /
+    None (never ran), its UTC time (epoch s), the last known-good index (seq, run_id) and whether
+    it found structural damage in an index newer than the known-good one."""
+    ok: object = None
+    when: float = None
+    known_good: tuple = None
+    structural_newer: bool = False
+
+
+@dataclass
+class Report:
+    result: str = "refused"                 # committed | uncertain | refused
+    reason: str = ""
+    set_id: bytes = None
+    new_set: bool = False
+    seq: int = None
+    run_id: bytes = None
+    repaired: list = field(default_factory=list)
+    objects_new: int = 0
+    bytes_new: int = 0
+    objects_reused: int = 0
+    retention: str = ""
+    gc: str = ""
+    doubts: list = field(default_factory=list)
+    deleted_indexes: list = field(default_factory=list)
+    deleted_objects: int = 0
+    deleted_singles: list = field(default_factory=list)
+    kept_known_good: object = None
+    inactive: list = field(default_factory=list)
+    damaged: list = field(default_factory=list)
+    unknown: list = field(default_factory=list)
+    cleaned: list = field(default_factory=list)
+    phases: dict = field(default_factory=dict)
+
+
+# ── lacătul ──
+
+class SetLock:
+    """The set lock (§12.10.2 "Locks"): `<root>/.webterm-backup.lock` opened through the pinned
+    root dirfd (O_NOFOLLOW, regular), flocked without waiting (taken → Refused), then the name is
+    checked to still be the inode we hold. Exclusive callers (writer, set GC, retire) create it once
+    if it is missing; shared callers (the bundle builder) never create it: without it they are
+    refused unless `unlocked_copy` (a copied set on a read-only location; nothing may write it)."""
+
+    def __init__(self, root_fd, *, exclusive, unlocked_copy=False, ops=None):
+        if _HELD:
+            raise Refused("the backup set lock is already held by this process")
+        ops = ops or Ops()
+        self.fd = None
+        self.unlocked = False
+        fd = None
+        try:
+            try:
+                fd = os.open(LOCK_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root_fd)
+            except FileNotFoundError:
+                if not exclusive:
+                    if not unlocked_copy:
+                        raise Refused("no lock file in the backup directory: a copied set needs "
+                                      "--unlocked-copy (and nothing may write it meanwhile)") from None
+                    # nimic nu se creează pe o copie (posibil read-only); nimeni nu scrie copia
+                    self.unlocked = True
+                    _HELD.append(self)
+                    return
+                fd = ops.create(root_fd, LOCK_NAME, "lock")
+                ops.fsync(root_fd, "lock-dir")
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise Refused("the backup set lock is not a regular file")
+            try:
+                fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refused("another backup, set GC or restore holds the backup set lock") from None
+            cur = os.stat(LOCK_NAME, dir_fd=root_fd, follow_symlinks=False)
+            if (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino):
+                raise Refused("the backup set lock was replaced")
+        except OSError as e:
+            if fd is not None:
+                os.close(fd)
+            raise Refused("cannot open or create the backup set lock (%s)"
+                          % errno.errorcode.get(e.errno, e)) from None
+        except BaseException:
+            if fd is not None:
+                os.close(fd)
+            raise
+        self.fd = fd
+        _HELD.append(self)
+
+    def release(self):
+        if self in _HELD:
+            _HELD.remove(self)
+        if self.fd is not None:
+            os.close(self.fd)           # închiderea eliberează flock-ul
+            self.fd = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.release()
+
+
+# ── citiri prin dirfd ──
+
+def _open_dir(parent, name):
+    return os.open(name, _OPEN_DIR, dir_fd=parent)
+
+
+def _lstat(parent, name):
+    return os.stat(name, dir_fd=parent, follow_symlinks=False)
+
+
+def _open_regular(parent, name):
+    """→ (fd, stat). A symlink (ELOOP with O_NOFOLLOW) or non-regular file → ValueError."""
+    try:
+        fd = os.open(name, _OPEN_FILE, dir_fd=parent)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise ValueError("symlink") from None
+        raise
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise ValueError("not a regular file")
+    return fd, st
+
+
+class _FdReader:
+    """A file-like over a pinned fd (pread from 0): what ObjectReader / IndexReader read."""
+
+    def __init__(self, fd):
+        self.fd, self.pos = fd, 0
+
+    def read(self, n):
+        b = os.pread(self.fd, n, self.pos)
+        self.pos += len(b)
+        return b
+
+
+class _FdWriter:
+    def __init__(self, fd):
+        self.fd = fd
+
+    def write(self, b):
+        mv = memoryview(b)
+        n = 0
+        while n < len(mv):
+            n += os.write(self.fd, mv[n:])
+        return n
+
+    def fileno(self):
+        return self.fd
+
+
+def _listdir(fd):
+    return sorted(os.listdir(fd))
+
+
+# ── scanarea rădăcinii (pasul 1) și alegerea setului (pasul 2) ──
+
+@dataclass
+class _SetInfo:
+    name: str
+    set_id: bytes
+    state: str                         # candidate | damaged | abandoned
+    header: dict = None
+    blob: bytes = None
+    why: str = ""
+
+
+def _scan_root(root_fd, report):
+    """Every name at the root. Structure only (no KDF). An I/O error → Refused."""
+    sets = []
+    singles = []
+    for name in _listdir(root_fd):
+        st = _lstat(root_fd, name)
+        if name == LOCK_NAME:
+            continue
+        m = bs._SET_DIR.fullmatch(name)
+        if m:
+            if not stat.S_ISDIR(st.st_mode):
+                report.unknown.append(name + " (not a directory)")
+                continue
+            sets.append(_inspect_set(root_fd, name, bytes.fromhex(m.group(1))))
+            continue
+        if _SINGLE.fullmatch(name) and stat.S_ISREG(st.st_mode):
+            singles.append(name)
+            continue
+        if _SINGLE_TMP.fullmatch(name):
+            continue                    # temporarul lui backup.sh: al lui, nu al nostru
+        report.unknown.append(name)
+    return sets, singles
+
+
+def _inspect_set(root_fd, name, set_id):
+    fd = _open_dir(root_fd, name)
+    try:
+        names = _listdir(fd)
+        if SET_FILE not in names:
+            # fără SET nu poate exista niciun index: doar `.tmp/` = inițializare abandonată
+            # (un director gol: mkdir-ul setului a ajuns pe disc, `.tmp/` nu)
+            if not names or (names == [TMP_DIR] and stat.S_ISDIR(_lstat(fd, TMP_DIR).st_mode)):
+                return _SetInfo(name, set_id, "abandoned")
+            return _SetInfo(name, set_id, "damaged", why="no SET")
+        try:
+            sfd, st = _open_regular(fd, SET_FILE)
+        except ValueError as e:
+            return _SetInfo(name, set_id, "damaged", why="SET: %s" % e)
+        try:
+            if st.st_size != bs.SET_LEN:
+                return _SetInfo(name, set_id, "damaged", why="SET: bad-set-length")
+            blob = os.pread(sfd, bs.SET_LEN + 1, 0)
+        finally:
+            os.close(sfd)
+        try:
+            h = bs.parse_set(blob)
+        except wtbk.WtbkError as e:
+            return _SetInfo(name, set_id, "damaged", why="SET: %s" % e.reason)
+        if h["set_id"] != set_id:
+            return _SetInfo(name, set_id, "damaged", why="SET: set_id ≠ the directory name")
+        return _SetInfo(name, set_id, "candidate", header=h, blob=blob)
+    finally:
+        os.close(fd)
+
+
+def _choose(sets, passphrase, report):
+    """→ (current _SetInfo | None, SetKey | None). > 16 candidates → Refused before any KDF;
+    two that open → Refused. A candidate whose MAC fails is inactive; damaged sets are reported."""
+    cands = [s for s in sets if s.state == "candidate"]
+    for s in sets:
+        if s.state == "damaged":
+            report.damaged.append("%s (%s)" % (s.name, s.why))
+    if len(cands) > bs.MAX_SET_CANDIDATES:
+        raise Refused("%d backup sets in the directory: more than %d are never tried"
+                      % (len(cands), bs.MAX_SET_CANDIDATES))
+    opened = []
+    for s in cands:
+        try:
+            opened.append((s, bs.open_set(s.blob, passphrase)))
+        except wtbk.WtbkError as e:
+            if e.reason != "bad-header-mac":
+                raise
+            report.inactive.append(s.name)
+    if len(opened) > 1:
+        raise Refused("two backup sets open with this passphrase (%s): refused"
+                      % ", ".join(s.name for s, _ in opened))
+    return opened[0] if opened else (None, None)
+
+
+def _check_installation(sets, installation, current):
+    """Confirmed decision 1: another installation's set in the directory → Refused."""
+    if current is not None and current.header["installation_id"] != installation:
+        raise Refused("the backup set %s belongs to another installation" % current.name)
+    for s in sets:
+        if s.state == "candidate" and s.header["installation_id"] != installation:
+            raise Refused("the backup directory holds another installation's set (%s): refused" % s.name)
+
+
+# ── citirea rădăcinilor: indexurile unui set ──
+
+@dataclass
+class _Idx:
+    name: str
+    seq: int
+    run_id: bytes
+    directory: object = None        # None = ilizibil (îndoială)
+    why: str = ""
+
+
+def _set_names(set_fd, report, set_name):
+    """→ (indexes [(name, seq, run_id)] sorted by seq, has objects, has .tmp); unknown names are
+    reported (never deleted, never doubt-clearing)."""
+    idx = []
+    for name in _listdir(set_fd):
+        if name in (SET_FILE, TMP_DIR, OBJ_DIR):
+            continue
+        try:
+            seq, run = bs.parse_index_name(name)
+        except wtbk.WtbkError:
+            report.unknown.append("%s/%s" % (set_name, name))
+            continue
+        idx.append(_Idx(name, seq, run))
+    idx.sort(key=lambda i: (i.seq, i.run_id))
+    return idx
+
+
+def _read_roots(set_fd, passphrase, sk, idx):
+    """Retention step 1: the header MAC, the length formula and the prefix chunks of every index.
+    A failure leaves `directory` None (doubt). OSError other than structure → doubt too."""
+    for i in idx:
+        try:
+            fd, st = _open_regular(set_fd, i.name)
+        except ValueError as e:
+            i.why = str(e)
+            continue
+        except OSError as e:
+            i.why = "unreadable (%s)" % errno.errorcode.get(e.errno, e)
+            continue
+        try:
+            r = bs.IndexReader(_FdReader(fd), passphrase, file_len=st.st_size, set_id=sk.set_id, seq=i.seq,
+                               run_id=i.run_id, max_wts=bs.MAX_LEN - 1)
+            i.directory = r.directory
+        except (wtbk.WtbkError, OSError) as e:
+            i.why = getattr(e, "reason", None) or str(e)
+        finally:
+            os.close(fd)
+
+
+def _doubts(idx, lasts, accept_loss, window_from, kept):
+    """Retention step 1's doubt list: (seq, why). `lasts` = host health's last committed (seq,
+    run_id) as read before this run and now (the run's own commit updates it, so the record from
+    before the run is what proves an older loss). A doubt is cleared when the operator
+    acknowledged its seq, or when its seq is below `window_from` (the oldest of the newest KEEP
+    indexes: it would have rotated out anyway) — except an unreadable index retention would keep
+    (the last known-good one): its roots are unknown, so it stays a doubt."""
+    out = []
+    present = set(i.seq for i in idx)
+    for i in idx:
+        if i.directory is None:
+            out.append((i.seq, "index %s unreadable (%s)" % (i.name, i.why), any(i is k for k in kept)))
+    seqs = [i.seq for i in idx]
+    out += [(q, "two indexes with seq %d" % q, False) for q in sorted({q for q in seqs if seqs.count(q) > 1})]
+    if idx:
+        lo, hi = min(seqs), max(seqs)
+        out += [(q, "index seq %d missing (gap)" % q, False) for q in range(lo, hi + 1) if q not in present]
+    for last in lasts:
+        if last is None:
+            continue
+        seq, run = last
+        same = [i for i in idx if i.seq == seq]
+        if not same:
+            out.append((seq, "the last committed index (seq %d, host health) is missing" % seq, False))
+        elif not any(i.run_id == run for i in same):
+            out.append((seq, "the index with seq %d is not the committed run" % seq, False))
+    return [(q, w) for q, w, pinned in out
+            if q not in accept_loss and (pinned or window_from is None or q >= window_from)]
+
+
+def _root_has(dirs, gen, sha):
+    for d in dirs:
+        e = d.entries.find(gen)
+        if e is not None and e[1] == sha:
+            return True
+    return False
+
+
+# ── store-ul ──
+
+class _Store:
+    def __init__(self, root, passphrase, ops):
+        self.passphrase = passphrase
+        self.ops = ops or Ops()
+        self.root = root
+        self.root_fd = os.open(root, _OPEN_DIR)
+        self.lock = None
+        self.set_fd = None
+
+    def close(self):
+        if self.set_fd is not None:
+            os.close(self.set_fd)
+            self.set_fd = None
+        if self.lock is not None:
+            self.lock.release()
+            self.lock = None
+        if self.root_fd is not None:
+            os.close(self.root_fd)
+            self.root_fd = None
+
+    # pasul 5: curățenie
+    def clean_tmp(self, set_fd, report, set_name):
+        try:
+            tfd = _open_dir(set_fd, TMP_DIR)
+        except FileNotFoundError:
+            return
+        try:
+            gone = False
+            for name in _listdir(tfd):
+                st = _lstat(tfd, name)
+                if not stat.S_ISREG(st.st_mode):
+                    report.unknown.append("%s/.tmp/%s (not a regular file)" % (set_name, name))
+                    continue
+                self.ops.unlink(tfd, name, "tmp")
+                report.cleaned.append("%s/.tmp/%s" % (set_name, name))
+                gone = True
+            if gone:
+                self.ops.fsync(tfd, "tmp")
+        finally:
+            os.close(tfd)
+
+    def remove_abandoned(self, s, report):
+        fd = _open_dir(self.root_fd, s.name)
+        try:
+            if _listdir(fd):
+                self.clean_tmp(fd, report, s.name)
+                tfd = _open_dir(fd, TMP_DIR)
+                try:
+                    left = _listdir(tfd)
+                finally:
+                    os.close(tfd)
+                if left:
+                    report.unknown.append("%s: abandoned initialization kept (%s)" % (s.name, ", ".join(left)))
+                    return
+                self.ops.rmdir(fd, TMP_DIR, "abandoned-tmp")
+                self.ops.fsync(fd, "abandoned-set")
+        finally:
+            os.close(fd)
+        self.ops.rmdir(self.root_fd, s.name, "abandoned")
+        self.ops.fsync(self.root_fd, "abandoned-root")
+        report.cleaned.append(s.name)
+
+    def subdir(self, parent, name, label, create):
+        """Open `name` under `parent`; with `create`, mkdir it and fsync the parent first."""
+        try:
+            return _open_dir(parent, name)
+        except FileNotFoundError:
+            if not create:
+                return None
+        self.ops.mkdir(parent, name, label)
+        self.ops.fsync(parent, label)
+        return _open_dir(parent, name)
+
+
+def _now_ms():
+    return int(time.time() * 1000)
+
+
+def _fetch_directory(source, info, set_id, run_id, seq):
+    """snapshot.objects, every page: strictly increasing gens, digest = the answer's."""
+    ents = []
+    after = None
+    while True:
+        items, more = source.objects(after, PAGE)
+        if not items and more:
+            raise Refused("the source sent an empty page")
+        for g, s, n in items:
+            if after is not None and not g > after:
+                raise Refused("the source's object list is not in gen order")
+            ents.append((g, s, n))
+            after = g
+            if len(ents) > bs.MAX_ENTRIES:
+                raise Refused("too many external generations")
+        if not more:
+            break
+    d = bs.Directory(set_id=set_id, run_id=run_id, seq=seq, created=_now_ms(), wts_len=info["size"], entries=ents)
+    if d.count != info["external"] or d.objects_len != info["external_bytes"]:
+        raise Refused("the source's object list does not match its count / bytes")
+    if not hmac.compare_digest(d.digest(), info["external_digest"]):
+        raise Refused("external_digest mismatch")
+    return d
+
+
+def _check_info(info):
+    def need(k, t):
+        v = info.get(k)
+        if type(v) is not t:
+            raise Refused("bad snapshot answer (%s)" % k)
+        return v
+    for k in ("size", "unpacked", "external", "external_bytes"):
+        if need(k, int) < 0:
+            raise Refused("bad snapshot answer (%s)" % k)
+    for k, n in (("sha256", 32), ("installation", 16), ("external_digest", 32)):
+        if len(need(k, bytes)) != n:
+            raise Refused("bad snapshot answer (%s)" % k)
+    if info["size"] >= bs.MAX_LEN:
+        raise Refused("the core is too large")
+
+
+def write_run(root, passphrase, source, *, keep, evidence, verify_state=None, damaged_hint=(),
+              reserve=None, ops=None, single_files=True, now=None):
+    """One set run, §12.10.2 "Order" steps 1–11. → Report (result committed / uncertain /
+    refused). Never raises for a refusal or an uncertain outcome; a test's injected crash
+    propagates (the process died there)."""
+    if type(keep) is not int or keep < 1:
+        raise ValueError("keep must be ≥ 1")
+    report = Report()
+    t0 = time.monotonic()
+    st = _Store(root, passphrase, ops)
+    released = [False]
+
+    def release():
+        if not released[0]:
+            released[0] = True
+            try:
+                source.release()
+            except Exception:                   # noqa: BLE001 — eliberarea e best-effort
+                pass
+    try:
+        try:
+            _write_steps(st, source, release, report, keep=keep, evidence=evidence,
+                         verify_state=verify_state or VerifyState(), damaged_hint=set(damaged_hint),
+                         reserve=reserve, single_files=single_files, now=now)
+        except Refused as e:
+            report.result, report.reason = "refused", str(e)
+        except Uncertain as e:
+            report.result, report.reason = "uncertain", str(e)
+        except (OSError, ValueError) as e:
+            # o eroare neprevăzută: înainte de link = refuz (nimic publicat ca index); după = incert;
+            # după commit, commit-ul rămâne (retenția își raportează singură eșecurile)
+            if report.result == "committed":
+                report.reason = "after the commit: %s" % e
+            elif report.result == "linking":
+                report.result, report.reason = "uncertain", "after the index link: %s" % e
+            else:
+                report.result, report.reason = "refused", "%s: %s" % (type(e).__name__, e)
+    finally:
+        release()
+        st.close()
+        report.phases["total"] = round(time.monotonic() - t0, 3)
+    return report
+
+
+def _write_steps(st, source, release, report, *, keep, evidence, verify_state, damaged_hint, reserve,
+                 single_files, now):
+    ph = report.phases
+    t = time.monotonic()
+    # 1. lacătul (neblocant), scanarea
+    try:
+        st.lock = SetLock(st.root_fd, exclusive=True, ops=st.ops)
+        sets, singles = _scan_root(st.root_fd, report)
+    except OSError as e:
+        raise Refused("cannot read the backup directory (%s)" % errno.errorcode.get(e.errno, e)) from None
+    # 2. alegerea setului
+    cur, sk = _choose(sets, st.passphrase, report)
+    run_id = bs.new_id()
+    if cur is None:
+        set_id, idx = bs.new_id(), []
+        report.new_set = True
+        last = None
+    else:
+        set_id = cur.set_id
+        st.set_fd = _open_dir(st.root_fd, cur.name)
+        idx = _set_names(st.set_fd, report, cur.name)
+        last = evidence.last(set_id)
+    top = max([i.seq for i in idx] + [last[0] if last else 0])
+    seq = top + 1
+    if seq >= bs.MAX_SEQ:
+        raise Refused("seq exhausted in this set: retire it (--retire-set) to start a new one")
+    report.set_id, report.seq, report.run_id = set_id, seq, run_id
+    ph["scan"] = round(time.monotonic() - t, 3)
+    # 3. sursa
+    t = time.monotonic()
+    info = source.start(set_id, run_id)
+    _check_info(info)
+    directory = _fetch_directory(source, info, set_id, run_id, seq)
+    ph["start"] = round(time.monotonic() - t, 3)
+    # 4. instalația
+    _check_installation(sets, info["installation"], cur)
+    # 5. curățenie și reparare (doar citiri și unlink-uri până la admitere)
+    t = time.monotonic()
+    for s in sets:
+        if s.state == "abandoned":
+            st.remove_abandoned(s, report)
+    new = list(directory.entries)
+    if cur is not None:
+        st.clean_tmp(st.set_fd, report, cur.name)
+        new = _reuse_check(st, sk, directory, damaged_hint, run_id, report)
+    report.objects_reused = directory.count - len(new)
+    ph["repair"] = round(time.monotonic() - t, 3)
+    # 6. admiterea, înaintea primei alocări
+    index_len = wtbk.HDR_LEN + wtbk.MAC_LEN + wtbk.body_len(directory.index_plain_len())
+    shards_new = set()
+    if cur is not None:
+        ofd = st.subdir(st.set_fd, OBJ_DIR, "objects", False)
+        have = set(_listdir(ofd)) if ofd is not None else set()
+        if ofd is not None:
+            os.close(ofd)
+        new_dirs = 0 if ofd is not None else 1
+    else:
+        have, new_dirs = set(), 3          # set-<id>, .tmp, objects
+    for e in new:
+        sh = bs.object_shard(e[0])
+        if sh not in have:
+            shards_new.add(sh)
+    new_dirs += len(shards_new)
+    w = index_len + sum(bs.object_file_len(e[2]) for e in new) + META_BYTES + DIR_BYTES * new_dirs
+    if cur is None:
+        w += bs.SET_LEN
+    inodes = len(new) + new_dirs + INODE_SLACK
+    keep_free = backup.headroom(st.root) if reserve is None else reserve
+    sv = st.ops.statvfs(st.root_fd)
+    free = sv.f_bavail * sv.f_frsize
+    if free - w < keep_free:
+        raise Refused("not enough space in the backup directory: %d MiB needed above the %d MiB reserve, "
+                      "%d MiB free" % (w >> 20, keep_free >> 20, free >> 20))
+    # un sistem de fișiere fără evidența inode-urilor (f_files = 0, ex. btrfs) nu are această limită
+    if sv.f_files and sv.f_favail < inodes:
+        raise Refused("not enough free inodes in the backup directory: %d needed, %d free" % (inodes, sv.f_favail))
+    # 7.–10. sub bugetul de scriere
+    with backup.write_budget(keep_free):
+        _publish(st, source, release, report, cur, sk, info, directory, new, evidence)
+    # 11. retenție și GC
+    t = time.monotonic()
+    _retention(st, report, keep=keep, evidence=evidence, verify_state=verify_state, accept_loss=(), prior=last,
+               rotate=True, now=now)
+    if single_files and not report.doubts and report.retention == "ok":
+        try:
+            _rotate_singles(st, report, singles, keep)
+        except OSError as e:
+            report.retention = "held: single files (%s)" % e
+    ph["retention"] = round(time.monotonic() - t, 3)
+
+
+def _reuse_check(st, sk, directory, damaged_hint, run_id, report):
+    """Step 5: every entry whose object exists gets the shallow check (name, regular, header MAC,
+    header fields = the entry, file length); those named in `damaged_hint` (gen ids from the last
+    whole-set report) the deep one. A failure is structural damage: quarantined, and the entry
+    becomes a new object of this run. → the entries that need a new object."""
+    new = []
+    ofd = None
+    shards = {}
+    try:
+        try:
+            ofd = _open_dir(st.set_fd, OBJ_DIR)
+        except FileNotFoundError:
+            return list(directory.entries)
+        for e in directory.entries:
+            gen, sha, plen = e
+            sh = bs.object_shard(gen)
+            if sh not in shards:
+                try:
+                    shards[sh] = _open_dir(ofd, sh)
+                except FileNotFoundError:
+                    shards[sh] = None
+            sfd = shards[sh]
+            name = bs.object_name(gen, sha)
+            if sfd is None:
+                new.append(e)
+                continue
+            try:
+                lst = _lstat(sfd, name)
+            except FileNotFoundError:
+                new.append(e)
+                continue
+            if not stat.S_ISREG(lst.st_mode):
+                # nu ștergem niciodată un non-fișier: nici nu-l putem înlocui fără să-l ștergem
+                raise Refused("objects/%s/%s is not a regular file: refused (never deleted)" % (sh, name))
+            why = _check_object(sfd, name, sk, e, deep=gen in damaged_hint)
+            if why is None:
+                continue
+            _quarantine(st, ofd, sfd, sh, name, run_id)
+            report.repaired.append("%s (%s)" % (name, why))
+            new.append(e)
+    finally:
+        for fd in shards.values():
+            if fd is not None:
+                os.close(fd)
+        if ofd is not None:
+            os.close(ofd)
+    return new
+
+
+def _check_object(sfd, name, sk, entry, *, deep):
+    """None if the object passes; else the reason (structural damage). EIO while reading = damage;
+    any other OSError → Refused (we cannot tell)."""
+    try:
+        fd, fst = _open_regular(sfd, name)
+    except ValueError as e:
+        raise Refused("%s: %s" % (name, e)) from None
+    try:
+        r = bs.ObjectReader(_FdReader(fd), sk, file_len=fst.st_size, expect=entry)
+        if deep:
+            while r.read(READ_MAX):
+                pass
+            r.finish()
+        return None
+    except wtbk.WtbkError as e:
+        return e.reason
+    except OSError as e:
+        if e.errno == errno.EIO:
+            return "EIO"
+        raise Refused("cannot read %s (%s)" % (name, errno.errorcode.get(e.errno, e))) from None
+    finally:
+        os.close(fd)
+
+
+def _quarantine(st, ofd, sfd, sh, name, run_id):
+    """link to `.bad/<name>.<run_id>` → fsync `.bad` → unlink the original → fsync the shard."""
+    bfd = st.subdir(ofd, BAD_DIR, "bad-dir", True)
+    try:
+        st.ops.link(sfd, name, bfd, "%s.%s" % (name, run_id.hex()), "quarantine")
+        st.ops.fsync(bfd, "quarantine-bad")
+    finally:
+        os.close(bfd)
+    st.ops.unlink(sfd, name, "quarantine")
+    st.ops.fsync(sfd, "quarantine-shard")
+
+
+def _publish(st, source, release, report, cur, sk, info, directory, new, evidence):
+    ph = report.phases
+    t = time.monotonic()
+    # 7. setul nou
+    if cur is None:
+        name = bs.set_dir_name(directory.set_id)
+        st.ops.mkdir(st.root_fd, name, "set")
+        st.ops.fsync(st.root_fd, "set")
+        st.set_fd = _open_dir(st.root_fd, name)
+        tfd = st.subdir(st.set_fd, TMP_DIR, "tmp", True)
+        try:
+            blob, sk = bs.make_set(st.passphrase, set_id=directory.set_id, installation_id=info["installation"],
+                                   created=_now_ms())
+            _write_file(st, tfd, "SET.tmp", blob, "set-file")
+            st.ops.link(tfd, "SET.tmp", st.set_fd, SET_FILE, "set-file")
+            st.ops.unlink(tfd, "SET.tmp", "set-file-tmp")
+            st.ops.fsync(st.set_fd, "set-file")
+        finally:
+            os.close(tfd)
+    tfd = st.subdir(st.set_fd, TMP_DIR, "tmp", True)
+    ofd = st.subdir(st.set_fd, OBJ_DIR, "objects", bool(new))
+    held = []
+    shards = {}
+    try:
+        # 8. indexul temporar: prefixul + nucleul, ultimul chunk doar după ce SHA-256 s-a potrivit
+        iname = "%s.wtbi.tmp" % directory.run_id.hex()
+        ifd = st.ops.create(tfd, iname, "index-tmp")
+        held.append(ifd)
+        iw = bs.IndexWriter(backup.metered(_FdWriter(ifd), "backup set index"), st.passphrase, directory,
+                            unpacked_len=info["unpacked"], wts_sha256=info["sha256"])
+        off = 0
+        while off < info["size"]:
+            b = source.read(off, min(READ_MAX, info["size"] - off))
+            if not b:
+                raise Refused("the source's core ended early")
+            iw.write(b)
+            off += len(b)
+        iw.close()
+        ph["core"] = round(time.monotonic() - t, 3)
+        t = time.monotonic()
+        # obiectele noi, în ordinea gen
+        published = []
+        for e in new:
+            gen, sha, plen = e
+            sh = bs.object_shard(gen)
+            if sh not in shards:
+                shards[sh] = st.subdir(ofd, sh, "shard", True)
+            oname = bs.object_name(gen, sha)
+            tname = oname + ".tmp"
+            fd = st.ops.create(tfd, tname, "object-tmp")
+            held.append(fd)
+            ow = bs.ObjectWriter(backup.metered(_FdWriter(fd), "backup set object"), sk, gen_id=gen, sha256=sha,
+                                 plain_len=plen)
+            o = 0
+            while o < plen:
+                b = source.object(gen, o, min(READ_MAX, plen - o))
+                if not b:
+                    raise Refused("the source's object %s ended early" % gen.hex())
+                ow.write(b)
+                o += len(b)
+            ow.close()
+            st.ops.fsync(fd, "object")
+            try:
+                st.ops.link(tfd, tname, shards[sh], oname, "object")
+            except FileExistsError:
+                raise Refused("objects/%s/%s appeared during the run" % (sh, oname)) from None
+            st.ops.unlink(tfd, tname, "object-tmp")
+            st.ops.fsync(shards[sh], "object-shard")
+            published.append((shards[sh], oname, fd, e))
+            report.objects_new += 1
+            report.bytes_new += bs.object_file_len(plen)
+        ph["objects"] = round(time.monotonic() - t, 3)
+        # 9. eliberarea snapshot-ului, apoi verificarea fișierelor terminate, de pe disc
+        release()
+        t = time.monotonic()
+        _verify_index(st, tfd, iname, ifd, directory, info)
+        for sfd, oname, fd, e in published:
+            _verify_object(st, sfd, oname, fd, sk, e)
+        ph["verify"] = round(time.monotonic() - t, 3)
+        # 10. commit
+        st.ops.fsync(ifd, "index")
+        final = bs.index_name(directory.seq, directory.run_id)
+        report.result = "linking"
+        try:
+            st.ops.link(tfd, iname, st.set_fd, final, "index")
+        except FileExistsError:
+            report.result = "refused"
+            raise Refused("%s already exists" % final) from None
+        try:
+            st.ops.fsync(st.set_fd, "index-dir")
+            evidence.record(directory.set_id, directory.seq, directory.run_id)
+        except Exception as e:  # noqa: BLE001
+            raise Uncertain("after the index link: %s" % e) from None
+        report.result = "committed"
+        # temporarul e acum un al doilea nume al indexului; curățenia următoare îl ia oricum
+        try:
+            st.ops.unlink(tfd, iname, "index-tmp")
+        except OSError:
+            pass
+    finally:
+        for fd in held + list(shards.values()):
+            os.close(fd)
+        os.close(tfd)
+        if ofd is not None:
+            os.close(ofd)
+
+
+def _write_file(st, dir_fd, name, data, label):
+    fd = st.ops.create(dir_fd, name, label)
+    try:
+        _FdWriter(fd).write(data)
+        st.ops.fsync(fd, label)
+    finally:
+        os.close(fd)
+
+
+def _same_file(dir_fd, name, fd):
+    a = os.fstat(fd)
+    rfd, b = _open_regular(dir_fd, name)
+    if (a.st_dev, a.st_ino, a.st_size) != (b.st_dev, b.st_ino, b.st_size):
+        os.close(rfd)
+        raise Refused("%s changed on disk before it was verified" % name)
+    return rfd, b
+
+
+def _verify_index(st, tfd, iname, ifd, directory, info):
+    """Step 9: the index temp in full from disk (header MAC, every chunk, final, EOF; prefix = the
+    directory; WTS1 SHA-256 = the gateway's)."""
+    rfd, fst = _same_file(tfd, iname, ifd)
+    try:
+        r = bs.IndexReader(_FdReader(rfd), st.passphrase, file_len=fst.st_size, set_id=directory.set_id,
+                           seq=directory.seq, run_id=directory.run_id, max_wts=directory.wts_len)
+        if r.directory.encode() != directory.encode() or r.unpacked_len != info["unpacked"]:
+            raise Refused("the index on disk is not the one written")
+        s = r.wts()
+        while s.read(READ_MAX):
+            pass
+        r.finish()
+        if not hmac.compare_digest(r.wts_sha256, info["sha256"]):
+            raise Refused("the index's WTS1 on disk is not the gateway's")
+    except wtbk.WtbkError as e:
+        raise Refused("the index on disk failed its check (%s)" % e.reason) from None
+    finally:
+        os.close(rfd)
+
+
+def _verify_object(st, sfd, oname, fd, sk, e):
+    rfd, fst = _same_file(sfd, oname, fd)
+    try:
+        r = bs.ObjectReader(_FdReader(rfd), sk, file_len=fst.st_size, expect=e)
+        n = 0
+        while True:
+            b = r.read(READ_MAX)
+            if not b:
+                break
+            n += len(b)
+        r.finish()
+        if n != e[2]:
+            raise Refused("object %s: length" % oname)
+    except wtbk.WtbkError as x:
+        raise Refused("the object %s on disk failed its check (%s)" % (oname, x.reason)) from None
+    finally:
+        os.close(rfd)
+
+
+# ── retenție (pașii 1–3) ──
+
+def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate, now, prior=None):
+    """Read the roots, rotate (only `rotate` and no doubt), then GC (no doubt, rotation durable)."""
+    idx = _set_names(st.set_fd, Report(), "")      # numele necunoscute sunt deja raportate
+    sk = _reopen_set(st)
+    _read_roots(st.set_fd, st.passphrase, sk, idx)
+    last = evidence.last(report.set_id)
+    # ce ar păstra rotația: cele mai noi KEEP (+ ultimul known-good, când trebuie ținut)
+    ordered = sorted(idx, key=lambda i: (i.seq, i.run_id))
+    kept = ordered[-keep:] if rotate else ordered
+    window_from = kept[0].seq if rotate and kept else None
+    kg = _known_good(ordered, verify_state, now) if rotate else None
+    if kg is not None and not any(kg is k for k in kept):
+        # excepția known-good: păstrat în afara ferestrei, fără să-i coboare marginea (un index
+        # pierdut între el și fereastră ar fi fost rotit oricum)
+        kept = [kg] + kept
+        report.kept_known_good = (kg.seq, kg.run_id)
+    doubts = _doubts(ordered, [prior, last], set(accept_loss), window_from, kept)
+    report.doubts = [w for _, w in doubts]
+    if doubts:
+        report.retention = "held: doubt"
+        report.gc = "skipped: doubt"
+        return
+    # 2. rotația, cel mai vechi întâi; un fsync eșuat = ștergerea nu e durabilă → fără GC
+    try:
+        if rotate:
+            for i in ordered:
+                if any(i is k for k in kept):
+                    continue
+                if i.directory is None:
+                    # ilizibil (symlink, fișier stricat) sub fereastră: îndoiala lui s-a stins, dar un
+                    # nume pe care nu l-am putut citi nu se șterge niciodată automat
+                    report.unknown.append("%s (unreadable index, kept)" % i.name)
+                    continue
+                st.ops.unlink(st.set_fd, i.name, "rotate")
+                st.ops.fsync(st.set_fd, "rotate")
+                report.deleted_indexes.append(i.name)
+        report.retention = "ok"
+    except OSError as e:
+        report.retention = "held: %s" % e
+        report.gc = "skipped: rotation not durable"
+        return
+    # un index ilizibil rămas fără îndoială a fost recunoscut de operator (--accept-loss) sau e sub
+    # fereastra păstrată: rădăcinile lui sunt pierdute oricum
+    roots = [i.directory for i in kept if i.directory is not None]
+    # 3. GC
+    try:
+        report.deleted_objects = _gc(st, roots, report)
+        report.gc = "ok"
+    except OSError as e:
+        report.gc = "skipped: %s" % e
+
+
+def _reopen_set(st):
+    fd = os.open(SET_FILE, _OPEN_FILE, dir_fd=st.set_fd)
+    try:
+        blob = os.pread(fd, bs.SET_LEN + 1, 0)
+    finally:
+        os.close(fd)
+    return bs.open_set(blob, st.passphrase)
+
+
+def _known_good(ordered, vs, now):
+    """The last known-good index, kept while the last whole-set pass failed, is overdue (> 8 days)
+    or found structural damage newer than it."""
+    if vs is None or vs.known_good is None:
+        return None
+    now = time.time() if now is None else now
+    hold = vs.ok is not True or vs.when is None or now - vs.when > OVERDUE_SECS or vs.structural_newer
+    if not hold:
+        return None
+    seq, run = vs.known_good
+    for i in ordered:
+        if i.seq == seq and i.run_id == run:
+            return i
+    return None
+
+
+def _gc(st, roots, report):
+    """Every object and `.bad` entry whose name is not a root is unlinked, then its shard fsynced.
+    Unknown or non-regular names are reported, never deleted."""
+    n = 0
+    try:
+        ofd = _open_dir(st.set_fd, OBJ_DIR)
+    except FileNotFoundError:
+        return 0
+    try:
+        for sh in _listdir(ofd):
+            sst = _lstat(ofd, sh)
+            if not stat.S_ISDIR(sst.st_mode) or not (_SHARD.fullmatch(sh) or sh == BAD_DIR):
+                report.unknown.append("objects/%s" % sh)
+                continue
+            sfd = _open_dir(ofd, sh)
+            try:
+                gone = 0
+                for name in _listdir(sfd):
+                    if sh == BAD_DIR:
+                        m = _BAD_NAME.fullmatch(name)
+                        base = m.group(1) if m else None
+                    else:
+                        base = name
+                    try:
+                        gen, sha = bs.parse_object_name(base) if base else (None, None)
+                    except wtbk.WtbkError:
+                        gen = None
+                    if gen is None or (sh != BAD_DIR and bs.object_shard(gen) != sh):
+                        report.unknown.append("objects/%s/%s" % (sh, name))
+                        continue
+                    if not stat.S_ISREG(_lstat(sfd, name).st_mode):
+                        report.unknown.append("objects/%s/%s (not a regular file)" % (sh, name))
+                        continue
+                    if _root_has(roots, gen, sha):
+                        continue
+                    st.ops.unlink(sfd, name, "gc")
+                    gone += 1
+                if gone:
+                    st.ops.fsync(sfd, "gc")
+                n += gone
+            finally:
+                os.close(sfd)
+    finally:
+        os.close(ofd)
+    return n
+
+
+def _rotate_singles(st, report, singles, keep):
+    """Retention step 4: once the current set holds KEEP committed indexes the single files go,
+    oldest first; before that the newest KEEP − n stay."""
+    n = len([x for x in _listdir(st.set_fd) if x.startswith("idx-")])
+    stay = max(0, keep - n)
+    ordered = sorted(singles, key=lambda s: (_SINGLE.fullmatch(s).group(1), s))
+    drop = ordered[:len(ordered) - stay] if stay else ordered
+    for name in drop:
+        if not stat.S_ISREG(_lstat(st.root_fd, name).st_mode):
+            continue
+        st.ops.unlink(st.root_fd, name, "single")
+        report.deleted_singles.append(name)
+    if drop:
+        st.ops.fsync(st.root_fd, "single")
+
+
+# ── --set-gc ──
+
+def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), ops=None):
+    """`backup.sh --set-gc [--accept-loss <seq>]`: choose the set (read-only), the installation
+    check, step 5's cleanup, then Retention steps 1 and 3. No snapshot, no commit, no rotation."""
+    report = Report(result="refused")
+    st = _Store(root, passphrase, ops)
+    try:
+        try:
+            st.lock = SetLock(st.root_fd, exclusive=True, ops=st.ops)
+            sets, _ = _scan_root(st.root_fd, report)
+            cur, sk = _choose(sets, passphrase, report)
+            _check_installation(sets, installation, cur)
+            for s in sets:
+                if s.state == "abandoned":
+                    st.remove_abandoned(s, report)
+            if cur is None:
+                report.result, report.reason = "ok", "no backup set opens with this passphrase"
+                return report
+            report.set_id = cur.set_id
+            st.set_fd = _open_dir(st.root_fd, cur.name)
+            st.clean_tmp(st.set_fd, report, cur.name)
+            _set_names(st.set_fd, report, cur.name)
+            _retention(st, report, keep=1, evidence=evidence, verify_state=None, accept_loss=accept_loss,
+                       rotate=False, now=None)
+            report.result = "ok"
+        except Refused as e:
+            report.reason = str(e)
+        except OSError as e:
+            report.reason = "%s: %s" % (type(e).__name__, e)
+    finally:
+        st.close()
+    return report
+
+
+# ── --retire-set ──
+
+def retire_set(root, passphrase, set_id, *, ops=None):
+    """`backup.sh --retire-set <set_id>`: the operator deletes one set that is not the current one
+    (inactive, damaged, or an abandoned initialization). The whole set is scanned first; anything
+    outside the layout (a symlink, a non-regular file, an unknown name) keeps the set, reported,
+    and nothing is deleted. Then: indexes, objects and `.bad`, `.tmp`, SET, the directories."""
+    report = Report(result="refused", set_id=set_id)
+    st = _Store(root, passphrase, ops)
+    try:
+        try:
+            st.lock = SetLock(st.root_fd, exclusive=True, ops=st.ops)
+            sets, _ = _scan_root(st.root_fd, report)
+            name = bs.set_dir_name(set_id)
+            target = [s for s in sets if s.name == name]
+            if not target:
+                raise Refused("no backup set %s" % name)
+            cur, _ = _choose(sets, passphrase, Report())
+            if cur is not None and cur.name == name:
+                raise Refused("%s opens with this passphrase: it is the current set, never retired" % name)
+            plan = _retire_plan(st.root_fd, name)
+            if plan["unknown"]:
+                report.unknown += plan["unknown"]
+                raise Refused("%s holds names outside the layout: kept" % name)
+            _retire_apply(st, name, plan, report)
+            report.result = "ok"
+        except Refused as e:
+            report.reason = str(e)
+        except OSError as e:
+            report.reason = "%s: %s" % (type(e).__name__, e)
+    finally:
+        st.close()
+    return report
+
+
+def _retire_plan(root_fd, name):
+    plan = {"idx": [], "objs": {}, "tmp": [], "set": False, "dirs": set(), "unknown": []}
+    sfd = _open_dir(root_fd, name)
+    try:
+        for n in _listdir(sfd):
+            s = _lstat(sfd, n)
+            if n == SET_FILE and stat.S_ISREG(s.st_mode):
+                plan["set"] = True
+            elif n in (TMP_DIR, OBJ_DIR) and stat.S_ISDIR(s.st_mode):
+                plan["dirs"].add(n)
+            elif bs._IDX_NAME.fullmatch(n) and stat.S_ISREG(s.st_mode):
+                plan["idx"].append(n)
+            else:
+                plan["unknown"].append("%s/%s" % (name, n))
+        if TMP_DIR in plan["dirs"]:
+            tfd = _open_dir(sfd, TMP_DIR)
+            try:
+                for n in _listdir(tfd):
+                    if stat.S_ISREG(_lstat(tfd, n).st_mode):
+                        plan["tmp"].append(n)
+                    else:
+                        plan["unknown"].append("%s/.tmp/%s" % (name, n))
+            finally:
+                os.close(tfd)
+        if OBJ_DIR in plan["dirs"]:
+            ofd = _open_dir(sfd, OBJ_DIR)
+            try:
+                for sh in _listdir(ofd):
+                    if not stat.S_ISDIR(_lstat(ofd, sh).st_mode) or not (_SHARD.fullmatch(sh) or sh == BAD_DIR):
+                        plan["unknown"].append("%s/objects/%s" % (name, sh))
+                        continue
+                    shfd = _open_dir(ofd, sh)
+                    try:
+                        lst = []
+                        for n in _listdir(shfd):
+                            ok = stat.S_ISREG(_lstat(shfd, n).st_mode) and (
+                                _BAD_NAME.fullmatch(n) if sh == BAD_DIR else bs._OBJ_NAME.fullmatch(n))
+                            if ok:
+                                lst.append(n)
+                            else:
+                                plan["unknown"].append("%s/objects/%s/%s" % (name, sh, n))
+                        plan["objs"][sh] = lst
+                    finally:
+                        os.close(shfd)
+            finally:
+                os.close(ofd)
+    finally:
+        os.close(sfd)
+    return plan
+
+
+def _retire_apply(st, name, plan, report):
+    sfd = _open_dir(st.root_fd, name)
+    try:
+        # indexurile întâi: un set retras pe jumătate nu mai poate trece drept un set cu backup-uri
+        for n in plan["idx"]:
+            st.ops.unlink(sfd, n, "retire-index")
+            report.deleted_indexes.append(n)
+        st.ops.fsync(sfd, "retire-index")
+        if OBJ_DIR in plan["dirs"]:
+            ofd = _open_dir(sfd, OBJ_DIR)
+            try:
+                for sh, lst in plan["objs"].items():
+                    shfd = _open_dir(ofd, sh)
+                    try:
+                        for n in lst:
+                            st.ops.unlink(shfd, n, "retire-object")
+                            report.deleted_objects += 1
+                        st.ops.fsync(shfd, "retire-object")
+                    finally:
+                        os.close(shfd)
+                    st.ops.rmdir(ofd, sh, "retire-shard")
+                st.ops.fsync(ofd, "retire-shard")
+            finally:
+                os.close(ofd)
+            st.ops.rmdir(sfd, OBJ_DIR, "retire-objects")
+        if TMP_DIR in plan["dirs"]:
+            tfd = _open_dir(sfd, TMP_DIR)
+            try:
+                for n in plan["tmp"]:
+                    st.ops.unlink(tfd, n, "retire-tmp")
+            finally:
+                os.close(tfd)
+            st.ops.rmdir(sfd, TMP_DIR, "retire-tmpdir")
+        if plan["set"]:
+            st.ops.unlink(sfd, SET_FILE, "retire-set-file")
+        st.ops.fsync(sfd, "retire-set")
+    finally:
+        os.close(sfd)
+    st.ops.rmdir(st.root_fd, name, "retire-dir")
+    st.ops.fsync(st.root_fd, "retire-root")
