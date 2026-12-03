@@ -110,10 +110,18 @@ if a[:2] == ["volume", "ls"]:
     sys.exit(0)
 if a[:1] == ["rm"]:
     sys.exit(0)
-if a[:1] == ["ps"] and any(x.startswith("name=") for x in a):
-    # L2: ajutoarele cu nume (scriptul le caută după prefix); `helpers` = numele „rămase"
-    pfx = [x[len("name=^"):] for x in a if x.startswith("name=^")][0]
-    print("\n".join(n for n in rd("helpers").split() if n.startswith(pfx)))
+if a[:1] == ["ps"] and any(x.startswith("label=") for x in a):
+    # L2/L-a: ajutoarele „rămase": `helpers` = linii „ID VOLUM PID"; filtrele de etichetă sunt EXACTE
+    want = dict(x[len("label="):].split("=", 1) for x in a if x.startswith("label="))
+    out = []
+    for line in rd("helpers").splitlines():
+        if not line.strip():
+            continue
+        cid, v, pid = line.split()
+        lab = {"webterm.bk.volume": v, "webterm.bk.pid": pid}
+        if all(lab.get(k) == val for k, val in want.items()):
+            out.append(cid)
+    print("\n".join(out))
     sys.exit(0)
 if a[:1] == ["ps"]:
     if rd("ps_fail"):
@@ -177,7 +185,8 @@ if a[:1] == ["exec"]:
 if a[:1] != ["run"]:
     print("fake docker: unexpected %%s" %% a, file=sys.stderr)
     sys.exit(9)
-VAL = {"-v", "-e", "--entrypoint", "--env-file", "--volumes-from", "--user", "-u", "--network", "-w", "--name"}
+VAL = {"-v", "-e", "--entrypoint", "--env-file", "--volumes-from", "--user", "-u", "--network", "-w", "--name",
+       "--label"}
 env = base_env()
 MAP = {"/data": "WT_DATA", "/out": "WT_OUT", "/in": "WT_IN"}
 MOUNTS = {}                 # destinaţia din container → calea pe host (argumentele hostops se traduc)
@@ -2128,18 +2137,20 @@ def test_l2r(e):
     os.makedirs(os.path.join(out, ".verify-stale1", "w"), 0o700)
     X = {"WEBTERM_VOLUME": "l2rv", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": out,
          "WEBTERM_BACKUP_STATE_DIR": os.path.join(base, "state"), "WEBTERM_BACKUP_LAYOUT": "set"}
-    e.put("helpers", "webterm-bk-l2rv-999999-1 webterm-bk-othervol-1-1")
+    # L-a: etichete exacte — „l2rv-other" și „l2rvX" încep cu „l2rv", dar sunt alte volume
+    e.put("helpers", "dead1 l2rv 999999\nother1 l2rv-other 1\nother2 l2rvX 1\nother3 othervol 1\n")
     try:
         rc, o = e.run("backup.sh", extra=X)
     finally:
         e.put("helpers", None)
     calls = e.calls().splitlines()
     runs = [c for c in calls if c.startswith("run ")]
-    check("L2: every helper `docker run` has --init and a --name webterm-bk-<volume>-<pid>-…",
-          runs and all(" --init " in c and " --name webterm-bk-l2rv-" in c for c in runs), runs[:2])
-    check("L2: a leftover helper of this volume (killed run) is removed; another volume's is not",
-          "rm -f webterm-bk-l2rv-999999-1" in calls and not any("othervol" in c for c in calls if c.startswith("rm")),
-          [c for c in calls if c.startswith("rm")])
+    check("L2/L-a: every helper `docker run` has --init, a --name and the exact volume / pid labels",
+          runs and all(" --init " in c and " --name webterm-bk-l2rv-" in c and " --label webterm.bk.volume=l2rv " in c
+                       and " --label webterm.bk.pid=" in c for c in runs), runs[:2])
+    rms = [c for c in calls if c.startswith("rm")]
+    check("L2/L-a: a leftover helper of this volume is removed; those of l2rv-other, l2rvX, othervol are not",
+          "rm -f dead1" in calls and not any(x in " ".join(rms) for x in ("other1", "other2", "other3")), rms)
     check("L2: a stale .verify-* directory is swept", rc == 0 and not os.path.exists(os.path.join(out, ".verify-stale1")),
           os.listdir(out))
     # TERM la mijlocul unei rulări: trap-ul scoate ajutoarele ACESTUI pid
@@ -2152,14 +2163,15 @@ def test_l2r(e):
             if "set-backup" in e.calls():
                 break
             _t.sleep(0.1)
-        e.put("helpers", "webterm-bk-l2rv-%d-42" % p.pid)
+        e.put("helpers", "mine42 l2rv %d\nmine43 l2rv-other %d\n" % (p.pid, p.pid))
         p.send_signal(signal.SIGTERM)
         o, _ = p.communicate(timeout=60)
     finally:
         e.put("hostops_pre", None)
         e.put("helpers", None)
     check("L2: SIGTERM mid-run → exit 143 and its own helpers are removed by the trap",
-          p.returncode == 143 and ("rm -f webterm-bk-l2rv-%d-42" % p.pid) in e.calls(), (p.returncode, e.calls()[-300:]))
+          p.returncode == 143 and "rm -f mine42" in e.calls() and "mine43" not in e.calls(),
+          (p.returncode, e.calls()[-300:]))
 
 
 UNCERTAIN = ("import sys\nif sys.argv[1:2] == ['set-backup']:\n"

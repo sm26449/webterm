@@ -107,7 +107,7 @@ _bk_status() {
   [ -z "${BK_TMP:-}" ] || rm -f "$BK_TMP"      # o arhivă neverificată nu rămâne niciodată
   [ -z "${PASSDIR:-}" ] || rm -rf -- "$PASSDIR"
   [ -z "${VPRIV:-}" ] || rm -rf -- "$VPRIV"
-  [ -z "${HELPER_PFX:-}" ] || helpers_rm "$HELPER_PFX-$$-"
+  [ -z "${HELPER_PFX:-}" ] || helpers_rm "$$"
   [ -x "$BK_SELF_DIR/host-health.sh" ] || return 0
   if [ "$OP" != backup ]; then
     if [ "$OP" = verify-set ] && [ "$rc" != 0 ] && [ "$BK_RECORDED" = 0 ]; then
@@ -170,12 +170,17 @@ VOLUME="${WEBTERM_VOLUME:-webterm_webterm-data}"
 # să nu rămână ținut de un scriitor orfan
 HELPER_PFX="webterm-bk-$(printf '%s' "$VOLUME" | tr -c 'a-zA-Z0-9_.-' '_')"
 helper_name() { printf '%s-%s-%s' "$HELPER_PFX" "$$" "$RANDOM$RANDOM"; }
-helpers_rm() {   # helpers_rm PREFIX: force-remove the helper containers whose name starts with it
-  local ids
-  ids=$(docker ps -aq --filter "name=^$1" 2>/dev/null) || return 0
+# L-a (verificarea fazei 5): numele e doar pentru oameni; găsirea ajutoarelor merge după etichete EXACTE
+# (volumul și PID-ul) — un filtru `name=^X` prindea și ajutoarele volumului X-altul, iar `.` era wildcard.
+# Etichetele nu sunt `traefik.*`, iar ajutoarele rulează cu --network none.
+HL=(--label "webterm.bk.volume=$VOLUME" --label "webterm.bk.pid=$$")
+helpers_rm() {   # helpers_rm [PID]: force-remove this volume's helper containers (of PID only, when given)
+  local ids f=(--filter "label=webterm.bk.volume=$VOLUME")
+  [ -z "${1:-}" ] || f+=(--filter "label=webterm.bk.pid=$1")
+  ids=$(docker ps -aq "${f[@]}" 2>/dev/null) || return 0
   [ -z "$ids" ] || printf '%s\n' "$ids" | xargs docker rm -f >/dev/null 2>&1 || true
 }
-helpers_rm "$HELPER_PFX-"
+helpers_rm
 trap 'exit 143' TERM
 trap 'exit 130' INT
 OUT="${WEBTERM_BACKUP_DIR:-/var/backups/webterm}"
@@ -249,7 +254,7 @@ docker volume inspect "$VOLUME" >/dev/null 2>&1 || {
 }
 
 BK_REASON="the snapshot of the data volume failed"
-BK_RUN=$(docker run --rm -i --init --name "$(helper_name)" --entrypoint python3 \
+BK_RUN=$(docker run --rm -i --init --name "$(helper_name)" "${HL[@]}" --entrypoint python3 \
   -v "$VOLUME":/data -v "$OUT":/out -e STAMP="$STAMP" -e CLASSIFY_ONLY="$([ "$OP" = backup ] || echo 1)" \
   "$IMAGE" - <<'PY'
 import sqlite3, stat, sys, tarfile, os
@@ -414,7 +419,7 @@ hostops() {   # hostops live|ro|rw ARGS…
     return
   fi
   local ro=""; [ "$mode" = ro ] && ro=":ro"
-  docker run --rm -i --init --name "$(helper_name)" --network none --user "$OWNER" --entrypoint python3 \
+  docker run --rm -i --init --name "$(helper_name)" "${HL[@]}" --network none --user "$OWNER" --entrypoint python3 \
     -v "$VOLUME:/data$ro" "${KEY_ARGS[@]}" "${PASS_ARGS[@]}" "$APP_IMG" -m app.hostops "$@"
 }
 bk_refuse() {   # bk_refuse REASON MESSAGE…
@@ -445,7 +450,7 @@ ctl_mount() {   # → CTL_ARGS: only DATA_DIR/.ctl, read-only; 1 when it cannot 
 }
 keyless() {   # keyless ro|rw ARGS…: app image, service user, no network, no key, no data volume
   local ro=""; [ "$1" = ro ] && ro=":ro"; shift
-  docker run --rm -i --init --name "$(helper_name)" --network none --user "$OWNER" --entrypoint python3 \
+  docker run --rm -i --init --name "$(helper_name)" "${HL[@]}" --network none --user "$OWNER" --entrypoint python3 \
     -v "$SET_ROOT:/backup$ro" -v "$STATE_W:/state" "${KL_EXTRA[@]}" "${PASS_ARGS[@]}" \
     "$APP_IMG" -m app.hostops "$@"
 }
@@ -616,7 +621,7 @@ set_mode() {   # the set operations; never returns
       "REFUSING: $VOLUME/.ctl cannot be mounted on its own here (not the local volume driver?)."
     rc=0; out=$(KL_EXTRA=("${CTL_ARGS[@]}"); keyless rw set-backup --root /backup --state /state --keep "$KEEP" --live 2>&1) || rc=$?
   else
-    rc=0; out=$(docker run --rm -i --init --name "$(helper_name)" --network none --user "$OWNER" --entrypoint python3 \
+    rc=0; out=$(docker run --rm -i --init --name "$(helper_name)" "${HL[@]}" --network none --user "$OWNER" --entrypoint python3 \
       -v "$VOLUME:/data" "${KEY_ARGS[@]}" -v "$SET_ROOT:/backup" -v "$STATE_W:/state" "${PASS_ARGS[@]}" \
       "$APP_IMG" -m app.hostops set-backup --root /backup --state /state --keep "$KEEP" 2>&1) || rc=$?
   fi

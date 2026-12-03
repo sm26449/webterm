@@ -27,7 +27,9 @@ secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'; }
 cleanup() {
   docker rm -f $APP $APP2 $APP3 >/dev/null 2>&1 || true
   # ajutoarele numite de backup.sh pentru volumele de test, dacă un kill le-a lăsat (doar ale noastre)
-  for c in $(docker ps -aq --filter "name=^webterm-bk-$P-" 2>/dev/null); do docker rm -f "$c" >/dev/null 2>&1; done
+  for v in $VOL $VOL2 $VOL3; do
+    for c in $(docker ps -aq --filter "label=webterm.bk.volume=$v" 2>/dev/null); do docker rm -f "$c" >/dev/null 2>&1; done
+  done
   docker volume rm -f $VOL $VOL2 $VOL3 >/dev/null 2>&1 || true
   mountpoint -q "$SMALL" 2>/dev/null && umount "$SMALL"
   rm -rf "$WORK"
@@ -172,9 +174,9 @@ for d in 0.3 0.8 1.5 2.5 4; do
   kill -9 -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   # un `docker run` ucis NU opreşte containerul lui: ajutorul (scriitorul) ucis şi el, ca la un crash
   # al maşinii; până dispare, lacătul setului îl ţine (o rulare nouă e refuzată: corect)
-  # doar ajutoarele numite de backup.sh pentru volumul de test (webterm-bk-wtci-bset-vol-…): nimic altceva
+  # doar ajutoarele etichetate de backup.sh pentru volumul de test (eticheta exactă): nimic altceva
   for _ in $(seq 1 20); do
-    left=$(docker ps -q --filter "name=^webterm-bk-$VOL-")
+    left=$(docker ps -q --filter "label=webterm.bk.volume=$VOL")
     [ -z "$left" ] && break
     printf '%s\n' "$left" | xargs docker kill -s KILL >/dev/null 2>&1
     sleep 1
