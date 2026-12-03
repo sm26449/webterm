@@ -2277,8 +2277,12 @@ def verify_spool(f, keys=None, layout=None, check=None) -> tuple:
     hk, _ = _host(keys)
     src = f if check is None else _CheckedReader(f, check)
     f.seek(0)
-    info, _inner = _verify_wts(src, hk, None, prefer="portable", content3="set-core" if layout is not None else None,
-                               **_file_budget(f))
+    tok = _VERIFY_CHECK.set(check)
+    try:
+        info, _inner = _verify_wts(src, hk, None, prefer="portable",
+                                   content3="set-core" if layout is not None else None, **_file_budget(f))
+    finally:
+        _VERIFY_CHECK.reset(tok)
     if layout is not None:
         c = info.get("_content") or {}
         if c.get("set") != {"set_id": layout.set_id, "run_id": layout.run_id, "external_count": len(layout.external),
@@ -2865,6 +2869,9 @@ def _unpack_verified(reader, dest, db_dest=None, max_unpacked=RESTORE_MAX_UNCOMP
     return info, arc.mem[KEYS_NAME]
 
 
+_VERIFY_CHECK = contextvars.ContextVar("wt_verify_check", default=None)
+
+
 def _check_db(path: str):
     """R-M2 restorable check: SQLite integrity AND the gateway's minimal schema (the tables every
     EverShell database has), opened read-only. → MIN(users.created).
@@ -2874,10 +2881,25 @@ def _check_db(path: str):
     file”): restaurarea copiei de dinainte de migrare era imposibilă. Setul e privat (nimeni nu scrie
     în el) şi un -wal venit din arhivă e refuzat de verificarea arborelui, deci immutable nu ascunde nimic."""
     con = sqlite3.connect("file:%s?mode=ro&immutable=1" % urllib.parse.quote(path, safe="/"), uri=True)
+    check = _VERIFY_CHECK.get()
+    stopped = []
+    if check is not None:
+        # L4 (faza 3): verificarea de integritate a unui nucleu de set rulează sub termenul
+        # snapshot-ului; o depășire întrerupe SQLite și se propagă ca atare (nu ca „corupt")
+        def hook():
+            try:
+                check()
+            except BaseException as e:  # noqa: BLE001
+                stopped.append(e)
+                return 1
+            return 0
+        con.set_progress_handler(hook, 10000)
     try:
         try:
             r = con.execute("PRAGMA integrity_check").fetchone()[0]
         except sqlite3.Error:
+            if stopped:
+                raise stopped[0] from None
             r = None
         if r != "ok":
             raise ValueError("the database in the backup is corrupt")

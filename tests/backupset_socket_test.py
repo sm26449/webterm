@@ -759,6 +759,38 @@ def g_parse():
               is not None)
 
 
+def g_l4():
+    print("== the database integrity check runs under the snapshot's deadline ==")
+    p = os.path.join(BASE, "big.db")
+    con = sqlite3.connect(p)
+    con.executescript("CREATE TABLE users(id INTEGER PRIMARY KEY, created REAL, x TEXT);"
+                      "CREATE TABLE hosts(id INTEGER); CREATE TABLE sessions(id TEXT); CREATE TABLE app_settings(k TEXT);"
+                      "CREATE INDEX ux ON users(x);")
+    con.executemany("INSERT INTO users(created, x) VALUES(?, ?)", [(i, os.urandom(40).hex()) for i in range(20000)])
+    con.commit()
+    con.close()
+    calls = {"n": 0}
+
+    def late():
+        calls["n"] += 1
+        raise ts.BackupBusy("busy", "deadline")
+    tok = backup._VERIFY_CHECK.set(late)
+    try:
+        try:
+            backup._check_db(p)
+            res = "passed"
+        except ts.BackupBusy:
+            res = "BackupBusy"
+        except ValueError as e:
+            res = "ValueError %s" % e
+    finally:
+        backup._VERIFY_CHECK.reset(tok)
+    ok_plain = backup._check_db(p) == 0
+    check("integrity_check past the deadline → BackupBusy (interrupted, not 'corrupt'); without a deadline it passes",
+          res == "BackupBusy" and calls["n"] >= 1 and ok_plain, (res, calls))
+    os.unlink(p)
+
+
 def g_scale():
     print("== per-call cost does not grow with the number of external generations ==")
     from types import SimpleNamespace as NS
@@ -962,6 +994,7 @@ async def main():
         await g_l2(st, hk, path)
         g_parse()
         g_scale()
+        g_l4()
     finally:
         await ctlsock.stop()
         await close_store(st)
