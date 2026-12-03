@@ -47,6 +47,8 @@ head -c 32 /dev/urandom | base64 > "$WORK/keys/master.key"
 chown -R 10001:10001 "$WORK/keys"; chmod 700 "$WORK/keys"; chmod 400 "$WORK/keys/master.key"
 export WEBTERM_BACKUP_PASSPHRASE="$PASSP" WEBTERM_BACKUP_DIR="$WORK/bk" WEBTERM_BACKUP_STATE_DIR="$WORK/state"
 export TMPDIR="$WORK/tmp"
+# L-d: the passphrase files in the work directory, not in this host's /run/webterm-backup
+export WEBTERM_BACKUP_RUN_DIR="$WORK/run"
 BK="$WORK/kit/scripts/backup.sh" RS="$WORK/kit/scripts/restore.sh"
 
 app_up() {   # app_up NAME VOLUME IMAGE KEYFILE
