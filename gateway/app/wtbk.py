@@ -102,14 +102,6 @@ def _chunks_for(plain_len):
     return max(1, -(-plain_len // CHUNK))
 
 
-def _aad(mac, i, final):
-    return mac + struct.pack(">IB", i, 1 if final else 0)
-
-
-def _chunks_for(plain_len):
-    return max(1, -(-plain_len // CHUNK))
-
-
 def chunks_for(plain_len):
     """n = max(1, ⌈L / 2^20⌉): the chunk count of an L-byte plaintext (an empty one is one chunk)."""
     return _chunks_for(plain_len)

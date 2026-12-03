@@ -735,7 +735,20 @@ def writers(sk):
           out1.getvalue()[80:96] != out2.getvalue()[80:96] and out1.getvalue()[128:] != out2.getvalue()[128:])
 
 
+def source_hygiene():
+    print("codul: o singură definiție per funcție (review L3)")
+    import ast
+    for mod in ("wtbk.py", "backupset.py"):
+        path = os.path.join(os.path.dirname(__file__), "..", "gateway", "app", mod)
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        names = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
+        dup = sorted({n for n in names if names.count(n) > 1})
+        check("%s: nicio funcție / clasă definită de două ori" % mod, not dup, dup)
+
+
 def main():
+    source_hygiene()
     sk, obj, idx, bundle = vectors()
     negatives(sk, obj, idx, bundle)
     tamper(sk, obj, idx, bundle)
