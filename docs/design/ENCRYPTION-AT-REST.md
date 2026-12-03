@@ -1602,7 +1602,8 @@ restores unchanged.
 
 Normative design, revision 3 (after the independent review of 2026-11-29 and its re-review of
 `6bd07dd`; dispositions at the end). **Phase 1 (codec) implemented** (`gateway/app/backupset.py`, the chunk
-primitive in `wtbk.py`; notes at the end); phases 2–5 planned for 3.9.x. 3.9.0 ships the single-file
+primitive in `wtbk.py`) and **phase 2 (keyless set store)** (`gateway/app/backupstore.py`), notes at the
+end; phases 3–5 planned for 3.9.x. 3.9.0 ships the single-file
 host archive of §12.10.1, a full copy of the volume every night. Host path only (`scripts/backup.sh`,
 `scripts/restore.sh`, `hostops`). The in-app routes (download, scheduled `.wts`, cloud / SFTP / FTPS
 upload, pre-restore safety copy) and the single-file host archive stay byte for byte as they are.
@@ -2132,10 +2133,21 @@ open, resolved strictly:
 - **seq.** `1 ≤ seq < 10^12` in names and directories (the first index of a set is 1; seq 0 refused).
 - **Directory read.** After the 68-byte head, `68 + 56·count + wts_len > plain_len` is refused before
   the entries are decrypted; the exact formula (index, or bundle with Σ) after them, before any WTS1
-  byte. The 56·count entries are read whole (≤ 56 MiB at the 2^20 cap), as the passphrase-only reader
-  needs them anyway.
-- **Bundle set_id.** `BundleReader(r, set_id=None)`: the restore route has no `SET`, so the directory's
+  byte. The 56·count entries are read in ≤ 1 MiB batches, checked as they arrive (cap, order,
+  uniqueness, count, Σ) and kept as **one raw buffer** (`Directory.entries` is a read-only sequence
+  over it with a binary `find`; review M1: no Python object per entry, ≤ 56 MiB at the 2^20 cap).
+- **Required arguments** (review L2): `IndexReader(…, set_id, seq, run_id, max_wts)`,
+  `ObjectReader(…, expect)` (a 3-tuple; `plain_len` may be None when only the name is known),
+  `BundleReader(r, set_id, max_wts)`, `read_directory(…, set_id, seq, run_id)`. A missing argument is a
+  `TypeError`, a None where a value is needed `bad-reader-args`.
+- **Hash under the lock** (review L1): `ChunkWriter.write` copies each ≤ 1 MiB part once and gives
+  that copy to the `_absorb` hook and to its buffer under its lock; the index and bundle writers hash
+  there, so the checked bytes are exactly the encrypted ones. A hook that raises breaks the writer.
+- **Bundle set_id.** `BundleReader(r, set_id=None, …)`: the restore route has no `SET`, so the directory's
   set_id is taken as read and compared with the MK-authenticated manifest at materialization (phase 4).
+- **Bundle `unpacked_len`** (review L4): refused (`bad-unpacked-len`) when smaller than Σ plain_len,
+  right after the directory; `BundleReader.index_unpacked_len` = the difference, the size phase 4
+  compares with the tar it reads.
 - **Ids.** `make_set` takes `set_id` from the caller (`backupset.new_id()`, `secrets` only) and draws
   the salt itself; it applies the reader's scrypt limits to its own parameters.
 - **Refusal codes** (`WtbkError.reason`; `SetError` is a subclass): `bad-set-length`, `bad-magic`,
@@ -2144,7 +2156,98 @@ open, resolved strictly:
   `trailing-bytes`, `bad-chunk`, `bad-set-id`, `entry-mismatch`, `object-digest`, `wts-digest`,
   `truncated-directory`, `bad-dir-magic`, `bad-dir-version`, `bad-dir-reserved`, `bad-seq`,
   `too-many-entries`, `unsorted-directory`, `duplicate-gen`, `bad-plain-len`, `name-mismatch`,
-  `bundle-order`, `bundle-incomplete`, `unconsumed-plaintext`, `bad-name`.
+  `bundle-order`, `bundle-incomplete`, `unconsumed-plaintext`, `bad-name`, `bad-unpacked-len`,
+  `bad-reader-args`.
+
+#### Implementation notes (phase 2, keyless set store)
+
+`gateway/app/backupstore.py`: the writer's steps 1–11, retention and GC, `set_gc` (`--set-gc`),
+`retire_set` (`--retire-set`) and the set lock, against a **source** with the four socket calls. It
+holds the passphrase only and imports nothing that opens keys. `tests/backupstore_test.py` runs it
+against a fake source (a fast KDF stands in for scrypt there; the formats are proved by
+`backupset_test`), as root and as an unprivileged user (umask 022).
+
+**Interface for phase 3** (the socket client and the in-process source implement exactly this):
+
+| Call | Returns | Writer's use |
+|---|---|---|
+| `start(set_id, run_id)` | dict: `size`, `sha256` (32 B), `unpacked`, `installation` (16 B), `external`, `external_bytes`, `external_digest` (32 B), `deadline_ms` | checked for type and length; `size` < 2^52 |
+| `objects(after, limit)` | `(items, more)`, items = `[(gen 16 B, sha256 32 B, len)]` in gen order; `after` None for the first page | pages of 256; strictly increasing across pages; count, Σ and the digest recomputed and compared |
+| `read(offset, length)` | core (WTS1) bytes, length ≤ 1 MiB | sequential from 0 to `size`; an empty answer before the end → refused |
+| `object(gen, offset, length)` | generation bytes | only the **new** entries, gen order, each once, offsets sequential from 0 |
+| `release()` | — | called once, after the last object and before the disk verification (step 9), and on every exit path |
+
+Any exception from the source (a `changed` generation, the deadline, a closed socket) before the
+index link is a refusal; the deadline itself is the source's (phase 3).
+
+**Entry points.** `write_run(root, passphrase, source, keep, evidence, verify_state, damaged_hint,
+reserve, ops)` → `Report` (`result` committed / uncertain / refused, `reason`, `repaired`,
+`objects_new`, `bytes_new`, `objects_reused`, `retention`, `gc`, `doubts`, deletions, inactive /
+damaged / unknown names, phase times: the host-health capture fields). It never raises for a
+refusal or an uncertain outcome. `set_gc(root, passphrase, installation, evidence, accept_loss)`,
+`retire_set(root, passphrase, set_id)`, `SetLock(root_fd, exclusive, unlocked_copy)` for the bundle
+builder (phase 4). `evidence` = host health's per-set last committed `(seq, run_id)`; `Evidence` is a
+file-backed reference implementation (phase 5 keeps it in host health's state). `verify_state` =
+the last whole-set pass (`ok`, `when`, `known_good`, `structural_newer`). `damaged_hint` = gen ids the
+last whole-set report named damaged. `reserve` = R (phase 5 passes the volume's when the devices are
+shared; default the backup root's `backup.headroom`). `ops` is the barrier layer: every link, unlink,
+rmdir, mkdir, create, fsync and the admission `statvfs` go through it by label, which is how the tests
+crash or fail each barrier.
+
+Points the text left open, resolved strictly:
+
+- **Abandoned initialization** also covers an **empty** `set-*` directory (the `mkdir` reached the
+  disk, `.tmp/` did not). A `.tmp/` holding anything but regular files keeps the set (reported).
+- **Doubt.** Host health's record is read **before** the run and again after its commit; a loss
+  proven by the record from before (the newest index gone) stays a doubt after this run's commit
+  replaces the record, as a gap. A doubt clears when its seq is acknowledged (`accept_loss`) or below
+  the oldest of the newest KEEP indexes; the known-good exception keeps an index outside that window
+  without lowering it. An **unreadable index that retention keeps** (the known-good one) is always a
+  doubt: its roots are unknown. Two indexes with one seq are a doubt.
+- **Rotation never unlinks an unreadable index** (a symlink, a non-regular or damaged file), even
+  after its doubt cleared: it is reported and left; GC proceeds from the readable retained roots.
+- **Rotation and GC errors.** A failed unlink or fsync while rotating stops rotation and skips GC (the
+  deletion may not be durable); a GC error stops GC. Neither changes a committed result. Single files
+  are rotated only when the run has no doubt and rotation succeeded; they are ordered by the name's
+  stamp, and only regular files matching `webterm-<stamp>.(wtbk|tar.gz|tar.gz.enc)` are touched.
+- **`.bad` entries** are kept while their object name is a root (literal reading of GC step 3).
+- **Reuse check.** An `EIO` while checking a reused object is structural damage (quarantine is a
+  link + unlink, so nothing is lost); any other `OSError` refuses the run. A non-regular file at an
+  object's name refuses the run (it can be neither reused nor replaced without deleting it). Payload
+  damage without a hint passes the shallow check, as designed (the 7-day window).
+- **Index link.** `EEXIST` → refused; any other error of the link itself → uncertain (it is at the
+  link); the temp's second name is unlinked best-effort after the commit and by the next cleanup.
+- **seq exhaustion** (10^12) is refused with "retire the set", not a new set: a second set that opens
+  with the same passphrase would make every later run refuse ("two sets").
+- **Admission** counts 3 directories for a new set (+ `SET`), one per new shard and `objects/` when
+  missing; the inode check is skipped on a filesystem that reports no inode accounting (`f_files` 0).
+  The writes of steps 7–10 run under `backup.write_budget(R)`.
+- **Locks.** Exclusive callers create the lock file if it is missing (then fsync the root); the
+  shared builder never creates it, and with `unlocked_copy` takes no lock and creates nothing. A
+  module guard enforces one acquisition per process. A lock that is not a regular file, or whose
+  name no longer points at the locked inode, is refused.
+- **`retire_set`** refuses the set that opens with the current passphrase, scans the whole set first
+  (any name outside the layout or non-regular file keeps it, nothing deleted), then deletes indexes,
+  objects and `.bad`, `.tmp`, `SET`, the directories, fsyncing each directory.
+- **After a refusal** objects already published stay until a successful GC; the next run reuses them
+  (shallow check), which is how a first full copy converges.
+
+**Tests** (`tests/backupstore_test.py`): a crash and, at every fsync / link / unlink, an `EIO` at each
+of the 77 points of a run on an existing set (cleanup, abandoned init, quarantine, objects, commit,
+rotation, GC, single files) and the 72 points of a first run (lock, set creation, objects, commit):
+every present index stays complete, none is lost, the outcome is refused before the link and
+uncertain / committed after it, and the next run converges (committed, retention and GC ok, KEEP
+complete indexes, no unreferenced object, `.tmp/` empty). Plus: lost newest / middle / oldest index,
+a damaged index header, MAC or directory chunk, a symlinked index, health's run_id ≠ the disk's,
+`--accept-loss`; an unwritable health record → uncertain then convergence; an unreadable known-good
+index; a corrupted reused object (header, MAC, length, payload with a hint) repaired in the same run;
+inactive and damaged sets never touched; foreign installation (another set or the current one), two
+sets, 17 sets (0 KDF), an unreadable `SET` (EACCES; real `chmod 000` as non-root), abandoned and
+damaged initializations, unknown names; inode and space exhaustion, the reserve; KEEP 1–3 and the
+known-good exception (failed, overdue, never run, structural damage newer, recent pass); lock
+contention (writer / writer, writer / builder, builder / writer, two builders, one acquisition per
+process, a symlinked lock), a read-only root without a lock file (builder, `--unlocked-copy`, writer
+with `EROFS`; real `chmod 0500` as non-root); `retire_set`; `set_gc`; bad source answers.
 
 #### Review dispositions
 
