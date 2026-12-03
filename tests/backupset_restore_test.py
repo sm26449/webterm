@@ -614,6 +614,14 @@ def g_outcomes(src, root, blob):
           out[-300:])
     rc, out = hostops_call(["set-bundle", "--root", root, "--set", set_name, "--index", names[0], "--out", out_dir],
                            b"", dict(ENV, WEBTERM_BACKUP_PASSPHRASE="wrong"))
+    # M1 (faza 4): același index construit de două ori în același director: primul rămâne
+    first = os.path.join(out_dir, files[0])
+    before = open(first, "rb").read()
+    rc, out = hostops_call(["set-bundle", "--root", root, "--set", set_name, "--index", names[0], "--out", out_dir],
+                           b"", ENV)
+    check("the same index built twice into one directory → the second refused (bundle-exists), the first kept "
+          "byte for byte", rc == hostops.EXIT_REFUSED and "bundle-exists" in out and os.path.exists(first)
+          and open(first, "rb").read() == before, out[-200:])
     check("set-bundle with a wrong passphrase → structural, exit 3", rc == hostops.EXIT_REFUSED
           and "outcome: structural" in out, out[-200:])
     # o copie read-only fără fișier de lacăt: doar cu --unlocked-copy

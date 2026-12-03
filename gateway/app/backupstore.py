@@ -1810,8 +1810,14 @@ def build_bundle(root, passphrase, set_name, index_name, out_dir, *, unlocked_co
             if sv.f_bavail * sv.f_frsize - need < keep:
                 raise Refused("not enough space for the bundle: %d MiB needed above the %d MiB reserve"
                               % (need >> 20, keep >> 20))
-            name = "bundle-%s.wtbk" % run.hex()
-            out_fd = os.open(name, _CREATE, NEW_FILE_MODE, dir_fd=dfd)
+            target = "bundle-%s.wtbk" % run.hex()
+            try:
+                out_fd = os.open(target, _CREATE, NEW_FILE_MODE, dir_fd=dfd)
+            except FileExistsError:
+                raise Refused("bundle-exists: %s is already in the output directory (never replaced)"
+                              % target) from None
+            # M1 (faza 4): doar un fișier creat de ACEST apel se șterge la eșec
+            name = target
             sink = _HashOut(out_fd)
             with backup.write_budget(keep):
                 bw = bs.BundleWriter(backup.metered(sink, "the restore bundle"), passphrase, d,
