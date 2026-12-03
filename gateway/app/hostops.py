@@ -847,6 +847,10 @@ def _say_report(r):
     print("objects-new: %d" % r.objects_new)
     print("bytes-new: %d" % r.bytes_new)
     print("doubts: %d" % len(r.doubts))
+    for d in r.doubts[:5]:
+        print("doubt: %s" % str(d)[:200])
+    if r.reason:
+        print("reason: %s" % r.reason[:300].replace("\n", " "))
     return {"committed": EXIT_OK, "ok": EXIT_OK, "uncertain": EXIT_UNCERTAIN}.get(r.result, EXIT_REFUSED)
 
 

@@ -9,6 +9,23 @@ back.
 
 ## [Unreleased]
 
+### Added
+- **Incremental host backups ("backup sets")** for protected volumes, opt-in with
+  `WEBTERM_BACKUP_LAYOUT=set`. A full archive every night copied every recording again, although a
+  sealed recording never changes; a set stores each recording once and adds a small index per night,
+  so a night now costs roughly the database plus the new recordings. The writer has no network, no
+  master key and no data volume (with the app running it only reaches the gateway's control socket).
+  `restore.sh` takes an index like an archive. Off-host destinations, older app images and volumes
+  whose control socket cannot be mounted alone keep the single archive, and the log says why.
+  Operator guide: docs/INSTALL.md, *Backup sets*.
+- **A weekly whole-set restore test** (`webterm-backup-verify.timer`, `backup.sh --verify-set`): a set
+  is only as good as every index it can still restore, so each index is rebuilt and checked with the
+  gateway's restore code. A test that is due and does not pass turns the nightly backup's status to
+  a warning until it passes.
+- `backup.sh --set-gc [--accept-loss SEQ]` and `--retire-set ID`: space is never recovered while the
+  set cannot prove what an index needs ("doubt"); these let the operator acknowledge a lost index or
+  delete an old set, with refusals for the current set and recent sets.
+
 ## [3.9.2] — 2026-11-30 · agent (63)
 
 Agent 63. The agent file changes, so every host updates its agent (Settings → Updates; sessions

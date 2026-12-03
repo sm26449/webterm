@@ -830,7 +830,8 @@ if docker run --rm --entrypoint sh "$IMAGE" -c 'cd /srv/webterm/deploy-kit && ta
            deploy/webterm-backup.service deploy/webterm-backup.timer \
            deploy/webterm-cert-check.service deploy/webterm-cert-check.timer \
            deploy/webterm-host-health.service deploy/webterm-host-health.timer \
-           deploy/webterm-docker-cleanup.service deploy/webterm-docker-cleanup.timer; do
+           deploy/webterm-docker-cleanup.service deploy/webterm-docker-cleanup.timer \
+           deploy/webterm-backup-verify.service deploy/webterm-backup-verify.timer; do
     [ -f "$KIT/$f" ] || continue
     if [ -f "$f" ] && cmp -s "$KIT/$f" "$f"; then continue; fi
     mkdir -p "$(dirname "$f")"
@@ -862,7 +863,7 @@ fi
 SYSTEMD_DIR="${WEBTERM_SYSTEMD_DIR:-/etc/systemd/system}"
 UNITS_CHANGED=""
 UNITS_SEEN=0
-for unit in webterm-backup webterm-cert-check; do
+for unit in webterm-backup webterm-backup-verify webterm-cert-check; do
   svc="$SYSTEMD_DIR/$unit.service"
   [ -f "$svc" ] || continue
   grep -q "^WorkingDirectory=$ROOT\$" "$svc" || continue       # altă instalare → nu e a noastră

@@ -249,6 +249,7 @@ if [ "$FILES_SRC" != "$INSTALL_DIR" ]; then
     "$FILES_SRC/deploy/webterm-cert-check.service" "$FILES_SRC/deploy/webterm-cert-check.timer" \
     "$FILES_SRC/deploy/webterm-host-health.service" "$FILES_SRC/deploy/webterm-host-health.timer" \
     "$FILES_SRC/deploy/webterm-docker-cleanup.service" "$FILES_SRC/deploy/webterm-docker-cleanup.timer" \
+    "$FILES_SRC/deploy/webterm-backup-verify.service" "$FILES_SRC/deploy/webterm-backup-verify.timer" \
     "$INSTALL_DIR/deploy/"
   # Trusa Authentik (SSO opţional) — provision.py/sh, compose-ul separat, blueprint.
   install -d "$INSTALL_DIR/deploy/authentik/blueprints"
@@ -617,6 +618,10 @@ elif [ "$DO_BACKUP" = 1 ] && [ -d /run/systemd/system ]; then
   sed -e "s|/opt/webterm|$INSTALL_DIR|g" deploy/webterm-backup.service \
     > /etc/systemd/system/webterm-backup.service
   cp deploy/webterm-backup.timer /etc/systemd/system/
+  # restore test-ul întregului set de backup (doar în modul set, doar când e scadent: altfel iese imediat)
+  sed -e "s|/opt/webterm|$INSTALL_DIR|g" deploy/webterm-backup-verify.service \
+    > /etc/systemd/system/webterm-backup-verify.service
+  cp deploy/webterm-backup-verify.timer /etc/systemd/system/
   # The encryption passphrase, generated now. `backup.sh` REFUSES to write unencrypted
   # archives non-interactively (they contain the vault key), so without it the timer would fail
   # every night, silently, while the operator believed they had a daily backup.
@@ -639,6 +644,7 @@ elif [ "$DO_BACKUP" = 1 ] && [ -d /run/systemd/system ]; then
   umask 022
   systemctl daemon-reload
   systemctl enable --now webterm-backup.timer >/dev/null
+  systemctl enable --now webterm-backup-verify.timer >/dev/null || true
   printf '\n  \033[1mBACKUP PASSPHRASE (write it down now, somewhere off this server):\033[0m\n'
   printf '      %s\n' "$BK_PASS"
   printf '  Without it, the encrypted archives in /var/backups/webterm cannot be restored.\n\n'

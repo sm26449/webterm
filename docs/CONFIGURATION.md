@@ -191,6 +191,9 @@ The timer reads `/etc/default/webterm-backup`, not `.env`.
 | `WEBTERM_BACKUP_PASSPHRASE` | encrypts the archive (`.tar.gz.enc`; on a protected volume a streamed `.wtbk`, where it is **mandatory**). Without it a non-interactive run **refuses** — a pre-3.8 archive holds the vault key |
 | `WEBTERM_BACKUP_DIR` | where archives go (default `/var/backups/webterm`); preferably another disk than the data volume. Each archive is a full copy, recordings included |
 | `WEBTERM_BACKUP_KEEP` | how many archives to keep (default 14). A whole number ≥ 1; anything else is refused before anything is written. Budget KEEP × the archive size ([INSTALL → Backup sizes and disk space](INSTALL.md#backup-sizes-and-disk-space)) |
+| `WEBTERM_BACKUP_LAYOUT` | `single` (default) or `set`: on a protected volume, an incremental backup set (each sealed recording stored once, one index per night; `WEBTERM_BACKUP_KEEP` then counts indexes). Falls back to a single archive, with the reason, when an off-host destination is set, the app image predates sets, or `/data/.ctl` cannot be mounted alone ([INSTALL → Backup sets](INSTALL.md#backup-sets)) |
+| `WEBTERM_BACKUP_STATE_DIR` | set mode: the set's evidence and restore-test report (default `/var/lib/webterm/backup-state`; outside the backup directory) |
+| `WEBTERM_BACKUP_DEEP_DAYS` | set mode: the whole-set restore test runs when the last passing one is older than this many days (default 7) |
 | `WEBTERM_VOLUME` | the Docker volume to back up or restore (default `webterm_webterm-data`, which is right only for `/opt/webterm`); `restore.sh` and the lifecycle scripts refuse one that is not the volume compose mounts at `/data` |
 | `WEBTERM_BACKUP_ALLOW_PLAINTEXT` | `1` overrides that refusal. Not advised |
 | `WEBTERM_BACKUP_RSYNC` | `user@host:/path/` — copy the encrypted archive off-host over rsync/SSH (key auth) |

@@ -71,7 +71,8 @@ COPY deploy/mosquitto/mosquitto.conf deploy/mosquitto/README.md ./deploy-kit/dep
 COPY deploy/webterm-backup.service deploy/webterm-backup.timer \
      deploy/webterm-cert-check.service deploy/webterm-cert-check.timer \
      deploy/webterm-host-health.service deploy/webterm-host-health.timer \
-     deploy/webterm-docker-cleanup.service deploy/webterm-docker-cleanup.timer ./deploy-kit/deploy/
+     deploy/webterm-docker-cleanup.service deploy/webterm-docker-cleanup.timer \
+     deploy/webterm-backup-verify.service deploy/webterm-backup-verify.timer ./deploy-kit/deploy/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 

@@ -474,6 +474,18 @@ if [ "$_bkok" = 1 ]; then
 fi
 # $C5 are `--restart`: îl oprim explicit ca trap-ul de cleanup (docker rm -f) să nu-l vadă revenind
 docker update --restart=no $C5 >/dev/null 2>&1 || true
+# Seturile de backup (3.9.x): backup.sh / restore.sh pe containere REALE, de unică folosinţă
+# (wtci-bset-*, --network none, fără etichete): N înregistrări v1+v2, trei rulări KEEP=2, kill -9,
+# FS mic (spaţiu / inode-uri, tmpfs), restore pe acelaşi volum şi pe unul nou, index pierdut,
+# rotaţia cheii master; cu BSET_OLD_IMG şi scriptul nou pe o imagine veche. Cere root (tmpfs).
+if [ "$(id -u)" = 0 ]; then
+  IMG="$IMG" BSET_RECS="${BSET_RECS:-300}" OLD_IMG="${BSET_OLD_IMG:-}" "$REPO/scripts/e2e-backupset.sh" \
+    >"$OUT/bset.log" 2>&1 && ok "Backup sets (host scripts, real containers)" \
+    || { no "Backup sets (host scripts, real containers)"; grep -A6 '✗' "$OUT/bset.log" | tail -n 30; }
+  tail -n1 "$OUT/bset.log"
+else
+  no "Backup sets: the host-script test needs root (tmpfs mounts, a root-owned kit)"
+fi
 fi
 
 # ── UI-ul funcţiilor 2.1.0 (token grup + etichete) ──────────────────────────

@@ -24,13 +24,46 @@
 #     WEBTERM_BACKUP_RSYNC=user@host:/path/   rsync-over-SSH (key auth); + _RSYNC_KEEP_DAYS=N
 #     WEBTERM_BACKUP_FTPS=ftp://host/path/    FTP over TLS (curl --ssl-reqd); + _FTPS_USER/_FTPS_PASSWORD
 #     WEBTERM_BACKUP_REMOTE=remote:path       any rclone backend (S3, B2, GDrive…); + _REMOTE_KEEP_DAYS=N
+#
+# Backup sets (3.9.x, docs/design/ENCRYPTION-AT-REST.md §12.10.2; protected volumes only):
+#   WEBTERM_BACKUP_LAYOUT=single|set   `set` = an incremental backup set: sealed recordings are stored
+#                                      once and shared by every nightly index (default: single)
+#   WEBTERM_BACKUP_STATE_DIR           the set's evidence and verify report (default
+#                                      /var/lib/webterm/backup-state; outside the backup directory)
+#   WEBTERM_BACKUP_DEEP_DAYS           the whole-set restore test runs when the last successful one is
+#                                      older than this (default 7)
+#   ./backup.sh --verify-set           the whole-set restore test now (read-only; its own timer runs it)
+#   ./backup.sh --set-gc [--accept-loss SEQ]…   space recovery without a backup; --accept-loss
+#                                      acknowledges a lost index (see docs/INSTALL.md)
+#   ./backup.sh --retire-set SET_ID [--force-opens] [--force-recent]   delete one old set
 set -euo pipefail
+
+OP=backup SET_ARG="" ACCEPT=() FORCE=() IF_DUE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --verify-set) OP=verify-set; shift ;;
+    --if-due) IF_DUE=1; shift ;;
+    --set-gc) OP=set-gc; shift ;;
+    --retire-set) OP=retire-set; SET_ARG="${2:-}"; shift 2 || { echo "--retire-set takes a set id" >&2; exit 2; } ;;
+    --accept-loss) case "${2:-}" in ''|*[!0-9]*) echo "--accept-loss takes a seq number" >&2; exit 2 ;; esac
+                   ACCEPT+=(--accept-loss "$2"); shift 2 ;;
+    --force-opens|--force-recent) FORCE+=("$1"); shift ;;
+    -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
+  esac
+done
+if [ "$OP" = retire-set ] && ! printf '%s' "$SET_ARG" | grep -qx '[0-9a-f]\{32\}'; then
+  echo "--retire-set takes the set id (32 lowercase hex digits)" >&2; exit 2
+fi
+if [ "${#ACCEPT[@]}" -gt 0 ] && [ "$OP" != set-gc ]; then
+  echo "--accept-loss goes with --set-gc" >&2; exit 2
+fi
 
 # 3.6.8: the outcome also lands in Settings → System health (a status file in the data volume,
 # written by host-health.sh --record). A nightly backup that failed only in journald was invisible
 # until the day it was needed. Best effort: never changes this script's exit code; no secrets in it.
 BK_SELF_DIR=$(cd "$(dirname "$0")" && pwd -P)
-BK_REASON="" BK_ARCHIVE="" BK_ENCRYPTED=false BK_OFFHOST=none BK_TMP=""
+BK_REASON="" BK_ARCHIVE="" BK_ENCRYPTED=false BK_OFFHOST=none BK_TMP="" BK_LAYOUT=single BK_WARN="" BK_NOTE=""
 # shellcheck disable=SC2329  # invoked through the EXIT trap
 _bk_status() {
   local rc=$? st=ok msg
@@ -43,9 +76,12 @@ _bk_status() {
     [ "$BK_ENCRYPTED" = true ] || msg="$msg (NOT encrypted)"
     msg="$msg, off-host $BK_OFFHOST"
     [ "$BK_OFFHOST" = failed ] && st=warn
+    # set: un index publicat cu retenția oprită (îndoială) sau o rulare fără progres = avertisment
+    if [ -n "$BK_WARN" ]; then st=warn; msg="$msg; $BK_WARN"; fi
+    [ -z "$BK_NOTE" ] || msg="$msg; $BK_NOTE"
   fi
   "$BK_SELF_DIR/host-health.sh" --record backup "$st" "$msg" \
-    "{\"archive\":\"${BK_ARCHIVE}\",\"encrypted\":$BK_ENCRYPTED,\"offhost\":\"$BK_OFFHOST\"}" \
+    "{\"archive\":\"${BK_ARCHIVE}\",\"encrypted\":$BK_ENCRYPTED,\"offhost\":\"$BK_OFFHOST\",\"layout\":\"$BK_LAYOUT\"}" \
     >/dev/null 2>&1 || true
 }
 trap _bk_status EXIT
@@ -308,8 +344,218 @@ bk_refuse() {   # bk_refuse REASON MESSAGE…
   exit 1
 }
 
+# ── seturi de backup (§12.10.2) ─────────────────────────────────────────────────────────────────
+# Scriitorul e un container FĂRĂ chei pe imaginea app-ului, ca userul serviciului, fără reţea: rădăcina
+# backup-urilor (rw), directorul de stare (în afara ei) şi — cu app-ul pornit — DOAR `DATA/.ctl`
+# read-only (socket-ul de control al gateway-ului). Niciodată volumul, niciodată cheia master. Cu
+# app-ul oprit: un container ca ruta single-file oprită (volumul, calea cheii, lacătul de boot).
+STATE_DIR="${WEBTERM_BACKUP_STATE_DIR:-/var/lib/webterm/backup-state}"
+DEEP_DAYS="${WEBTERM_BACKUP_DEEP_DAYS:-7}"
+is_uint "$DEEP_DAYS" || { echo "✗ WEBTERM_BACKUP_DEEP_DAYS must be a whole number of days" >&2; exit 2; }
+CTL_ARGS=()
+ctl_mount() {   # → CTL_ARGS: only DATA_DIR/.ctl, read-only; 1 when it cannot be mounted alone
+  local mp
+  mp=$(docker volume inspect --format '{{.Mountpoint}}' "$VOLUME" 2>/dev/null) || return 1
+  [ -n "$mp" ] && [ -d "$mp/.ctl" ] && [ ! -L "$mp/.ctl" ] || return 1
+  CTL_ARGS=(-v "$mp/.ctl:/data/.ctl:ro")
+}
+keyless() {   # keyless ro|rw ARGS…: app image, service user, no network, no key, no data volume
+  local ro=""; [ "$1" = ro ] && ro=":ro"; shift
+  docker run --rm -i --network none --user "$OWNER" --entrypoint python3 \
+    -v "$OUT:/backup$ro" -v "$STATE_DIR:/state" "${KL_EXTRA[@]}" -e WEBTERM_BACKUP_PASSPHRASE \
+    "$APP_IMG" -m app.hostops "$@"
+}
+KL_EXTRA=()
+set_prepare() {   # N3: the backup root and the state directory belong to the gateway uid, 0700
+  mkdir -p "$STATE_DIR" || bk_refuse "cannot create $STATE_DIR" "REFUSING: cannot create the state directory $STATE_DIR."
+  chown "$OWNER" "$OUT" "$STATE_DIR" 2>/dev/null || true
+  chmod 700 "$OUT" "$STATE_DIR" 2>/dev/null || true
+  local o
+  o=$(stat -c '%u:%g' -- "$OUT" 2>/dev/null || true)
+  [ "$o" = "$OWNER" ] || bk_refuse "the backup directory is not owned by the gateway uid" \
+    "REFUSING: $OUT is owned by ${o:-?}, not by the gateway uid $OWNER: backup sets are written by the" \
+    "          gateway's uid (run this script as root so it can set the owner) — nothing was written."
+}
+verify_due() {   # 0 when the last successful whole-set pass is older than DEEP_DAYS (or unknown)
+  local f="$STATE_DIR/verify.json" last now
+  [ -f "$f" ] || return 0
+  last=$(sed -n 's/.*"last_ok": \([0-9][0-9]*\).*/\1/p' "$f" | head -n1)
+  [ -n "$last" ] || return 0
+  now=$(date +%s)
+  [ $((now - last)) -ge $((DEEP_DAYS * 86400)) ]
+}
+VS_FAILED=0
+verify_set() {   # the whole-set restore test, newest index first, serially (§12.10.2); read-only
+  local list setname idx priv out rc sha outcome res=() seq run bundle line
+  rc=0
+  list=$(KL_EXTRA=(); keyless ro set-list --root /backup 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then
+    rv_record warn "whole-set restore test skipped: $(printf '%s' "$list" | tail -n1 | cut -c1-120)"
+    VS_FAILED=1
+    return 1
+  fi
+  setname=$(printf '%s\n' "$list" | sed -n 's/^set: //p')
+  if [ -z "$setname" ] || [ "$setname" = none ]; then
+    echo "verify-set: no backup set opens with this passphrase — nothing to test"
+    return 0
+  fi
+  for idx in $(printf '%s\n' "$list" | sed -n 's/^index //p'); do
+    seq=$(printf '%s' "$idx" | sed -n 's/^idx-0*\([0-9][0-9]*\)-.*/\1/p')
+    run=$(printf '%s' "$idx" | sed -n 's/^idx-[0-9]*-\([0-9a-f]*\)\.wtbi$/\1/p')
+    priv=$(mktemp -d "$OUT/.verify-XXXXXXXX") || { res+=("$seq:$run:skipped-space"); continue; }
+    chown "$OWNER" "$priv" 2>/dev/null || true
+    chmod 700 "$priv"
+    rc=0
+    out=$(KL_EXTRA=(-v "$priv:/out"); keyless ro set-bundle --root /backup --set "$setname" --index "$idx" --out /out 2>&1) || rc=$?
+    if [ "$rc" != 0 ]; then
+      outcome=$(printf '%s\n' "$out" | sed -n 's/^outcome: //p' | tail -n1)
+      res+=("$seq:$run:${outcome:-structural}")
+      rm -rf -- "$priv"
+      continue
+    fi
+    line=$(printf '%s\n' "$out" | grep '^index ' | tail -n1)
+    sha=$(printf '%s' "$line" | awk '{print $6}')
+    bundle=$(find "$priv" -maxdepth 1 -type f -name 'bundle-*.wtbk' | head -n1)
+    rc=0
+    out=$(hostops "$VMODE" verify --sha256 "$sha" <"$bundle" 2>&1) || rc=$?
+    outcome=$(printf '%s\n' "$out" | sed -n 's/^outcome: //p' | tail -n1)
+    res+=("$seq:$run:${outcome:-structural}")
+    rm -rf -- "$priv"
+  done
+  rc=0
+  out=$(KL_EXTRA=(); keyless rw set-verify-record --state /state "${res[@]}" 2>&1) || rc=$?
+  echo "verify-set: ${res[*]}"
+  if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q '^verify: ok'; then
+    rv_record ok "whole-set restore test passed (${#res[@]} indexes of $setname)"
+    return 0
+  fi
+  rv_record error "whole-set restore test FAILED: ${res[*]}"
+  VS_FAILED=1
+  return 1
+}
+rv_record() {   # rv_record ok|warn|error MESSAGE — the restore test's own status (Settings → System health)
+  [ -x "$BK_SELF_DIR/host-health.sh" ] || return 0
+  "$BK_SELF_DIR/host-health.sh" --record restore-verify "$1" "$(printf '%s' "$2" | cut -c1-190)" >/dev/null 2>&1 || true
+}
+rotate_singles() {   # N3: backup.sh deletes its own (root-owned) single files once the set holds KEEP indexes
+  local n="$1" stay f
+  is_uint "$n" || return 0
+  stay=$((KEEP > n ? KEEP - n : 0))
+  mapfile -d '' -t BK_OLD < <(
+    find "$OUT" -maxdepth 1 -type f \( -name 'webterm-*.wtbk' -o -name 'webterm-*.tar.gz.enc' \
+         -o -name 'webterm-*.tar.gz' \) -printf '%T@ %p\0' 2>/dev/null \
+      | sort -z -rn | tail -z -n +"$((stay + 1))" | cut -z -d' ' -f2- || true)
+  for f in "${BK_OLD[@]}"; do rm -f -- "$f"; done
+}
+set_mode() {   # the set operations; never returns
+  local rc out res inst
+  BK_LAYOUT="set"
+  if [ -z "${APP_IMG:-}" ]; then
+    APP_IMG=$(docker inspect --format '{{.Image}}' "$APP_CID") || bk_refuse "cannot inspect the app container" \
+      "REFUSING: cannot inspect the app container $APP_CID."
+  fi
+  if [ "$OP" != backup ]; then   # comenzile de set pe o imagine veche: refuz clar, nu o eroare argparse
+    local cap crc=0
+    cap=$(hostops "$VMODE" capabilities </dev/null 2>&1) || crc=$?
+    if [ "$crc" != 0 ] || ! printf '%s\n' "$cap" | grep -qx 'set: 1'; then
+      bk_refuse "the app image cannot work with backup sets" \
+        "REFUSING: this app image has no backup-set commands ('hostops capabilities') — upgrade the app first."
+    fi
+  fi
+  set_prepare
+  case "$OP" in
+    verify-set)
+      if [ "$IF_DUE" = 1 ] && ! verify_due; then
+        echo "verify-set: not due (the last successful pass is under $DEEP_DAYS days old)"
+        BK_ARCHIVE="restore test (not due)"; BK_ENCRYPTED=true; exit 0
+      fi
+      verify_set && { BK_ARCHIVE="restore test"; BK_ENCRYPTED=true; exit 0; }
+      BK_REASON="the whole-set restore test did not pass"; exit 1 ;;
+    retire-set)
+      rc=0; out=$(KL_EXTRA=(); keyless rw retire-set --root /backup --state /state --set "$SET_ARG" "${FORCE[@]}" 2>&1) || rc=$?
+      printf '%s\n' "$out" | grep -v '^report: ' || true
+      [ "$rc" = 0 ] || bk_refuse "retire-set was refused" "REFUSING: the set was not retired (see above)."
+      BK_ARCHIVE="retired set $SET_ARG"; BK_ENCRYPTED=true; exit 0 ;;
+    set-gc)
+      rc=0; inst=$(hostops "$VMODE" installation 2>&1) || rc=$?
+      inst=$(printf '%s\n' "$inst" | sed -n 's/^installation: //p')
+      [ "$rc" = 0 ] && [ -n "$inst" ] || bk_refuse "the installation id could not be read" \
+        "REFUSING: the gateway did not report this installation's id — nothing was deleted."
+      rc=0; out=$(KL_EXTRA=(); keyless rw set-gc --root /backup --state /state --keep "$KEEP" --installation "$inst" "${ACCEPT[@]}" 2>&1) || rc=$?
+      printf '%s\n' "$out" | grep -v '^report: ' || true
+      [ "$rc" = 0 ] || bk_refuse "set-gc was refused" "REFUSING: set GC was refused (see above)."
+      BK_ARCHIVE="set GC"; BK_ENCRYPTED=true; exit 0 ;;
+  esac
+  # nightly: the whole-set restore test first when it is due (a failing writer never prevents it)
+  if verify_due; then verify_set || true; fi
+  if [ "$MODE" = live ]; then
+    ctl_mount || bk_refuse "the control socket cannot be mounted alone" \
+      "REFUSING: $VOLUME/.ctl cannot be mounted on its own here (not the local volume driver?)."
+    rc=0; out=$(KL_EXTRA=("${CTL_ARGS[@]}"); keyless rw set-backup --root /backup --state /state --keep "$KEEP" --live 2>&1) || rc=$?
+  else
+    rc=0; out=$(docker run --rm -i --network none --user "$OWNER" --entrypoint python3 \
+      -v "$VOLUME:/data" "${KEY_ARGS[@]}" -v "$OUT:/backup" -v "$STATE_DIR:/state" -e WEBTERM_BACKUP_PASSPHRASE \
+      "$APP_IMG" -m app.hostops set-backup --root /backup --state /state --keep "$KEEP" 2>&1) || rc=$?
+  fi
+  printf '%s\n' "$out" | grep -v '^report: ' || true
+  res=$(printf '%s\n' "$out" | sed -n 's/^result: //p' | tail -n1)
+  case "$res:$rc" in
+    committed:0) ;;
+    uncertain:*) bk_refuse "the set run's outcome is uncertain (the next run re-inspects)" \
+                   "ERROR: the index may or may not be committed (exit $rc): the next run re-inspects the set." ;;
+    *) progress_note "$out"
+       bk_refuse "the set run was refused: $(printf '%s\n' "$out" | sed -n 's/^reason: //p' | tail -n1 | cut -c1-120)" \
+         "REFUSING: no index was committed (exit $rc) — see above." ;;
+  esac
+  : >"$STATE_DIR/no-progress" 2>/dev/null || true
+  BK_ARCHIVE="set index $(printf '%s\n' "$out" | sed -n 's/^objects-new: //p') new objects"
+  BK_ENCRYPTED=true
+  if [ "$(printf '%s\n' "$out" | sed -n 's/^retention: //p')" != ok ]; then
+    BK_WARN="retention held ($(printf '%s\n' "$out" | sed -n 's/^retention: //p' | cut -c1-60)): nothing old was deleted — check the doubts (docs/INSTALL.md, backup sets)"
+  else
+    rotate_singles "$(printf '%s\n' "$out" | sed -n 's/^readable-indexes: //p')"
+  fi
+  # restore test-ul întregului set era scadent și n-a trecut (eșuat sau sărit): alarma vine prin
+  # înregistrarea `backup` (warn → System health), în fiecare noapte până trece — acoperă și „restante"
+  if [ "$VS_FAILED" != 0 ]; then
+    BK_WARN="${BK_WARN:+$BK_WARN; }the whole-set restore test is due and did not pass (scripts/backup.sh --verify-set)"
+  fi
+  echo "backup set: committed ($BK_ARCHIVE)"
+  [ -z "$BK_WARN" ] || echo "WARNING: $BK_WARN"
+  exit 0
+}
+progress_note() {   # three refused runs in a row without progress (the deadline) → a health alarm
+  local f="$STATE_DIR/no-progress" n
+  printf '%s' "$1" | grep -q 'deadline' || return 0
+  n=$(( $(wc -c <"$f" 2>/dev/null || echo 0) + 1 ))
+  printf 'x' >>"$f" 2>/dev/null || true
+  [ "$n" -lt 3 ] || BK_WARN="set mode cannot finish inside the pin budget ($n runs): back up with the app stopped, or WEBTERM_BACKUP_LAYOUT=single"
+}
+layout_choice() {   # → LAYOUT (single|set) and LAYOUT_WHY
+  LAYOUT=single LAYOUT_WHY=""
+  if [ "$OP" != backup ]; then LAYOUT="set"; return; fi
+  [ "${WEBTERM_BACKUP_LAYOUT:-single}" = set ] || return 0
+  if [ -n "${WEBTERM_BACKUP_RSYNC:-}${WEBTERM_BACKUP_FTPS:-}${WEBTERM_BACKUP_REMOTE:-}" ]; then
+    LAYOUT_WHY="an off-host destination is configured: backup sets are local only, so this run is a single file"
+    return 0
+  fi
+  local cap rc=0
+  cap=$(hostops "$VMODE" capabilities </dev/null 2>&1) || rc=$?
+  if [ "$rc" != 0 ] || ! printf '%s\n' "$cap" | grep -qx 'set: 1'; then
+    LAYOUT_WHY="the app image cannot write backup sets (no 'hostops capabilities'): a single file"
+    return 0
+  fi
+  if [ "$MODE" = live ] && ! ctl_mount; then
+    LAYOUT_WHY="the gateway's control socket cannot be mounted alone (.ctl): a single file"
+    return 0
+  fi
+  LAYOUT="set"
+}
+
 case "$VOLKIND" in
   legacy)
+    [ "$OP" = backup ] || { BK_REASON="backup sets need a protected volume"
+                            echo "REFUSING: --$OP works on backup sets, which need a protected volume (keys.wtk)." >&2; exit 1; }
     HOLDS="the vault key (data/secret)"
     ARCHIVE="$OUT/webterm-$STAMP.tar.gz"
     ;;
@@ -334,6 +580,9 @@ case "$VOLKIND" in
       *) app_run_args || bk_refuse "the key setup cannot be reproduced" "REFUSING: $APP_ERR."
          MODE=rw; VMODE=ro; LIVE=() ;;
     esac
+    layout_choice
+    if [ "$LAYOUT" = set ]; then set_mode; fi
+    if [ -n "$LAYOUT_WHY" ]; then echo "note: $LAYOUT_WHY"; BK_NOTE="$LAYOUT_WHY"; fi
     ARCHIVE="$OUT/webterm-$STAMP.wtbk"
     if [ -e "$ARCHIVE" ] || [ -L "$ARCHIVE" ]; then
       bk_refuse "an archive with the same name exists" \

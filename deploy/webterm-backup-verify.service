@@ -1,0 +1,12 @@
+[Unit]
+Description=WebTerm — whole-set restore test of the backup set (when due)
+Wants=webterm-backup-verify.timer
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/webterm
+# Acționează doar în modul set și doar când ultima trecere reușită e mai veche de
+# WEBTERM_BACKUP_DEEP_DAYS (implicit 7); altfel iese 0 imediat.
+ExecStart=/opt/webterm/scripts/backup.sh --verify-set --if-due
+SuccessExitStatus=0
+EnvironmentFile=-/etc/default/webterm-backup

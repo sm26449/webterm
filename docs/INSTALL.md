@@ -1043,8 +1043,8 @@ host scripts hand the work to the gateway's own code, run in the app image
 
 - **Each host archive is a full copy** of the volume (database, keys, recordings). Budget
   `WEBTERM_BACKUP_KEEP` × the archive size in `WEBTERM_BACKUP_DIR`, ideally on another disk than
-  the data volume. Incremental host backups, where a night copies only the recordings that are
-  new, are planned for **3.9.x** (design: [ENCRYPTION-AT-REST.md §12.10.2](design/ENCRYPTION-AT-REST.md#12102-incremental-host-backups-backup-sets-wtbs1-39x)).
+  the data volume. On a protected volume, **backup sets** (below) store each sealed recording once
+  instead, so a night copies only the recordings that are new.
 - **Recordings dominate the size.** Encrypted recordings are compressed before encryption, so an
   archive is close to a gzip of the plaintext (terminal output usually shrinks 10–15×); without
   compression (`WEBTERM_TX_COMPRESS=0`), or with recordings encrypted by an early 3.8 build that the
@@ -1070,6 +1070,73 @@ host scripts hand the work to the gateway's own code, run in the app image
   in-app snapshots (`.wts`) are written to `/data/backups` as a stream and kept 7 days.
 - **A single file of 8 GiB or more** (a very large database) cannot be held by the archive format
   and is refused at once, with its name.
+
+<a id="backup-sets"></a>
+### Backup sets (incremental host backups, 3.9.x)
+
+A full archive every night copies every recording again, though a sealed recording never changes.
+A **backup set** stores each sealed recording once, encrypted under the backup passphrase, and each
+night adds one small **index** naming the database, the keys file and the recordings of that night.
+Design: [ENCRYPTION-AT-REST.md §12.10.2](design/ENCRYPTION-AT-REST.md#12102-incremental-host-backups-backup-sets-wtbs1-39x).
+
+**Enable it** (protected volumes only; the default stays one archive per night): add
+`WEBTERM_BACKUP_LAYOUT=set` to `/etc/default/webterm-backup`. The next nightly run creates
+`set-<id>/` in `WEBTERM_BACKUP_DIR`; `WEBTERM_BACKUP_KEEP` then counts indexes, not archives. A run
+falls back to one archive, and says why in its log and in System health, when:
+
+- an off-host destination is configured (`WEBTERM_BACKUP_RSYNC`, `_FTPS`, `_REMOTE`): sets are local only;
+- the app image predates backup sets (it has no `hostops capabilities`);
+- the app runs and its control socket directory (`/data/.ctl`) cannot be mounted on its own (a
+  volume driver other than `local`).
+
+How it runs: the set writer is a container on the app image with **no network, no master key and
+no data volume**. With the app running it gets only `/data/.ctl` (read-only) and asks the gateway,
+over the control socket, for the database snapshot and for each new recording; with the app stopped
+it reads the volume like the stopped single-file backup. The backup directory and the set's state
+directory (`WEBTERM_BACKUP_STATE_DIR`, default `/var/lib/webterm/backup-state`, which holds
+`evidence.json` and `verify.json` and must stay outside the backup directory) are owned by the app's
+user and `0700`. Once the set holds `WEBTERM_BACKUP_KEEP` readable indexes, the older single
+archives in the same directory are rotated away.
+
+**The whole-set restore test.** `webterm-backup-verify.timer` checks each day whether the last
+successful test is older than `WEBTERM_BACKUP_DEEP_DAYS` (default 7); if so it builds a restore bundle
+for every index, newest first, and checks each with the gateway's restore code (read-only). The
+nightly backup runs the same test first when it is due. The result is in System health
+(*restore verified*); a test that is due and does not pass turns the nightly backup's status to a
+warning until it passes. Run it by hand with `sudo /opt/webterm/scripts/backup.sh --verify-set`.
+
+**Restore** an index like an archive: `sudo /opt/webterm/scripts/restore.sh
+/var/backups/webterm/set-<id>/idx-<seq>-<run>.wtbi` (`--verify` for a test). The script first builds
+one restore bundle from the index into its private directory, without any key and with the backup
+directory read-only, then checks and stages that bundle exactly as it does a `.wtbk`. An app image
+older than backup sets refuses, before anything changes. For a copy of a set on read-only media,
+add `--unlocked-copy`.
+
+**When retention stops ("doubt").** Nothing old is ever deleted while the set cannot prove what an
+index needs. The nightly status turns to a warning (*retention held*) and names the doubt:
+
+- a **clearable** doubt (an index that did not read back, an object that failed its check) clears
+  on its own once a later run or the restore test proves it;
+- a **pinned** doubt does not clear on its own: an index that was committed and is now missing or
+  unreadable. The set keeps every older index and object until you decide. If you know the index is
+  gone for good (a disk fault, a file deleted by hand), acknowledge it:
+  `sudo /opt/webterm/scripts/backup.sh --set-gc --accept-loss <seq>` (the sequence number from the
+  warning; repeat `--accept-loss` for several). Space is then recovered under the same rules as a
+  nightly run. `--set-gc` without `--accept-loss` only recovers space, and only for sets of this
+  installation.
+
+**Retiring an old set.** A new set starts after a key rotation or when the old one cannot be
+continued; the old one stays until you retire it:
+`sudo /opt/webterm/scripts/backup.sh --retire-set <set-id>`. It refuses the set the current
+passphrase opens (`--force-opens`) and a set committed to in the last 30 days (`--force-recent`).
+Make sure a newer set has a passing restore test first.
+
+**Recovery.** A run that stopped mid-way (power loss, `kill -9`) leaves only temporary files under
+the set's `.tmp/`; the next run inspects the set, repairs what it can prove and continues. A run
+whose outcome is uncertain says so (exit 4): the next run re-inspects. Three runs in a row that could
+not finish within the gateway's pin budget raise a warning: back up once with the app stopped, or go
+back to `WEBTERM_BACKUP_LAYOUT=single`. Setting the layout back to `single` never touches an
+existing set; its indexes stay restorable.
 
 Pre-3.8 volumes are archived as before (`webterm-<date>.tar.gz[.enc]`), and their archives are
 staged through the same gateway code (with the key proof above, and the same atomic, flushed

@@ -41,13 +41,20 @@
 #
 #   --verify (3.6.8): a restore TEST that changes nothing — the same checks as steps 1–2; the
 #   result is recorded for Settings → System health ("restore verified").
+#
+#   ./restore.sh [--verify] [--unlocked-copy] <backup dir>/set-<id>/idx-<seq>-<run>.wtbi
+#   (3.9.x, a backup-set index): step 1 is the keyless bundle builder (`hostops set-bundle` in the
+#   app image, the backup directory read-only, under the set's shared lock) writing ONE restore
+#   bundle into the private directory; everything after it reads that bundle, as for a .wtbk.
+#   --unlocked-copy: a copied set on a read-only location without its lock file.
 set -euo pipefail
 
-VERIFY=0 LEGACY_IMPORT=0
+VERIFY=0 LEGACY_IMPORT=0 UNLOCKED=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --verify) VERIFY=1; shift ;;
     --legacy-import) LEGACY_IMPORT=1; shift ;;
+    --unlocked-copy) UNLOCKED=(--unlocked-copy); shift ;;
     --) shift; break ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) break ;;
@@ -77,9 +84,19 @@ lifecycle_lock() {   # lifecycle_lock INSTALL_DIR → returns holding the lock; 
 }
 lifecycle_lock "$(cd "$(dirname "$0")/.." && pwd -P)"
 
-ARCHIVE="${1:?usage: ./restore.sh [--verify] [--legacy-import] <archive.wtbk|.tar.gz|.enc>}"
+ARCHIVE="${1:?usage: ./restore.sh [--verify] [--legacy-import] <archive.wtbk|.tar.gz|.enc|set-…/idx-….wtbi>}"
 SRC_NAME="$ARCHIVE"
 [ -f "$ARCHIVE" ] || { echo "not found: $ARCHIVE"; exit 1; }
+# §12.10.2: un index de set (`.wtbi` într-un director cu SET) = ruta set; orice altceva = ruta de azi
+SET_ROUTE=0 SET_ROOT="" SET_NAME="" SET_INDEX=""
+case "$ARCHIVE" in
+  *.wtbi)
+    SET_DIR=$(cd "$(dirname "$ARCHIVE")" && pwd -P)
+    if [ -f "$SET_DIR/SET" ]; then
+      SET_ROUTE=1 SET_ROOT=$(dirname "$SET_DIR") SET_NAME=$(basename "$SET_DIR") SET_INDEX=$(basename "$ARCHIVE")
+      [ "$LEGACY_IMPORT" = 0 ] || { echo "--legacy-import does not apply to a backup set" >&2; exit 2; }
+    fi ;;
+esac
 VOLUME="${WEBTERM_VOLUME:-webterm_webterm-data}"
 OWNER="${WEBTERM_UID:-10001:10001}"
 # Un singur trap: temporarele şi — dacă l-am oprit noi ŞI ştim că volumul e într-o stare bună —
@@ -110,6 +127,7 @@ umask 077
 PRIV=$(mktemp -d)
 chmod 700 "$PRIV"
 PINNED="$PRIV/archive"
+if [ "$SET_ROUTE" = 0 ]; then
 # copia privată are mărimea arhivei (o arhivă host 3.8 poate avea zeci de GB): refuz devreme, cu
 # indicaţia TMPDIR, în loc de un ENOSPC la jumătatea copiei
 NEED=$(stat -L -c %s -- "$ARCHIVE") || { echo "cannot read $ARCHIVE" >&2; exit 1; }
@@ -143,6 +161,7 @@ else
   echo "REFUSING: '$SRC_NAME' is not a WebTerm backup (neither .wtbk nor a 3.7 tar.gz) — nothing was changed." >&2
   exit 1
 fi
+fi   # SET_ROUTE=0
 
 # ── containerul app-ului şi felul în care rulăm codul lui ───────────────────────
 # Containerul e cel care montează VOLUMUL la /data (nu un nume ghicit). Un `docker` care eşuează
@@ -263,6 +282,34 @@ find_app || refuse "REFUSING: cannot identify the app container of '$VOLUME' ($A
 if app_running; then VMODE=live; else
   app_run_args || refuse "REFUSING: $APP_ERR — nothing was changed."
   VMODE=ro
+fi
+
+# ── 1 (set). bundle-ul: constructorul fără chei, rădăcina backup-urilor read-only ───────────────
+if [ "$SET_ROUTE" = 1 ]; then
+  : "${WEBTERM_BACKUP_PASSPHRASE:?a backup set — set WEBTERM_BACKUP_PASSPHRASE}"
+  rc=0
+  CAP=$(hostops "$VMODE" capabilities </dev/null 2>&1) || rc=$?   # `exec -i` nu înghite răspunsul y/N
+  if [ "$rc" != 0 ] || ! printf '%s\n' "$CAP" | grep -qx 'set: 1'; then
+    refuse "REFUSING: this app image cannot restore a backup set (it has no 'hostops capabilities');" \
+           "          restore with an image of the version that wrote the set, or newer — nothing was changed."
+  fi
+  [ -n "${APP_IMG:-}" ] || APP_IMG=$(docker inspect --format '{{.Image}}' "$APP_CID") \
+    || refuse "REFUSING: cannot inspect the app container — nothing was changed."
+  chown "$OWNER" "$PRIV" 2>/dev/null || true
+  rc=0
+  BOUT=$(docker run --rm --network none --user "$OWNER" --entrypoint python3 \
+    -v "$SET_ROOT:/backup:ro" -v "$PRIV:/out" -e WEBTERM_BACKUP_PASSPHRASE "$APP_IMG" \
+    -m app.hostops set-bundle --root /backup --set "$SET_NAME" --index "$SET_INDEX" --out /out "${UNLOCKED[@]}" 2>&1) || rc=$?
+  [ "$rc" = 0 ] || refuse "$(printf '%s' "$BOUT" | tail -n3)" \
+    "REFUSING: the bundle of '$SRC_NAME' could not be built — nothing was changed."
+  BUNDLE=$(find "$PRIV" -maxdepth 1 -type f -name 'bundle-*.wtbk' | head -n1)
+  [ -n "$BUNDLE" ] || refuse "REFUSING: the bundle builder wrote nothing — nothing was changed."
+  mv -- "$BUNDLE" "$PINNED"
+  chmod 600 "$PINNED"
+  SHA=$(sha256sum "$PINNED" | cut -d' ' -f1)
+  WANT=$(printf '%s\n' "$BOUT" | sed -n 's/^index .* sha256 \([0-9a-f]*\)$/\1/p')
+  [ "$SHA" = "$WANT" ] || refuse "REFUSING: the bundle on disk is not the one the builder reported — nothing was changed."
+  echo "backup set: bundle of $SET_INDEX built ($(( $(stat -c %s -- "$PINNED") >> 20 )) MiB)"
 fi
 rc=0
 FR=(); [ "$VERIFY" = 1 ] || FR=(--for-restore)

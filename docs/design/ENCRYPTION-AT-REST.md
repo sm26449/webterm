@@ -2514,6 +2514,45 @@ generation (descriptors are authenticated under the KWK and the writer never pro
 guard in `_materialize` is a belt. Not covered here: a remote authentic erasure fork (it needs
 destination fixtures; the decision code is the single file's, covered by `erasure_test`).
 
+#### Implementation notes (phase 5, host scripts)
+
+- **Default.** The Compatibility section names `set` as the default for protected volumes once the
+  capability is present, no off-host destination is set and the live mount is possible; plan item 5
+  makes that default part of the release acceptance ("both reviews' lists, then the set default").
+  Phase 5 therefore ships `WEBTERM_BACKUP_LAYOUT=single` as the default; switching it is one line in
+  `backup.sh` (`layout_choice`) once the reviews are closed.
+- **Host commands** (`hostops`): `capabilities` (`set: 1`, `outcome-contract: 1`; an image without it
+  predates sets → single file / restore refused), `installation` (read-only), `set-backup`
+  (`--live` = control socket only; otherwise in process under the boot lock), `set-gc`, `retire-set`,
+  `set-list` (newest first, shared lock), `set-verify-record`. Reports print one JSON line plus plain
+  `result:` / `retention:` / `readable-indexes:` lines for the shell.
+- **State** (N3): `WEBTERM_BACKUP_STATE_DIR` holds `evidence.json` (Evidence v3) and `verify.json`
+  (the last pass: ok, known-good = newest `ok`, `structural_newer`, `last_ok`). Outside the backup
+  root, so a copied or restored backup directory never carries host health's evidence with it. The
+  backup root and the state directory are chowned to the gateway uid and `0700`; a root that cannot
+  be given to that uid refuses the run. `backup.sh` (root) rotates its own single files once the set
+  holds `KEEP` readable indexes (`Report.readable_indexes`); retention held → no rotation.
+- **Live writer**: `docker run --network none --user <gateway uid>` on the app image with the backup
+  root, the state directory and `<volume mountpoint>/.ctl:/data/.ctl:ro` — never the volume, never the
+  key; the gateway's peer check (same uid) is the boundary. A live run that is refused does not fall
+  back to a single file (the operator sees the refusal); only the three up-front conditions do.
+- **Whole-set pass**: `--verify-set` (own daily timer, acts when the last `ok` is older than
+  `WEBTERM_BACKUP_DEEP_DAYS`; also run first by the nightly backup when due). Per index: keyless
+  `set-bundle` into a private directory under the backup root, then `hostops verify --sha256` (live
+  or read-only), the `outcome:` line recorded. A pass that is due and does not pass sets the nightly
+  `backup` status to `warn` (each night until it passes): this covers both a failing and an overdue
+  pass without a new System health check.
+- **restore.sh**: a `.wtbi` inside a directory with `SET` takes the set route: capability check
+  first, then the keyless builder with the backup root read-only into the private directory; the
+  bundle's digest must equal the builder's report; then the existing verify / stage flow.
+- **Found by the real-container run** (`scripts/e2e-backupset.sh`, in `ci-local.sh backup`): the
+  floor window excluded a known-good index that was *inside* it (the whole-set pass makes the newest
+  index known-good), so the floor named an index the same rotation deleted and the next night held
+  retention on a pinned doubt. The window now includes it (commit "the floor's window includes a
+  known-good index inside it", test `a_floor_kg_in_window`). Also observed: killing `backup.sh` does
+  not stop its `docker run` helper; until that container exits it holds the set lock, and a new run
+  is refused with `skipped-lock` (fail closed, as intended).
+
 #### Review dispositions
 
 First review (2026-11-29) and re-review of `6bd07dd`, `.audit/2026-11-29-backup-sets-design-codex.md`.

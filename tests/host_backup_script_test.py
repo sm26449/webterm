@@ -98,6 +98,12 @@ if a[:1] == ["compose"]:
 if a[:1] in (["image"], ["pull"], ["logs"]):
     sys.exit(0)
 if a[:2] == ["volume", "inspect"]:
+    if "--format" in a and "Mountpoint" in a[a.index("--format") + 1]:
+        v = a[-1]
+        if not os.path.isdir(vol(v)):
+            sys.exit(1)
+        print(vol(v))
+        sys.exit(0)
     sys.exit(0 if os.path.isdir(vol(a[2])) else 1)
 if a[:2] == ["volume", "ls"]:
     print("\n".join(sorted(os.listdir(os.path.join(F, "vol")))))
@@ -167,6 +173,7 @@ if a[:1] != ["run"]:
 VAL = {"-v", "-e", "--entrypoint", "--env-file", "--volumes-from", "--user", "-u", "--network", "-w"}
 env = base_env()
 MAP = {"/data": "WT_DATA", "/out": "WT_OUT", "/in": "WT_IN"}
+MOUNTS = {}                 # destinaţia din container → calea pe host (argumentele hostops se traduc)
 entry, i = None, 1
 while i < len(a):
     o = a[i]
@@ -181,6 +188,10 @@ while i < len(a):
                 env[MAP[dst]] = src
             if dst == "/data":
                 env["WEBTERM_DATA_DIR"] = src
+            if dst == "/data/.ctl":
+                # DOAR .ctl montat (scriitorul de set viu): în fals, directorul de date = părintele
+                env["WEBTERM_DATA_DIR"] = os.path.dirname(src.rstrip("/"))
+            MOUNTS[dst] = src
         elif o == "-e":
             k, _, val = v.partition("=")
             if "=" in v:
@@ -199,6 +210,11 @@ while i < len(a):
 image, rest = a[i], a[i + 1:]
 if entry != "python3":
     sys.exit(0)
+for k, x in enumerate(rest):
+    for dst in sorted(MOUNTS, key=len, reverse=True):
+        if dst != "/data" and (x == dst or x.startswith(dst + "/")):
+            rest[k] = MOUNTS[dst] + x[len(dst):]
+            break
 if image == "sha256:fakeapp":
     env["PYTHONPATH"] = GW
     if rest[:2] == ["-m", "app.hostops"] and rest[2:3] == ["stage-restore"] and rd("stage_crash"):
@@ -1596,6 +1612,162 @@ def test_rm1(e):
           rc == 0 and any(n.endswith(".wtbk") for n in os.listdir(e.out)), out[-400:])
 
 
+def set_volume(e, name, kf):
+    """A protected volume with the schema and one sealed recording (TRACKED_FIXTURE), app stopped."""
+    d = e.vol(name)
+    os.makedirs(d)
+    os.chmod(d, 0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("WEBTERM_", "WT_"))}
+    env.update(PYTHONPATH=GATEWAY, WEBTERM_DATA_DIR=d, WEBTERM_TX_RECORDINGS="1", WEBTERM_TEST_GATE="1",
+               WEBTERM_PUBLIC_URL="http://127.0.0.1:8000")
+    junk = os.path.join(e.base, "junk-" + name)
+    p = subprocess.run([sys.executable, "-c", TRACKED_FIXTURE, d, kf, junk + "-g", junk + "-b", PASS], env=env,
+                       capture_output=True, text=True, timeout=180)
+    assert "tracked-fixture-ok" in p.stdout, p.stdout[-1500:] + p.stderr[-3000:]
+    for x in (junk + "-g", junk + "-b"):
+        os.unlink(x)
+    return d
+
+
+def _sets(out):
+    return sorted(n for n in os.listdir(out) if n.startswith("set-")) if os.path.isdir(out) else []
+
+
+def _singles(out):
+    return sorted(n for n in os.listdir(out) if n.startswith("webterm-") and n.endswith(".wtbk")) \
+        if os.path.isdir(out) else []
+
+
+def _indexes(out):
+    s = _sets(out)
+    return sorted(n for n in os.listdir(os.path.join(out, s[0])) if n.endswith(".wtbi")) if s else []
+
+
+OLD_IMAGE = ("import sys\nif sys.argv[1:2] == ['capabilities']:\n"
+             "    sys.stderr.write('invalid choice: capabilities\\n'); sys.exit(2)\n")
+
+
+def test_sets(e):
+    """3.9.x backup sets (§12.10.2), phase 5: the mode choice, its fallbacks, the whole-set restore
+    test before the writer, the single files' rotation, the set commands and restore.sh's set route."""
+    print("── backup sets: backup.sh / restore.sh in set mode")
+    kf = e.key_file("sets.key")
+    set_volume(e, "bset", kf)
+    app_env = ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"]
+    e.app("bset", app_env, running=False)
+    state = os.path.join(e.base, "bset-state")
+    if os.path.isdir(e.out):
+        shutil.rmtree(e.out)
+    X = {"WEBTERM_VOLUME": "bset", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_STATE_DIR": state,
+         "WEBTERM_BACKUP_KEEP": "2"}
+
+    def run(*args, **kw):
+        x = dict(X)
+        x.update(kw)
+        return e.run("backup.sh", *args, extra=x)
+
+    rc, out = run()
+    check("sets: the default layout stays single (one .wtbk, no set)", rc == 0 and len(_singles(e.out)) == 1
+          and _sets(e.out) == [], out[-500:])
+    os.utime(os.path.join(e.out, _singles(e.out)[0]), (1, 1))        # mai vechi decât orice rulare
+    rc, out = run(WEBTERM_BACKUP_LAYOUT="set")
+    calls = e.calls()
+    check("sets: LAYOUT=set (app stopped) → one set, one index, no new single file",
+          rc == 0 and "backup set: committed" in out and len(_sets(e.out)) == 1 and len(_indexes(e.out)) == 1
+          and len(_singles(e.out)) == 1, out[-700:])
+    check("sets: …the whole-set restore test was due (never ran): asked first, found no set yet, recorded nothing",
+          "set-list" in calls and calls.index("set-list") < calls.index("set-backup") and "set-bundle" not in calls
+          and not os.path.exists(os.path.join(state, "verify.json")), calls[-1500:])
+    check("sets: …the evidence lives in the state directory, outside the backup root",
+          os.path.isfile(os.path.join(state, "evidence.json"))
+          and not os.path.exists(os.path.join(e.out, "evidence.json")))
+    check("sets: …the backup root and the state directory are 0700",
+          stat.S_IMODE(os.stat(e.out).st_mode) == 0o700 and stat.S_IMODE(os.stat(state).st_mode) == 0o700)
+    rc, out = run(WEBTERM_BACKUP_LAYOUT="set")
+    calls = e.calls()
+    check("sets: second run → a second index, nothing new stored; with KEEP=2 readable indexes the "
+          "script's own single files are rotated away", rc == 0 and len(_indexes(e.out)) == 2
+          and "set index 0 new objects" in out and _singles(e.out) == [], out[-700:] + str(os.listdir(e.out)))
+    check("sets: …still due (never passed): the index was tested BEFORE the writer, and passed",
+          "set-bundle" in calls and calls.index("set-bundle") < calls.index("set-backup")
+          and json.load(open(os.path.join(state, "verify.json")))["ok"] is True, calls[-1500:])
+    rc, out = run(WEBTERM_BACKUP_LAYOUT="set")
+    check("sets: third run → the restore test is not due (it passed under DEEP_DAYS ago): not run again",
+          rc == 0 and "set-list" not in e.calls(), e.calls()[-800:])
+    rc, out = run(WEBTERM_BACKUP_LAYOUT="single", WEBTERM_BACKUP_KEEP="1")
+    check("sets: a single-file run with KEEP=1 rotates single files only — the set is never touched",
+          rc == 0 and len(_singles(e.out)) == 1 and len(_indexes(e.out)) >= 2, out[-500:])
+    # restore-ul testului întregului set, la cerere
+    rc, out = run("--verify-set")
+    check("sets: --verify-set → every index tested, ok", rc == 0 and out.count(":ok") == len(_indexes(e.out)) >= 2,
+          out[-600:])
+    vj = json.load(open(os.path.join(state, "verify.json")))
+    check("sets: …verify.json: ok, a known-good index, last_ok set", vj["ok"] is True and vj["known_good"]
+          and vj["last_ok"], vj)
+    rc, out = run("--verify-set", "--if-due")
+    check("sets: --verify-set --if-due right after a pass → not due, nothing run",
+          rc == 0 and "not due" in out and "set-bundle" not in e.calls(), out[-300:])
+    # restore.sh pe un index
+    idx = os.path.join(e.out, _sets(e.out)[0], _indexes(e.out)[-1])
+    rc, out = restore(e, idx, "bset", PE, args=("--verify",))
+    check("sets: restore.sh --verify <set>/idx-….wtbi → bundle built keyless, restore test OK",
+          rc == 0 and "bundle of" in out and "restore test OK" in out, out[-700:])
+    rc, out = restore(e, os.path.join(e.out, _sets(e.out)[0], _indexes(e.out)[0]), "bset", PE, args=("--verify",))
+    check("sets: …the oldest index too", rc == 0 and "restore test OK" in out, out[-500:])
+    # GC şi retragere
+    rc, out = run("--set-gc")
+    check("sets: --set-gc → gc ok (the installation id comes from the volume)", rc == 0 and "gc: ok" in out,
+          out[-500:])
+    rc, out = run("--retire-set", _sets(e.out)[0][4:])
+    check("sets: --retire-set of the current set → refused, the set stays", rc != 0 and len(_indexes(e.out)) >= 2,
+          out[-500:])
+    rc, out = run("--retire-set", "nothex")
+    check("sets: --retire-set with a malformed id → usage error", rc == 2, out[-200:])
+    rc, out = run("--accept-loss", "3")
+    check("sets: --accept-loss outside --set-gc → usage error", rc == 2, out[-200:])
+    # imagine veche: fără `capabilities`
+    e.put("hostops_pre", OLD_IMAGE)
+    n_idx = len(_indexes(e.out))
+    rc, out = run(WEBTERM_BACKUP_LAYOUT="set")
+    check("sets: an app image without backup sets → this run is a single file, with the reason",
+          rc == 0 and "cannot write backup sets" in out and len(_singles(e.out)) == 2
+          and len(_indexes(e.out)) == n_idx, out[-500:])
+    rc, out = run("--verify-set")
+    check("sets: …--verify-set on that image → refused, clearly", rc != 0 and "no backup-set commands" in out,
+          out[-300:])
+    rc, out = restore(e, idx, "bset", PE, args=("--verify",))
+    check("sets: …restore.sh of a set index on that image → refused before anything",
+          rc != 0 and "cannot restore a backup set" in out and "set-bundle" not in e.calls(), out[-400:])
+    e.put("hostops_pre", None)
+    # destinaţie off-host → single
+    rc, out = run(WEBTERM_BACKUP_LAYOUT="set", WEBTERM_BACKUP_REMOTE="nowhere:x")
+    check("sets: an off-host destination → a single file this run, with the reason",
+          "off-host destination is configured" in out and len(_indexes(e.out)) == n_idx, out[-500:])
+    # app pornit: fără .ctl nu se poate monta singur → single; cu .ctl dar fără gateway → refuz, nu fallback
+    e.app("bset", app_env, running=True)
+    rc, out = run(WEBTERM_BACKUP_LAYOUT="set")
+    check("sets: app running, its .ctl cannot be mounted alone → a single file, with the reason",
+          "control socket cannot be mounted" in out and len(_indexes(e.out)) == n_idx, out[-500:])
+    os.makedirs(os.path.join(e.vol("bset"), ".ctl"), 0o700)
+    rc, out = run(WEBTERM_BACKUP_LAYOUT="set")
+    calls = e.calls()
+    check("sets: …with .ctl mounted ALONE (read-only, no volume, no key) but no gateway answering → refused, "
+          "no index, no fallback", rc != 0 and len(_indexes(e.out)) == n_idx and ".ctl:/data/.ctl:ro" in calls
+          and "-v bset:/data" not in calls.split("set-backup")[0].splitlines()[-1], out[-500:] + calls[-600:])
+    shutil.rmtree(os.path.join(e.vol("bset"), ".ctl"))
+    # volum legacy: comenzile de set refuză
+    legacy_volume(e, "bsetleg")
+    e.app("bsetleg", [])
+    rc, out = e.run("backup.sh", "--set-gc", extra={"WEBTERM_VOLUME": "bsetleg", "WEBTERM_BACKUP_PASSPHRASE": PASS,
+                                                    "WEBTERM_BACKUP_STATE_DIR": state})
+    check("sets: --set-gc on a legacy volume → refused", rc != 0 and "protected volume" in out, out[-300:])
+    # sursa scriptului: scriitorul viu nu montează niciodată volumul sau cheia
+    src = open(os.path.join(REPO, "scripts", "backup.sh")).read()
+    body = src.split("keyless() {", 1)[1].split("\n}", 1)[0]
+    check("sets: the keyless helper mounts the backup root, the state and the extra mounts only",
+          "/data" not in body and "KEY_ARGS" not in body and "--network none" in body)
+
+
 def main():
     global FOREIGN_DB
     FOREIGN_DB = _foreign_db()
@@ -1618,6 +1790,7 @@ def main():
         test_rm1(e)
         test_rm2(e)
         test_rm3(e)
+        test_sets(e)
     finally:
         shutil.rmtree(e.base, ignore_errors=True)
         shutil.rmtree(_BOOT_DIR, ignore_errors=True)
