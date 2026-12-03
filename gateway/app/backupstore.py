@@ -58,6 +58,9 @@ NEW_DIR_MODE = 0o700
 
 _SHARD = re.compile(r"[0-9a-f]{2}")
 _BAD_NAME = re.compile(r"([0-9a-f]{32}\.[0-9a-f]{64}\.wtbo)\.([0-9a-f]{32})")
+# L3: un index ilizibil sau un nume idx-* necunoscut, recunoscut de operator (set_gc), mutat în .bad:
+# păstrat (GC nu-l șterge), parte din layout (retire_set îl acceptă); faza 4 nu-l citește niciodată
+_BAD_IDX = re.compile(r"(idx-[!-~]{1,200})\.([0-9a-f]{32})")
 # arhivele single-file ale lui backup.sh (nivelul rădăcinii) și temporarele lui
 _SINGLE = re.compile(r"webterm-([0-9]{8}-[0-9]{6})\.(wtbk|tar\.gz\.enc|tar\.gz)")
 _SINGLE_TMP = re.compile(r"\.webterm-[0-9]{8}-[0-9]{6}\.[A-Za-z0-9]+\.wtbk\.tmp")
@@ -203,6 +206,7 @@ class Report:
     gc: str = ""
     doubts: list = field(default_factory=list)
     cleared_doubts: list = field(default_factory=list)
+    moved_indexes: list = field(default_factory=list)
     deleted_indexes: list = field(default_factory=list)
     deleted_objects: int = 0
     deleted_singles: list = field(default_factory=list)
@@ -1225,6 +1229,8 @@ def _gc(st, roots, report):
                 gone = 0
                 for name in _listdir(sfd):
                     if sh == BAD_DIR:
+                        if _BAD_IDX.fullmatch(name):
+                            continue            # un index mutat de set_gc: păstrat (L3)
                         m = _BAD_NAME.fullmatch(name)
                         base = m.group(1) if m else None
                     else:
@@ -1270,9 +1276,12 @@ def _rotate_singles(st, report, singles, keep):
 
 # ── --set-gc ──
 
-def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), ops=None):
+def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), accept_names=(), ops=None):
     """`backup.sh --set-gc [--accept-loss <seq>]`: choose the set (read-only), the installation
-    check, step 5's cleanup, then Retention steps 1 and 3. No snapshot, no commit, no rotation."""
+    check, step 5's cleanup, then Retention steps 1 and 3. No snapshot, no commit, no rotation.
+    L3: an unreadable index whose seq the operator acknowledged (`accept_loss`) and that is not the
+    newest, and any unknown `idx-*` name listed in `accept_names`, is moved (link + unlink) to
+    `objects/.bad/<name>.<random hex32>`: out of the set's namespace, kept, never read again."""
     report = Report(result="refused")
     st = _Store(root, passphrase, ops)
     try:
@@ -1291,6 +1300,7 @@ def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), ops=None
             report.set_id = cur.set_id
             st.set_fd = _open_dir(st.root_fd, cur.name)
             st.clean_tmp(st.set_fd, report, cur.name)
+            _move_acknowledged(st, sk, report, set(accept_loss), set(accept_names))
             _set_names(st.set_fd, report, cur.name)
             _retention(st, report, keep=1, evidence=evidence, verify_state=None, accept_loss=accept_loss,
                        rotate=False, now=None)
@@ -1302,6 +1312,38 @@ def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), ops=None
     finally:
         st.close()
     return report
+
+
+def _move_acknowledged(st, sk, report, accept_loss, accept_names):
+    idx = _set_names(st.set_fd, Report(), "")
+    _read_roots(st.set_fd, st.passphrase, sk, idx)
+    readable = [i.seq for i in idx if i.directory is not None]
+    top = max(readable) if readable else None
+    names = [i.name for i in idx if i.directory is None and i.seq in accept_loss and top is not None
+             and i.seq < top]
+    for n in sorted(accept_names):
+        if n in names or not n.startswith("idx-") or any(i.name == n for i in idx):
+            continue                    # un nume idx-… valid se mută doar ca index ilizibil recunoscut
+        if _BAD_IDX.fullmatch(n + "." + "0" * 32) and n in _listdir(st.set_fd):
+            names.append(n)
+    if not names:
+        return
+    ofd = st.subdir(st.set_fd, OBJ_DIR, "objects", True)
+    try:
+        bfd = st.subdir(ofd, BAD_DIR, "bad-dir", True)
+        try:
+            tag = bs.new_id().hex()
+            for n in names:
+                st.ops.link(st.set_fd, n, bfd, "%s.%s" % (n, tag), "move-index")
+            st.ops.fsync(bfd, "move-index-bad")
+            for n in names:
+                st.ops.unlink(st.set_fd, n, "move-index")
+                report.moved_indexes.append(n)
+            st.ops.fsync(st.set_fd, "move-index-set")
+        finally:
+            os.close(bfd)
+    finally:
+        os.close(ofd)
 
 
 # ── --retire-set ──
@@ -1399,7 +1441,8 @@ def _retire_plan(root_fd, name):
                         lst = []
                         for n in _listdir(shfd):
                             ok = stat.S_ISREG(_lstat(shfd, n).st_mode) and (
-                                _BAD_NAME.fullmatch(n) if sh == BAD_DIR else bs._OBJ_NAME.fullmatch(n))
+                                (_BAD_NAME.fullmatch(n) or _BAD_IDX.fullmatch(n)) if sh == BAD_DIR
+                                else bs._OBJ_NAME.fullmatch(n))
                             if ok:
                                 lst.append(n)
                             else:

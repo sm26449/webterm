@@ -1283,8 +1283,43 @@ def l2_retire_recent():
     check("evidence e un argument obligatoriu", res == "TypeError", res)
 
 
+def l3_set_gc_moves_indexes():
+    print("set_gc --accept-loss: indexurile ilizibile / necunoscute recunoscute merg în .bad (review faza 2, L3)")
+    c = fresh()
+    for g in ([1, 2], [2, 3], [3, 4]):
+        run(c, g, keep=3)
+    names = indexes(c)
+    sd = os.path.join(root_of(c), cur_set(c)[0])
+    with open(os.path.join(sd, names[1]), "r+b") as f:
+        f.seek(100)
+        b = f.read(1)
+        f.seek(100)
+        f.write(bytes([b[0] ^ 1]))
+    with open(os.path.join(sd, "idx-notes.txt"), "wb") as f:
+        f.write(b"x")
+    r = run(c, [4], keep=3)
+    check("indexul 2 ilizibil în fereastră → îndoială", r.doubts and not r.deleted_indexes, r.doubts)
+    r = st.set_gc(root_of(c), PASS, installation=INST, evidence=ev(c), accept_loss=(2,), accept_names=("idx-notes.txt",))
+    bad = bad_entries(c)
+    check("set_gc: indexul 2 și idx-notes.txt mutate în objects/.bad (păstrate, nu șterse)",
+          r.result == "ok" and not os.path.exists(os.path.join(sd, names[1]))
+          and not os.path.exists(os.path.join(sd, "idx-notes.txt"))
+          and any(x.startswith(names[1] + ".") for x in bad) and any(x.startswith("idx-notes.txt.") for x in bad),
+          (r.reason, bad, r.moved_indexes))
+    r = run(c, [5], keep=3)
+    check("… rularea următoare: fără îndoiala lor (golul 2 e sub interval / recunoscut), GC nu le atinge",
+          not any("unreadable" in d for d in r.doubts) and len([x for x in bad_entries(c) if x.startswith("idx")]) == 2,
+          (r.doubts, bad_entries(c)))
+    r = st.set_gc(root_of(c), PASS, installation=INST, evidence=ev(c), accept_loss=(5,))
+    check("set_gc nu mută niciodată un index lizibil, nici pe cel mai nou",
+          not r.moved_indexes and len(indexes(c)) >= 2, r.moved_indexes)
+    n = cur_set(c)[0]
+    r = st.retire_set(root_of(c), OTHER, bs.parse_set_dir_name(n), evidence=st.Evidence(os.path.join(c, "x.json")))
+    check("retire_set acceptă indexurile din .bad (parte din layout)", r.result == "ok", (r.reason, r.unknown))
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes]
 
 
 def main():
