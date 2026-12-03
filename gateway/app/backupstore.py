@@ -1466,7 +1466,7 @@ def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), accept_n
 
 def _move_acknowledged(st, sk, report, accept_loss, accept_names):
     idx = _set_names(st.set_fd, Report(), "")
-    _read_roots(st.set_fd, st.passphrase, sk, idx)
+    _read_roots(st.set_fd, st.passphrase, sk, idx, keep_dirs=())    # doar lizibil sau nu (L4)
     readable = [i.seq for i in idx if i.ok]
     top = max(readable) if readable else None
     names = [i.name for i in idx if not i.ok and i.seq in accept_loss and top is not None

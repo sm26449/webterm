@@ -1533,8 +1533,28 @@ def l2_force_flags():
           r1.result == "refused" and r2.result == "refused" and r3.result == "ok", (r1.reason, r2.reason, r3.reason))
 
 
+def l4_move_no_dirs():
+    print("set_gc: trecerea de mutare nu păstrează directoare (re-review L4)")
+    c = fresh()
+    for g in ([1], [2], [3]):
+        run(c, g, keep=3)
+    calls = []
+    orig = st._read_roots
+
+    def spy(set_fd, passphrase, sk, idx, keep_dirs=None):
+        orig(set_fd, passphrase, sk, idx, keep_dirs)
+        calls.append(sum(1 for i in idx if i.directory is not None))
+    st._read_roots = spy
+    try:
+        r = st.set_gc(root_of(c), PASS, installation=INST, evidence=ev(c), accept_loss=(1,))
+    finally:
+        st._read_roots = orig
+    check("prima citire (mutarea) nu ține niciun director; GC-ul le ține pe cele păstrate",
+          r.result == "ok" and len(calls) == 2 and calls[0] == 0 and calls[1] == 3, calls)
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs]
 
 
 def main():
