@@ -431,15 +431,11 @@ def g_receipt(src, root, blob):
     backup.apply_pending_restore(keys=host_keys())
     r = backup.read_receipt()
     check("receipt, the `committed` replay branch: crash after the committed flag, before the receipt → the "
-          "replay writes it for this apply", rs == 0 and crashed and mid["kind"] != "parsed"
+          "replay writes it for this apply", rv == 0 and rs == 0 and crashed and mid["kind"] != "parsed"
           and r["kind"] == "parsed" and r["doc"]["apply"] == gen, (mid, r))
     t = clone(src, "t-receipt2")
-    restore_bundle(t, blob)
+    staged_ok = restore_bundle(t, blob)
     gen2 = json.loads(open(os.path.join(t, ".restore-flag")).read())["set"]
-    real = backup._fsync
-
-    def lose(fd):
-        raise OSError("injected fsync loss")
     seen = []
     backup._fault = seen.append
     try:
@@ -448,11 +444,12 @@ def g_receipt(src, root, blob):
         backup._fault = None
     r = backup.read_receipt()
     check("receipt, the normal branch: written after `committed`, before the staging is removed, apply = the set",
-          r["kind"] == "parsed" and r["doc"]["apply"] == gen2 and "receipt:written" in seen
+          staged_ok[0] == staged_ok[2] == 0 and r["kind"] == "parsed" and r["doc"]["apply"] == gen2
+          and "receipt:written" in seen
           and seen.index("apply:committed") < seen.index("receipt:written"), seen[-6:])
     # pierderea între flag-ul `committed` și fsync-ul chitanței: reluarea o scrie
     t = clone(src, "t-receipt3")
-    restore_bundle(t, blob)
+    staged_ok = restore_bundle(t, blob)
     gen3 = json.loads(open(os.path.join(t, ".restore-flag")).read())["set"]
     orig = backup._publish_receipt
 
@@ -471,8 +468,8 @@ def g_receipt(src, root, blob):
     backup.apply_pending_restore(keys=host_keys())
     r = backup.read_receipt()
     check("receipt lost before its fsync → apply raises, the flag stays `committed`, the replay writes it",
-          raised and still == "committed" and r["kind"] == "parsed" and r["doc"]["apply"] == gen3, (raised, still, r))
-    del real, lose
+          staged_ok[0] == staged_ok[2] == 0 and raised and still == "committed" and r["kind"] == "parsed"
+          and r["doc"]["apply"] == gen3, (raised, still, r))
     # blocajul MQTT după apply (mediul îl activează): chitanța ține hold-ul
     from app import mqtthold
 
@@ -490,7 +487,7 @@ def g_receipt(src, root, blob):
     check("MQTT hold after a bundle restore's apply (the receipt holds it)", ok_hold, (st, mqtthold.STATE))
     # un boot cu cheia greșită nu atinge nici staging-ul nici chitanța
     t = clone(src, "t-wrongkey")
-    restore_bundle(t, blob)
+    staged_ok = restore_bundle(t, blob)
     before = tree(t)
     from app import keys as K
     bad = key_file(MK2, "wrong.key")
@@ -503,7 +500,7 @@ def g_receipt(src, root, blob):
     except Exception as e:  # noqa: BLE001
         refused = "error %r" % e
     check("a wrong-key boot on a volume with a staged bundle restore → refused; staging and receipt untouched",
-          refused is True and tree(t) == before and staged(t), refused)
+          staged_ok[0] == staged_ok[2] == 0 and refused is True and tree(t) == before and staged(t), refused)
 
 
 # ── ștergeri (INV-14) ───────────────────────────────────────────────────────
