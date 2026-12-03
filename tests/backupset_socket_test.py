@@ -844,6 +844,25 @@ async def g_l1(st, hk, path):
           open_during and held and freed and ok, (open_during, held, freed))
 
 
+async def g_l2(st, hk, path):
+    print("== SetSource.release closes the socket even after a failed start ==")
+    s = await asyncio.to_thread(raw_conn, path)
+    await asyncio.to_thread(send, s, set_start())
+    a = await asyncio.to_thread(recv, s)          # ține slotul: următorul start → busy
+    c = await asyncio.to_thread(ctlsock.Client, path)
+    src = ctlsock.SetSource(c)
+    try:
+        await asyncio.to_thread(src.start, os.urandom(16), os.urandom(16))
+        failed = False
+    except ctlsock.ClientError:
+        failed = True
+    src.release()
+    s.close()
+    check("start refused (busy), then release() → the client socket is closed", failed and c.sock.fileno() == -1,
+          (failed, c.sock.fileno()))
+    await wait_for(lambda: spool_files() == [] and slot_free())
+
+
 async def g_local(hk, root):
     print("== the in-process source (app stopped) ==")
     ev = bstore.Evidence(os.path.join(BASE, "health-local.json"))
@@ -921,6 +940,7 @@ async def main():
         await g_store(st, hk, path, root)
         await g_l1(st, hk, path)
         path = ctlsock.socket_path()
+        await g_l2(st, hk, path)
         g_parse()
         g_scale()
     finally:

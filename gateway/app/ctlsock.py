@@ -993,9 +993,11 @@ class SetSource:
         return data
 
     def release(self):
-        if self.snap is not None:
-            snap, self.snap = self.snap, None
-            try:
+        """`snapshot.release` when a snapshot was started; the client socket is closed in every
+        case, a failed start included (L2: the gateway then drops whatever the connection held)."""
+        snap, self.snap = self.snap, None
+        try:
+            if snap is not None:
                 self.c.call("snapshot.release", snap=snap)
-            finally:
-                self.c.close()
+        finally:
+            self.c.close()
