@@ -472,10 +472,10 @@ def doubt():
     os.unlink(os.path.join(sd, names[1]))
     with open(os.path.join(sd, "objects", "zz-unknown"), "wb") as f:
         f.write(b"?")
-    r = st.set_gc(root_of(c), PASS, installation=INST, evidence=ev(c))
+    r = st.set_gc(root_of(c), PASS, keep=2, installation=INST, evidence=ev(c))
     check("set_gc cu un gol → îndoială, fără GC, nimic șters",
           r.result == "ok" and r.doubts and r.gc == "skipped: doubt" and set(names) - {names[1]} <= set(indexes(c)), r)
-    r = st.set_gc(root_of(c), PASS, installation=INST, evidence=ev(c), accept_loss=(2,))
+    r = st.set_gc(root_of(c), PASS, keep=2, installation=INST, evidence=ev(c), accept_loss=(2,))
     check("set_gc --accept-loss 2 → GC rulează, fără rotație (indexurile rămân)",
           r.result == "ok" and not r.doubts and r.gc == "ok" and not r.deleted_indexes
           and len(indexes(c)) == 2, (r.doubts, r.gc, indexes(c)))
@@ -944,16 +944,16 @@ def set_gc_cases():
         pass
     sd = os.path.join(root_of(c), cur_set(c)[0])
     left = os.listdir(os.path.join(sd, ".tmp"))
-    r = st.set_gc(root_of(c), PASS, installation=b"\x03" * 16, evidence=ev(c))
+    r = st.set_gc(root_of(c), PASS, keep=2, installation=b"\x03" * 16, evidence=ev(c))
     check("set_gc: alt id de instalație → refuzat", r.result == "refused" and "another installation" in r.reason, r)
-    r = st.set_gc(root_of(c), PASS, installation=INST, evidence=ev(c))
+    r = st.set_gc(root_of(c), PASS, keep=2, installation=INST, evidence=ev(c))
     complete, problems, refs = audit(c)
     check("set_gc: obiectul rulării moarte șters, .tmp curățat, fără rotație, fără commit",
           r.result == "ok" and r.gc == "ok" and r.deleted_objects == 1 and left
           and not os.listdir(os.path.join(sd, ".tmp")) and set(objects_on_disk(c)) == refs and not problems
           and len(indexes(c)) == 1, (r.gc, r.deleted_objects, left, r.reason))
     c = fresh()
-    r = st.set_gc(root_of(c), PASS, installation=INST, evidence=ev(c))
+    r = st.set_gc(root_of(c), PASS, keep=2, installation=INST, evidence=ev(c))
     check("set_gc fără set → nimic de făcut", r.result == "ok" and "no backup set" in r.reason, r)
 
 
@@ -1318,7 +1318,7 @@ def l3_set_gc_moves_indexes():
         f.write(b"x")
     r = run(c, [4], keep=3)
     check("indexul 2 ilizibil în fereastră → îndoială", r.doubts and not r.deleted_indexes, r.doubts)
-    r = st.set_gc(root_of(c), PASS, installation=INST, evidence=ev(c), accept_loss=(2,), accept_names=("idx-notes.txt",))
+    r = st.set_gc(root_of(c), PASS, keep=2, installation=INST, evidence=ev(c), accept_loss=(2,), accept_names=("idx-notes.txt",))
     bad = bad_entries(c)
     check("set_gc: indexul 2 și idx-notes.txt mutate în objects/.bad (păstrate, nu șterse)",
           r.result == "ok" and not os.path.exists(os.path.join(sd, names[1]))
@@ -1329,7 +1329,7 @@ def l3_set_gc_moves_indexes():
     check("… rularea următoare: fără îndoiala lor (golul 2 e sub interval / recunoscut), GC nu le atinge",
           not any("unreadable" in d for d in r.doubts) and len([x for x in bad_entries(c) if x.startswith("idx")]) == 2,
           (r.doubts, bad_entries(c)))
-    r = st.set_gc(root_of(c), PASS, installation=INST, evidence=ev(c), accept_loss=(5,))
+    r = st.set_gc(root_of(c), PASS, keep=2, installation=INST, evidence=ev(c), accept_loss=(5,))
     check("set_gc nu mută niciodată un index lizibil, nici pe cel mai nou",
           not r.moved_indexes and len(indexes(c)) >= 2, r.moved_indexes)
     n = cur_set(c)[0]
@@ -1547,15 +1547,50 @@ def l4_move_no_dirs():
         calls.append(sum(1 for i in idx if i.directory is not None))
     st._read_roots = spy
     try:
-        r = st.set_gc(root_of(c), PASS, installation=INST, evidence=ev(c), accept_loss=(1,))
+        r = st.set_gc(root_of(c), PASS, keep=2, installation=INST, evidence=ev(c), accept_loss=(1,))
     finally:
         st._read_roots = orig
     check("prima citire (mutarea) nu ține niciun director; GC-ul le ține pe cele păstrate",
           r.result == "ok" and len(calls) == 2 and calls[0] == 0 and calls[1] == 3, calls)
 
 
+def n5_window_needs_name():
+    print("--accept-loss pentru un index ilizibil din fereastra KEEP cere numele lui (re-review N5)")
+    c = fresh()
+    for g in ([1], [2], [3]):
+        run(c, g, keep=3)
+    names = indexes(c)
+    sd = os.path.join(root_of(c), cur_set(c)[0])
+    with open(os.path.join(sd, names[1]), "r+b") as f:
+        f.seek(100)
+        b = f.read(1)
+        f.seek(100)
+        f.write(bytes([b[0] ^ 1]))
+    r = run(c, [4], keep=3, accept_loss=(2,))
+    check("write_run: accept_loss 2 singur, indexul 2 în fereastră → tot îndoială",
+          any("unreadable" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
+    r = st.set_gc(root_of(c), PASS, keep=3, installation=INST, evidence=ev(c), accept_loss=(2,))
+    check("set_gc: accept_loss 2 singur, în fereastră → nemutat", not r.moved_indexes
+          and os.path.exists(os.path.join(sd, names[1])), r.moved_indexes)
+    r = run(c, [5], keep=3, accept_loss=(2,), accept_names=(names[1],))
+    check("write_run: accept_loss 2 + numele lui → stinsă", not any("unreadable" in d for d in r.doubts),
+          r.doubts)
+    c2 = fresh()
+    for g in ([1], [2], [3]):
+        run(c2, g, keep=3)
+    n2 = indexes(c2)
+    sd2 = os.path.join(root_of(c2), cur_set(c2)[0])
+    with open(os.path.join(sd2, n2[1]), "r+b") as f:
+        f.seek(100)
+        b = f.read(1)
+        f.seek(100)
+        f.write(bytes([b[0] ^ 1]))
+    r = st.set_gc(root_of(c2), PASS, keep=3, installation=INST, evidence=ev(c2), accept_loss=(2,), accept_names=(n2[1],))
+    check("set_gc: accept_loss 2 + numele lui → mutat în .bad", r.moved_indexes == [n2[1]], (r.reason, r.moved_indexes))
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs, n5_window_needs_name]
 
 
 def main():

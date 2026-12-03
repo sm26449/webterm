@@ -582,7 +582,8 @@ def _read_roots(set_fd, passphrase, sk, idx, keep_dirs=None):
             os.close(fd)
 
 
-def _doubts(idx, lasts, accept_loss, clear_below, kept, pinned_extra=(), floor_known=False):
+def _doubts(idx, lasts, accept_loss, clear_below, kept, pinned_extra=(), floor_known=False, window=(),
+            accept_names=()):
     """Retention step 1 → (doubts, cleared), each a list of (seq, why).
 
     `lasts` = host health's last committed (seq, run_id) as read before this run and now (the run's
@@ -591,30 +592,34 @@ def _doubts(idx, lasts, accept_loss, clear_below, kept, pinned_extra=(), floor_k
     naming another run, an unreadable index retention keeps, and `pinned_extra` (the known-good
     index is gone, H1). The others (an unreadable index outside the kept ones, two indexes with one
     seq, a gap) are also cleared when their seq is below `clear_below` (None = never): the run
-    before this one would already have rotated that index out (review phase 2, M1)."""
-    out = [(q, w, True) for q, w in pinned_extra]
+    before this one would already have rotated that index out (review phase 2, M1).
+    N5: an unreadable index inside the KEEP `window` is acknowledged only when its exact name is in
+    `accept_names` as well: a seq alone is too easy to mistype, and these are the backups the
+    operator expects to restore from."""
+    out = [(q, w, True, None) for q, w in pinned_extra]
     present = set(i.seq for i in idx)
     for i in idx:
         if not i.ok:
-            out.append((i.seq, "index %s unreadable (%s)" % (i.name, i.why), any(i is k for k in kept)))
+            named = any(i is k for k in window) and i.name
+            out.append((i.seq, "index %s unreadable (%s)" % (i.name, i.why), any(i is k for k in kept), named))
     seqs = [i.seq for i in idx]
-    out += [(q, "two indexes with seq %d" % q, False) for q in sorted({q for q in seqs if seqs.count(q) > 1})]
+    out += [(q, "two indexes with seq %d" % q, False, None) for q in sorted({q for q in seqs if seqs.count(q) > 1})]
     if idx and not floor_known:
         # fără podeaua din host health: doar golurile dintre indexurile prezente (stinse sub interval)
         lo, hi = min(seqs), max(seqs)
-        out += [(q, "index seq %d missing (gap)" % q, False) for q in range(lo, hi + 1) if q not in present]
+        out += [(q, "index seq %d missing (gap)" % q, False, None) for q in range(lo, hi + 1) if q not in present]
     for last in lasts:
         if last is None:
             continue
         seq, run = last
         same = [i for i in idx if i.seq == seq]
         if not same:
-            out.append((seq, "the last committed index (seq %d, host health) is missing" % seq, True))
+            out.append((seq, "the last committed index (seq %d, host health) is missing" % seq, True, None))
         elif not any(i.run_id == run for i in same):
-            out.append((seq, "the index with seq %d is not the committed run (host health)" % seq, True))
+            out.append((seq, "the index with seq %d is not the committed run (host health)" % seq, True, None))
     doubts, cleared = [], []
-    for q, w, pinned in out:
-        if q in accept_loss:
+    for q, w, pinned, need_name in out:
+        if q in accept_loss and (not need_name or need_name in accept_names):
             cleared.append((q, w + " — acknowledged"))
         elif not pinned and clear_below is not None and q < clear_below:
             cleared.append((q, w + " — below the retained range"))
@@ -801,7 +806,7 @@ class _Deadlined:
 
 
 def write_run(root, passphrase, source, *, keep, evidence, verify_state=None, damaged_hint=(),
-              reserve=None, ops=None, single_files=True, now=None, accept_loss=()):
+              reserve=None, ops=None, single_files=True, now=None, accept_loss=(), accept_names=()):
     """One set run, §12.10.2 "Order" steps 1–11. → Report (result committed / uncertain /
     refused). Never raises for a refusal or an uncertain outcome; a test's injected crash
     propagates (the process died there)."""
@@ -823,7 +828,8 @@ def write_run(root, passphrase, source, *, keep, evidence, verify_state=None, da
         try:
             _write_steps(st, source, release, report, keep=keep, evidence=evidence,
                          verify_state=verify_state or VerifyState(), damaged_hint=set(damaged_hint),
-                         reserve=reserve, single_files=single_files, now=now, accept_loss=accept_loss)
+                         reserve=reserve, single_files=single_files, now=now, accept_loss=accept_loss,
+                         accept_names=accept_names)
         except LockLost as e:
             # înainte de link: refuz. După commit (N4): indexul e legat și durabil, deci rămâne
             # committed; doar retenția și GC-ul (sărite, nimic șters) depind de lacăt
@@ -851,7 +857,7 @@ def write_run(root, passphrase, source, *, keep, evidence, verify_state=None, da
 
 
 def _write_steps(st, source, release, report, *, keep, evidence, verify_state, damaged_hint, reserve,
-                 single_files, now, accept_loss):
+                 single_files, now, accept_loss, accept_names):
     ph = report.phases
     t = time.monotonic()
     st.open()
@@ -945,7 +951,7 @@ def _write_steps(st, source, release, report, *, keep, evidence, verify_state, d
     # 11. retenție și GC
     t = time.monotonic()
     _retention(st, report, keep=keep, evidence=evidence, verify_state=verify_state, accept_loss=accept_loss,
-               prior=last,
+               prior=last, accept_names=accept_names,
                rotate=True, now=now)
     if single_files and not report.doubts and report.retention == "ok":
         try:
@@ -1236,7 +1242,8 @@ def _verify_object(st, sfd, oname, fd, sk, e):
 
 # ── retenție (pașii 1–3) ──
 
-def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate, now, prior=None):
+def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate, now, prior=None,
+               accept_names=()):
     """Read the roots, rotate (only `rotate` and no doubt), then GC (no doubt, rotation durable)."""
     idx = _set_names(st.set_fd, Report(), "")      # numele necunoscute sunt deja raportate
     sk = _reopen_set(st)
@@ -1278,7 +1285,8 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
     pinned += [(q, "index seq %d is missing (host health: kept from seq %s on)" % (q, floor)) for q in sorted(known_lost)]
     report.cleared_doubts += ["index seq %d missing — acknowledged" % q for q in sorted(now_acked)]
     doubts, cleared = _doubts(ordered, [prior, last], set(accept_loss), clear_below, kept, pinned,
-                              floor_known=floor is not None)
+                              floor_known=floor is not None, window=ordered[-keep:],
+                              accept_names=set(accept_names))
     report.doubts = [w for _, w in doubts]
     report.cleared_doubts += [w for _, w in cleared]
     if doubts:
@@ -1425,7 +1433,7 @@ def _rotate_singles(st, report, singles, keep):
 
 # ── --set-gc ──
 
-def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), accept_names=(), ops=None):
+def set_gc(root, passphrase, *, keep, installation, evidence, accept_loss=(), accept_names=(), ops=None):
     """`backup.sh --set-gc [--accept-loss <seq>]`: choose the set (read-only), the installation
     check, step 5's cleanup, then Retention steps 1 and 3. No snapshot, no commit, no rotation.
     L3: an unreadable index whose seq the operator acknowledged (`accept_loss`) and that is not the
@@ -1450,9 +1458,12 @@ def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), accept_n
             st.set_fd = _open_dir(st.root_fd, cur.name)
             st.lock.verify()
             st.clean_tmp(st.set_fd, report, cur.name)
-            _move_acknowledged(st, sk, report, set(accept_loss), set(accept_names))
+            if type(keep) is not int or keep < 1:
+                raise Refused("keep must be ≥ 1")
+            _move_acknowledged(st, sk, report, set(accept_loss), set(accept_names), keep)
             _set_names(st.set_fd, report, cur.name)
-            _retention(st, report, keep=1, evidence=evidence, verify_state=None, accept_loss=accept_loss,
+            _retention(st, report, keep=keep, evidence=evidence, verify_state=None, accept_loss=accept_loss,
+                       accept_names=accept_names,
                        rotate=False, now=None)
             report.result = "ok"
         except Refused as e:
@@ -1464,13 +1475,15 @@ def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), accept_n
     return report
 
 
-def _move_acknowledged(st, sk, report, accept_loss, accept_names):
+def _move_acknowledged(st, sk, report, accept_loss, accept_names, keep):
     idx = _set_names(st.set_fd, Report(), "")
     _read_roots(st.set_fd, st.passphrase, sk, idx, keep_dirs=())    # doar lizibil sau nu (L4)
     readable = [i.seq for i in idx if i.ok]
     top = max(readable) if readable else None
+    # N5: în fereastra KEEP (cele mai noi KEEP nume) un seq nu ajunge: trebuie și numele exact
+    window = set(i.name for i in sorted(idx, key=lambda i: (i.seq, i.run_id))[-keep:])
     names = [i.name for i in idx if not i.ok and i.seq in accept_loss and top is not None
-             and i.seq < top]
+             and i.seq < top and (i.name not in window or i.name in accept_names)]
     for n in sorted(accept_names):
         if n in names or not n.startswith("idx-") or any(i.name == n for i in idx):
             continue                    # un nume idx-… valid se mută doar ca index ilizibil recunoscut
