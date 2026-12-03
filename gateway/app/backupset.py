@@ -561,25 +561,37 @@ class IndexWriter:
             raise SetError("bad-directory")
         self._want = _sha(wts_sha256)
         self._h = hashlib.sha256()
-        self._w = wtbk.Writer(out, passphrase, plain_len=directory.index_plain_len(), unpacked_len=unpacked_len,
-                              log2n=log2n, r=r, p=p, content=CONTENT_INDEX)
+        self._w = _Sink(out, passphrase, plain_len=directory.index_plain_len(), unpacked_len=unpacked_len,
+                        log2n=log2n, r=r, p=p, content=CONTENT_INDEX)
         self._w.write(directory.head())
         self._w.write(directory.entries.raw)
+        # L1: de aici, fiecare octet e hash-uit sub lacătul stratului de chunk-uri, exact copia pe care
+        # o criptează (un apelant concurent sau un tampon modificat nu mai pot despărți cele două)
+        self._w.sink = self._h.update
 
     def _check(self):
         if not hmac.compare_digest(self._h.digest(), self._want):
             raise SetError("wts-digest")
 
     def write(self, data):
-        n = self._w.write(data)     # mai întâi lungimea (more-than-declared), apoi hash-ul
-        self._h.update(data)
-        return n
+        return self._w.write(data)
 
     def flush(self):
         pass
 
     def close(self):
         self._w.close(check=self._check)
+
+
+class _Sink(wtbk.Writer):
+    """WTBK2 whose accepted plaintext goes to `sink` (when set) inside the chunk layer's lock, as
+    the exact bytes being encrypted (wtbk.ChunkWriter._absorb)."""
+
+    sink = None
+
+    def _absorb(self, part):
+        if self.sink is not None:
+            self.sink(part)
 
 
 class IndexReader:
@@ -658,11 +670,12 @@ class BundleWriter:
         self._dir, self._wts_sha = directory, _sha(wts_sha256)
         self._nparts = 1 + directory.count
         self._i, self._left, self._h, self._broken = 0, directory.wts_len, hashlib.sha256(), False
-        self._w = wtbk.Writer(out, passphrase, plain_len=directory.bundle_plain_len(), unpacked_len=unpacked,
-                              log2n=log2n, r=r, p=p, content=CONTENT_BUNDLE)
+        self._w = _Sink(out, passphrase, plain_len=directory.bundle_plain_len(), unpacked_len=unpacked,
+                        log2n=log2n, r=r, p=p, content=CONTENT_BUNDLE)
         self._w.write(directory.head())
         self._w.write(directory.entries.raw)
         self._advance()
+        self._w.sink = self._feed         # L1: hash-ul sub lacătul stratului de chunk-uri
 
     def _part(self, i):
         if i == 0:
@@ -685,11 +698,10 @@ class BundleWriter:
         if self._broken or self._i != self._nparts:
             raise SetError("bundle-incomplete")
 
-    def write(self, data):
-        if self._broken:
-            raise SetError("writer-broken")
-        view = memoryview(data).cast("B")
-        n = self._w.write(view)      # more-than-declared → writerul WTBK2 e stricat, fără final
+    def _feed(self, part):
+        # chemat de ChunkWriter.write sub lacătul lui, cu copia exactă care se criptează; o eroare
+        # aici strică writerul WTBK2 (fără chunk final)
+        view = memoryview(part)
         off = 0
         while off < len(view):
             take = min(self._left, len(view) - off)
@@ -697,7 +709,11 @@ class BundleWriter:
             self._left -= take
             off += take
             self._advance()
-        return n
+
+    def write(self, data):
+        if self._broken:
+            raise SetError("writer-broken")
+        return self._w.write(data)   # more-than-declared → writerul WTBK2 e stricat, fără final
 
     def flush(self):
         pass

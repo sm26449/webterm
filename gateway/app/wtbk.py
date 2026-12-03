@@ -202,8 +202,14 @@ class ChunkWriter:
             # Codex L1: argumentul se consumă în blocuri de cel mult CHUNK — tamponul rămâne < 2 chunk-uri
             # oricât de mare e un singur write() (un apelant care dă tot fişierul deodată nu-l mai copiază)
             for off in range(0, len(view), CHUNK):
-                part = view[off:off + CHUNK]
-                self._absorb(part)
+                # L1: o copie, apoi hash-ul (_absorb) și criptarea văd aceiași octeți, sub același
+                # lacăt; o eroare a cârligului strică writerul (nimic nu mai primește chunk final)
+                part = bytes(view[off:off + CHUNK])
+                try:
+                    self._absorb(part)
+                except BaseException:
+                    self._state = "broken"
+                    raise
                 self._buf += part
                 # ultimul chunk (cel cu final = 1) aşteaptă close(): numai acolo ştim că nu mai vine nimic
                 while len(self._buf) >= CHUNK and self._done + CHUNK < self._len:

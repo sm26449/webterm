@@ -785,9 +785,53 @@ def memory():
           peak < (6 << 20), "%d MiB" % (peak >> 20))
 
 
+class _Mutating:
+    """Sink care, la al doilea fișier scris (chunk-ul 0), modifică tamponul apelantului: hash-ul
+    trebuie să fie al octeților criptați, nu al tamponului de după."""
+
+    def __init__(self, victim):
+        self.victim, self.n, self.out = victim, 0, io.BytesIO()
+
+    def write(self, b):
+        self.n += 1
+        if self.n == 2:
+            self.victim[0] ^= 0xFF
+        return self.out.write(b)
+
+
+def hash_under_lock():
+    print("hash-ul sub lacătul stratului de chunk-uri (review L1)")
+    data = bytearray(os.urandom((2 << 20) + 10))
+    mutated = bytes([data[0] ^ 0xFF]) + bytes(data[1:])
+    want = hashlib.sha256(mutated).digest()
+    sink = _Mutating(data)
+    w = bs.IndexWriter(sink, PASS, the_dir(entries=[], wts_len=len(data)), unpacked_len=0, wts_sha256=want, **FAST)
+    w.write(data)
+    why = reason(w.close)
+    got = None
+    if why is None:
+        blob = sink.out.getvalue()
+        _, got = read_index(blob)
+    check("IndexWriter: tamponul schimbat după criptare → wts-digest (nu un index cu alt WTS1)",
+          why == "wts-digest" or (got is not None and hashlib.sha256(got).digest() == want), (why, got is not None))
+    data = bytearray(os.urandom((2 << 20) + 10))
+    mutated = bytes([data[0] ^ 0xFF]) + bytes(data[1:])
+    sink = _Mutating(data)
+    w = bs.BundleWriter(sink, PASS, the_dir(entries=[], wts_len=len(data)), index_unpacked_len=0,
+                        wts_sha256=hashlib.sha256(mutated).digest(), **FAST)
+    why = reason(lambda: w.write(data)) or reason(w.close)
+    check("BundleWriter: tamponul schimbat după criptare → wts-digest, fără chunk final", why == "wts-digest", why)
+    # cârligul care aruncă strică writerul (nimic nu mai primește chunk final)
+    w = bs.BundleWriter(io.BytesIO(), PASS, the_dir(wts_len=5), index_unpacked_len=0, wts_sha256=bytes(32), **FAST)
+    reason(lambda: w.write(b"hello"))
+    check("BundleWriter după o parte greșită: orice scriere / close refuzat",
+          reason(lambda: w.write(GEN_PT)) is not None and reason(w.close) is not None)
+
+
 def main():
     source_hygiene()
     memory()
+    hash_under_lock()
     sk, obj, idx, bundle = vectors()
     negatives(sk, obj, idx, bundle)
     tamper(sk, obj, idx, bundle)
