@@ -2125,7 +2125,9 @@ def _erasure_member(t, dbcopy: str, ring, include_transcripts: bool, safety: boo
             raise ValueError("a backup set needs the erasure journal (wts-content-3 extends wts-content-2) — refused")
         return None
     t.add_bytes(JOURNAL_MEMBER, m["bytes"])
-    recs = _emit_recordings(t, snap, dropped or {}, layout) if snap is not None else []
+    # layout doar când e cerut: apelul fără el rămâne exact cel dinainte (și pentru cine îl înlocuiește)
+    recs = ((_emit_recordings(t, snap, dropped or {}) if layout is None
+             else _emit_recordings(t, snap, dropped or {}, layout=layout)) if snap is not None else [])
     head = m["head"]
     doc = {"created": int(time.time()), "erasure": "tracked", "recordings": recs,
            "erasure_journal": {"member": JOURNAL_MEMBER, "length": len(m["bytes"]),
