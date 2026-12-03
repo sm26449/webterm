@@ -55,7 +55,6 @@ PAGE = 256                              # snapshot.objects: limit 1–256
 META_BYTES = 1 << 20                    # admiterea: 1 MiB de metadate peste fișiere
 DIR_BYTES = 4096                        # un director nou (SET-ul și directoarele unui set nou)
 INODE_SLACK = 16
-OVERDUE_SECS = 8 * 86400
 HOLD_MS = 600 * 1000                    # BACKUP_HOLD_SECS al gateway-ului: plafonul lui deadline_ms                # trecerea întregului set: > 8 zile = întârziată
 NEW_FILE_MODE = 0o600
 NEW_DIR_MODE = 0o700
@@ -1251,8 +1250,8 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
     kg, held = _known_good(ordered, verify_state, now) if rotate else (None, False)
     pinned = []
     if held and kg is None:
-        # H1: excepția cere un index pe care nu-l mai găsim (lipsă, sau alt run_id sub același seq):
-        # nu mai există niciun index dovedit bun pe disc; doar operatorul (--accept-loss) stinge asta
+        # H1/N2: known-good-ul e ținut mereu; dacă nu-l mai găsim (lipsă, sau alt run_id sub același
+        # seq) e o pierdere reală: niciun index dovedit bun pe disc; doar operatorul (--accept-loss)
         q, rid = verify_state.known_good
         pinned.append((q, "the last known-good index (seq %d, run %s) is missing" % (q, rid.hex())))
     if kg is not None and not any(kg is k for k in kept):
@@ -1344,14 +1343,13 @@ def _reopen_set(st):
 
 
 def _known_good(ordered, vs, now):
-    """The last known-good index, kept while the last whole-set pass failed, is overdue (> 8 days)
-    or found structural damage newer than it. → (index | None, held): held with None = the named
-    index is missing or has another run_id (H1: a pinned doubt)."""
+    """The last known-good index (the newest one the last successful whole-set pass accepted) is
+    **always** kept outside the KEEP window (re-review N2: one extra index). Holding it only while
+    the pass failed or was overdue let it rotate out after a good pass, and the next overdue night
+    then found it "missing": a self-feeding doubt. Kept always, its absence is a real loss.
+    → (index | None, wanted): wanted with None = it is missing or has another run_id (a pinned
+    doubt, H1). `now` is unused since N2 (kept for the callers)."""
     if vs is None or vs.known_good is None:
-        return None, False
-    now = time.time() if now is None else now
-    hold = vs.ok is not True or vs.when is None or now - vs.when > OVERDUE_SECS or vs.structural_newer
-    if not hold:
         return None, False
     seq, run = vs.known_good
     for i in ordered:

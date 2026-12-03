@@ -742,7 +742,7 @@ def keep_rules():
             ("trecerea întârziată (> 8 zile)", dict(ok=True, when=now - 9 * 86400), True),
             ("niciodată rulată", dict(ok=None, when=None), True),
             ("daune structurale mai noi", dict(ok=True, when=now, structural_newer=True), True),
-            ("trecerea recentă reușită", dict(ok=True, when=now), False)):
+            ("trecerea recentă reușită (N2: păstrat mereu)", dict(ok=True, when=now), True)):
         for keep in (1, 2, 3):
             c = fresh()
             r1 = run(c, [1, 2], keep=keep)
@@ -1114,14 +1114,14 @@ def h1_known_good_missing():
         r = run(c, [8], keep=2, verify_state=vs, now=now, accept_loss=(seq,))
         check("  … doar --accept-loss %d o stinge" % seq,
               not r.doubts and r.retention == "ok" and r.gc == "ok", (r.doubts, r.cleared_doubts))
-    # o trecere recentă reușită nu ține known-good-ul: lipsa lui nu e o îndoială
+    # N2: known-good-ul e păstrat mereu, deci lipsa lui e o pierdere reală, chiar după o trecere reușită
     c = fresh()
     for g in ([1], [2], [3]):
         run(c, g, keep=2)
     vs = st.VerifyState(ok=True, when=now, known_good=(1, b"\x01" * 16))
     r = run(c, [4], keep=2, verify_state=vs, now=now)
-    check("trecere recentă reușită, known-good rotit deja → nicio îndoială", not r.doubts and r.retention == "ok",
-          r.doubts)
+    check("trecere recentă reușită, known-good inexistent pe disc → îndoială (N2: e păstrat mereu)",
+          any("known-good" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
 
 
 def m1_strict_clearing():
@@ -1474,8 +1474,31 @@ def n1_durable_loss():
           and not r.doubts and ev(c).state(sk.set_id)[0] == 1, (r.reason, r.doubts))
 
 
+def n2_known_good_nights():
+    print("known-good păstrat mereu: nicio îndoială când trecerea devine întârziată (re-review N2)")
+    for keep in (1, 2, 3):
+        c = fresh()
+        r1 = run(c, [1], keep=keep)
+        now = time.time()
+        vs = st.VerifyState(ok=True, when=now, known_good=(r1.seq, r1.run_id))
+        kg = bs.index_name(r1.seq, r1.run_id)
+        res = []
+        for k in range(4):          # zilele 0–3: trecere recentă, rotație normală
+            r = run(c, [1, 2 + k], keep=keep, verify_state=vs, now=now + k * 86400)
+            res.append((r.result, r.doubts, r.retention))
+        for k in range(4, 8):       # ziua 9+: trecere întârziată, apoi una eșuată
+            v2 = vs if k < 6 else st.VerifyState(ok=False, when=now + 9 * 86400, known_good=(r1.seq, r1.run_id))
+            r = run(c, [1, 2 + k], keep=keep, verify_state=v2, now=now + 9 * 86400 + k)
+            res.append((r.result, r.doubts, r.retention))
+        complete, problems, refs = audit(c)
+        check("KEEP=%d: 8 nopți (recent, întârziat, eșuat) → fără îndoială, rotație ok, known-good + %d indexuri"
+              % (keep, keep),
+              all(x[0] == "committed" and not x[1] and x[2] == "ok" for x in res) and kg in indexes(c)
+              and len(indexes(c)) == keep + 1 and not problems and set(objects_on_disk(c)) == refs, res[-3:])
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights]
 
 
 def main():
