@@ -1659,16 +1659,28 @@ replays links, one bad link breaks every later backup, erasure per link). Proper
 #### Layout
 
 ```
-WEBTERM_BACKUP_DIR/                       0700; single-file archives keep living here
-  webterm-<stamp>.wtbk | .tar.gz(.enc)    single-file archives (layout single, older runs)
-  .webterm-backup.lock                    flock (Locks); created once, never rotated or replaced
-  set-<set_id hex32>/                     one backup set, 0700
+WEBTERM_BACKUP_DIR/                       root, 0700, never a symlink; single-file archives live here
+  webterm-<stamp>.wtbk | .tar.gz(.enc)    single-file archives (layout single, older runs; root's)
+  .verify-XXXXXXXX/                       root, 0700: one whole-set-pass bundle at a time (below)
+  sets/                                   THE SET ROOT: gateway uid, 0700 (phase-5 review H2)
+   .webterm-backup.lock                   flock (Locks); created once, never rotated or replaced
+   set-<set_id hex32>/                    one backup set, 0700
     SET                                   WTBS1 set header
     idx-<seq %012d>-<run_id hex32>.wtbi   index: WTBK2 content 2 (the commit)
     objects/<gg>/<gen hex32>.<sha256 hex64>.wtbo    WTBO1; gg = first 2 hex of the gen id
     objects/.bad/<object name>.<run_id hex32>       quarantined damaged objects
     .tmp/                                 writer temporaries
+
+WEBTERM_BACKUP_STATE_DIR/                 root, 0700, never a symlink, never inside (or around) the
+                                          backup directory: last-ok, no-progress (root's)
+  set/                                    gateway uid, 0700: evidence.json, verify.json
 ```
+
+Root (backup.sh, restore.sh) never writes, chowns, chmods or opens by path anything inside a tree
+the gateway uid owns (`sets/`, `set/`, a builder's `w/`): it creates those directories itself directly
+under a root-only parent, mounts them into the keyless containers, and takes a builder's bundle by
+renaming it into a root-only directory and checking it (regular file, one link, the gateway uid's)
+before reading it. In this section "the backup root" means `sets/`.
 
 Files are created 0600 with `O_EXCL|O_NOFOLLOW`, relative to a pinned directory fd, and published
 **without replacement** (link + unlink of the temp, as §12.10.1; never `rename` over a name).
@@ -1760,10 +1772,11 @@ guide states the table. Keyed object names are a later option.
 `.deploy.lock`; the helper takes the set lock itself.
 
 - **Live app (socket only):** `docker run --rm --network none --user <gateway uid>` with
-  `WEBTERM_BACKUP_DIR` rw and **only `DATA_DIR/.ctl`** mounted read-only (`--mount
+  the set root (`WEBTERM_BACKUP_DIR/sets`) rw and **only `DATA_DIR/.ctl`** mounted read-only (`--mount
   type=volume,…,volume-subpath=.ctl,readonly`, or a read-only bind of the volume's mountpoint +
   `/.ctl` on the local driver; confirmed by Stefan). No MK mount, no MK env, no other part of the
-  volume; the env carries the passphrase only. Neither mount possible → single-file archive
+  volume; the passphrase comes as a read-only mounted file (`WEBTERM_BACKUP_PASSPHRASE_FILE`, never
+  `-e`: Config.Env is readable through the docker socket proxy). Neither mount possible → single-file archive
   (`docker exec`, as today) with the reason. Never a live data mount.
 - **App stopped:** as today's stopped route (`docker run`, volume rw, MK, boot lock,
   `backup_snapshot` in process) plus the backup directory; the same writer with an in-process source
@@ -2100,13 +2113,11 @@ the next. New suite `tests/backupset_test.py` (`CI_TESTS` + the CONTRIBUTING cou
    lost newest / middle index; a damaged reused object blocking nothing; weekly verify after a key
    rotation; new-script / old-image refusal; `ci-local.sh backup` extended. *Release acceptance:
    both reviews' lists, then the set default.*
-   **Ownership (from the phase-2 re-review, N3):** the backup root and every set in it are owned by
-   the gateway uid (the set writer refuses a set owned by another uid, `set-owner`), and the store
-   rotates only single-file archives owned by its own uid. backup.sh's single-file archives written
-   as root (today's `docker exec` / stopped routes) are therefore never rotated by the store:
-   backup.sh either keeps deleting them itself (its `KEEP` / `KEEP_DAYS` rotation, unchanged in set
-   mode) or chowns each archive to the gateway uid when it publishes it. backup.sh checks (and on
-   first use sets) the root's owner before starting the writer, and says why when it cannot.
+   **Ownership (from the phase-2 re-review, N3; changed by the phase-5 review, H2):** the set root
+   `WEBTERM_BACKUP_DIR/sets` and every set in it are owned by the gateway uid (the set writer refuses
+   a set owned by another uid, `set-owner`); `WEBTERM_BACKUP_DIR` itself stays root's and holds the
+   root-written single-file archives, which backup.sh rotates itself. backup.sh creates `sets/`
+   (and `STATE_DIR/set/`) under the root-only parent and refuses a backup directory not owned by root.
 
 **Later:** off-host set mirror (rsync / rclone, delete sequencing), the gateway hash cache, a
 streaming WTX check without scratch, deduplicated whole-set reads, single-file export of an index,
@@ -2526,25 +2537,37 @@ destination fixtures; the decision code is the single file's, covered by `erasur
   (`--live` = control socket only; otherwise in process under the boot lock), `set-gc`, `retire-set`,
   `set-list` (newest first, shared lock), `set-verify-record`. Reports print one JSON line plus plain
   `result:` / `retention:` / `readable-indexes:` lines for the shell.
-- **State** (N3): `WEBTERM_BACKUP_STATE_DIR` holds `evidence.json` (Evidence v3) and `verify.json`
-  (the last pass: ok, known-good = newest `ok`, `structural_newer`, `last_ok`). Outside the backup
-  root, so a copied or restored backup directory never carries host health's evidence with it. The
-  backup root and the state directory are chowned to the gateway uid and `0700`; a root that cannot
-  be given to that uid refuses the run. `backup.sh` (root) rotates its own single files once the set
-  holds `KEEP` readable indexes (`Report.readable_indexes`); retention held → no rotation.
-- **Live writer**: `docker run --network none --user <gateway uid>` on the app image with the backup
-  root, the state directory and `<volume mountpoint>/.ctl:/data/.ctl:ro` — never the volume, never the
-  key; the gateway's peer check (same uid) is the boundary. A live run that is refused does not fall
-  back to a single file (the operator sees the refusal); only the three up-front conditions do.
-- **Whole-set pass**: `--verify-set` (own daily timer, acts when the last `ok` is older than
-  `WEBTERM_BACKUP_DEEP_DAYS`; also run first by the nightly backup when due). Per index: keyless
-  `set-bundle` into a private directory under the backup root, then `hostops verify --sha256` (live
-  or read-only), the `outcome:` line recorded. A pass that is due and does not pass sets the nightly
-  `backup` status to `warn` (each night until it passes): this covers both a failing and an overdue
-  pass without a new System health check.
+- **State** (N3, H2, M3): `WEBTERM_BACKUP_STATE_DIR` is root's (0700): `last-ok` (when the last
+  whole-set pass passed; the due check reads only this) and `no-progress`. Its child `set/` is the
+  gateway uid's: `evidence.json` (Evidence v3) and `verify.json` (the last pass: ok, known-good =
+  newest `ok`, `structural_newer`, `last_ok` kept across failed passes). It is refused when it is a
+  symlink, or its real path is the backup directory, inside it or around it.
+- **Single archives** (M2): backup.sh rotates its own single files only when the writer reports
+  `verify-ok: 1` (the last pass passed, nothing structural newer) and `known-good-kept: 1` (that
+  pass's known-good index is still on disk), retention ran, and tonight's due pass did not fail.
+- **Live writer**: `docker run --init --name webterm-bk-<volume>-<pid>-<n> --network none --user
+  <gateway uid>` on the app image with the set root, `state/set` and `<volume mountpoint>/.ctl:
+  /data/.ctl:ro` — never the volume, never the key. The writer checks that `/data/.ctl` is a real
+  directory of its own uid and that the socket's server (SO_PEERCRED) runs as its own uid (L3, defence
+  in depth: the mount is by path). A live run that is refused does not fall back to a single file;
+  only the three up-front conditions do. Helpers are removed by the script's EXIT/INT/TERM trap; at
+  start, under the lifecycle lock, helpers left for this volume by a killed run are removed (L2).
+- **Whole-set pass**: `--verify-set` (own daily timer `webterm-backup-verify`, installed by
+  `host-health.sh --install`, so also by upgrade.sh; `--if-due` exits 0 before any container, lock or
+  record unless the layout is `set`, a set exists and the last pass is older than
+  `WEBTERM_BACKUP_DEEP_DAYS`; skipped, not failed, while the lifecycle lock is held). Also run first by
+  the nightly backup when due. Per index: keyless `set-bundle` into a gateway-uid `w/` inside a
+  root-only `.verify-*` directory, the bundle renamed out and checked, then `hostops verify --sha256`
+  (live or read-only), the `outcome:` line recorded. The pass writes its own host-health record
+  `backup-verify` (System health *Backup set restore test*: error → critical, warn → warning, older
+  than 8 days → overdue); it never writes `backup`. A due pass that did not pass also turns the
+  nightly `backup` record to `warn`.
 - **restore.sh**: a `.wtbi` inside a directory with `SET` takes the set route: capability check
-  first, then the keyless builder with the backup root read-only into the private directory; the
-  bundle's digest must equal the builder's report; then the existing verify / stage flow.
+  first, then the keyless builder with the set root read-only into `PRIV/w`; the bundle is renamed
+  into the root-only `PRIV` and checked (regular, one link, the gateway uid's), its digest must equal
+  the builder's report; then the existing verify / stage flow (M1).
+- **Exit codes**: backup.sh exits 0 (committed; warnings in host health), 1 (refused), 2 (usage),
+  4 (the set run's outcome is uncertain: the next run re-inspects the set).
 - **Found by the real-container run** (`scripts/e2e-backupset.sh`, in `ci-local.sh backup`): the
   floor window excluded a known-good index that was *inside* it (the whole-set pass makes the newest
   index known-good), so the floor named an index the same rotation deleted and the next night held

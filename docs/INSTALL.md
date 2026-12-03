@@ -1081,7 +1081,8 @@ Design: [ENCRYPTION-AT-REST.md §12.10.2](design/ENCRYPTION-AT-REST.md#12102-inc
 
 **Enable it** (protected volumes only; the default stays one archive per night): add
 `WEBTERM_BACKUP_LAYOUT=set` to `/etc/default/webterm-backup`. The next nightly run creates
-`set-<id>/` in `WEBTERM_BACKUP_DIR`; `WEBTERM_BACKUP_KEEP` then counts indexes, not archives. A run
+`sets/set-<id>/` in `WEBTERM_BACKUP_DIR`; `WEBTERM_BACKUP_KEEP` then counts indexes, not archives.
+`WEBTERM_BACKUP_DIR` must be a real directory (not a symlink) owned by root. A run
 falls back to one archive, and says why in its log and in System health, when:
 
 - an off-host destination is configured (`WEBTERM_BACKUP_RSYNC`, `_FTPS`, `_REMOTE`): sets are local only;
@@ -1092,23 +1093,41 @@ falls back to one archive, and says why in its log and in System health, when:
 How it runs: the set writer is a container on the app image with **no network, no master key and
 no data volume**. With the app running it gets only `/data/.ctl` (read-only) and asks the gateway,
 over the control socket, for the database snapshot and for each new recording; with the app stopped
-it reads the volume like the stopped single-file backup. The backup directory and the set's state
-directory (`WEBTERM_BACKUP_STATE_DIR`, default `/var/lib/webterm/backup-state`, which holds
-`evidence.json` and `verify.json` and must stay outside the backup directory) are owned by the app's
-user and `0700`. Once the set holds `WEBTERM_BACKUP_KEEP` readable indexes, the older single
-archives in the same directory are rotated away.
+it reads the volume like the stopped single-file backup. The backup passphrase reaches these
+containers as a read-only mounted file, never as an environment variable.
+
+Who owns what: `WEBTERM_BACKUP_DIR` stays root's (`0700`) and keeps the single archives; only its
+`sets/` subdirectory belongs to the app's user. The state directory (`WEBTERM_BACKUP_STATE_DIR`,
+default `/var/lib/webterm/backup-state`) is root's too, with an app-user `set/` inside it for
+`evidence.json` and `verify.json`. It must be a real directory apart from the backup directory
+(neither inside the other): a copy or a restore of the backup directory must not carry the
+evidence with it. The script refuses, before writing anything, a backup directory that is not
+root's, a symlink in either place, or overlapping directories.
+
+The single archives already in the directory are rotated away only once the set has passed its
+whole-set restore test and that test's known-good index is still kept: until then they stay as your
+fallback.
 
 **The whole-set restore test.** `webterm-backup-verify.timer` checks each day whether the last
 successful test is older than `WEBTERM_BACKUP_DEEP_DAYS` (default 7); if so it builds a restore bundle
-for every index, newest first, and checks each with the gateway's restore code (read-only). The
-nightly backup runs the same test first when it is due. The result is in System health
-(*restore verified*); a test that is due and does not pass turns the nightly backup's status to a
+for every index, newest first, and checks each with the gateway's restore code (read-only). Without
+set mode, or before the first set exists, the timer does nothing at all (no container, no status).
+While the nightly backup or an upgrade holds the installation's lock it skips that day. The nightly
+backup runs the same test first when it is due. The result has its own line in System health
+(*Backup set restore test*): failed is critical, skipped is a warning, no passing test for more than
+8 days is overdue. A test that is due and does not pass also turns the nightly backup's status to a
 warning until it passes. Run it by hand with `sudo /opt/webterm/scripts/backup.sh --verify-set`.
 
+The timer comes with new installs and is installed by `host-health.sh --install`, which `upgrade.sh`
+runs, so an upgraded host gets it with the upgrade. To install it by hand on an existing host:
+`sudo /opt/webterm/scripts/host-health.sh --install` (System health lists it under the host timers
+until it is active).
+
 **Restore** an index like an archive: `sudo /opt/webterm/scripts/restore.sh
-/var/backups/webterm/set-<id>/idx-<seq>-<run>.wtbi` (`--verify` for a test). The script first builds
-one restore bundle from the index into its private directory, without any key and with the backup
-directory read-only, then checks and stages that bundle exactly as it does a `.wtbk`. An app image
+/var/backups/webterm/sets/set-<id>/idx-<seq>-<run>.wtbi` (`--verify` for a test). The script first
+builds one restore bundle from the index, without any key and with the set read-only, takes it into
+its root-only private directory (refusing anything but a plain file), then checks and stages that
+bundle exactly as it does a `.wtbk`. An app image
 older than backup sets refuses, before anything changes. For a copy of a set on read-only media,
 add `--unlocked-copy`.
 
@@ -1132,8 +1151,12 @@ passphrase opens (`--force-opens`) and a set committed to in the last 30 days (`
 Make sure a newer set has a passing restore test first.
 
 **Recovery.** A run that stopped mid-way (power loss, `kill -9`) leaves only temporary files under
-the set's `.tmp/`; the next run inspects the set, repairs what it can prove and continues. A run
-whose outcome is uncertain says so (exit 4): the next run re-inspects. Three runs in a row that could
+the set's `.tmp/`; the next run inspects the set, repairs what it can prove and continues. Helper
+containers are named `webterm-bk-<volume>-<pid>-…`: the script removes its own when it exits or is
+stopped, and the next run removes any left by a run that was killed, so none keeps the set locked.
+A run whose outcome is uncertain says so (exit 4, recorded as an error): the next run re-inspects.
+backup.sh exits 0 when it committed (warnings go to System health), 1 when it refused, 2 on a usage
+error. A set GC that could not run is a warning. Three runs in a row that could
 not finish within the gateway's pin budget raise a warning: back up once with the app stopped, or go
 back to `WEBTERM_BACKUP_LAYOUT=single`. Setting the layout back to `single` never touches an
 existing set; its indexes stay restorable.

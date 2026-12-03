@@ -22,6 +22,14 @@ back.
   is only as good as every index it can still restore, so each index is rebuilt and checked with the
   gateway's restore code. A test that is due and does not pass turns the nightly backup's status to
   a warning until it passes.
+- Backup sets keep the backup directory root's: only its `sets/` subdirectory belongs to the app's
+  user, and the host scripts never follow a path inside a directory the app's user owns, so a
+  compromised app user cannot turn a root-run backup or restore into a write or read elsewhere.
+  The passphrase reaches backup containers as a read-only mounted file, not an environment variable
+  (container environments are visible through the Docker socket proxy).
+- The restore-test timer does nothing on installs without backup sets and never overwrites the
+  nightly backup's status; the test has its own line in System health (*Backup set restore test*),
+  and a failed `restore.sh --verify` is now shown instead of only "last verified N days ago".
 - `backup.sh --set-gc [--accept-loss SEQ]` and `--retire-set ID`: space is never recovered while the
   set cannot prove what an index needs ("doubt"); these let the operator acknowledge a lost index or
   delete an old set, with refusals for the current set and recent sets.
