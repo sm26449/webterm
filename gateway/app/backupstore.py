@@ -52,7 +52,8 @@ PAGE = 256                              # snapshot.objects: limit 1–256
 META_BYTES = 1 << 20                    # admiterea: 1 MiB de metadate peste fișiere
 DIR_BYTES = 4096                        # un director nou (SET-ul și directoarele unui set nou)
 INODE_SLACK = 16
-OVERDUE_SECS = 8 * 86400                # trecerea întregului set: > 8 zile = întârziată
+OVERDUE_SECS = 8 * 86400
+HOLD_MS = 600 * 1000                    # BACKUP_HOLD_SECS al gateway-ului: plafonul lui deadline_ms                # trecerea întregului set: > 8 zile = întârziată
 NEW_FILE_MODE = 0o600
 NEW_DIR_MODE = 0o700
 
@@ -725,6 +726,41 @@ def _check_info(info):
             raise Refused("bad snapshot answer (%s)" % k)
     if info["size"] >= bs.MAX_LEN:
         raise Refused("the core is too large")
+    # L6: termenul rămas al snapshot-ului, mărginit de bugetul de pin al gateway-ului (600 s)
+    d = info.get("deadline_ms")
+    if type(d) is not int or not 1 <= d <= HOLD_MS:
+        raise Refused("bad snapshot answer (deadline_ms %r: 1–%d expected)" % (d, HOLD_MS))
+
+
+class _Deadlined:
+    """L6: the writer's own deadline around every later source call (the gateway enforces its own
+    too): checked before and after each call; past it, the run is refused (nothing published)."""
+
+    def __init__(self, source, deadline_ms):
+        self._s = source
+        self._until = time.monotonic() + deadline_ms / 1000.0
+
+    def _check(self, what):
+        if time.monotonic() > self._until:
+            raise Refused("the snapshot's deadline passed during %s: nothing published" % what)
+
+    def objects(self, after, limit):
+        self._check("snapshot.objects")
+        r = self._s.objects(after, limit)
+        self._check("snapshot.objects")
+        return r
+
+    def read(self, off, n):
+        self._check("snapshot.read")
+        r = self._s.read(off, n)
+        self._check("snapshot.read")
+        return r
+
+    def object(self, gen, off, n):
+        self._check("snapshot.object")
+        r = self._s.object(gen, off, n)
+        self._check("snapshot.object")
+        return r
 
 
 def write_run(root, passphrase, source, *, keep, evidence, verify_state=None, damaged_hint=(),
@@ -803,6 +839,12 @@ def _write_steps(st, source, release, report, *, keep, evidence, verify_state, d
     else:
         set_id = cur.set_id
         st.set_fd = _open_dir(st.root_fd, cur.name)
+        owner = os.fstat(st.set_fd).st_uid
+        if owner != os.geteuid():
+            # L6: setul e scris mereu de același uid (cel al gateway-ului, viu sau oprit); altfel
+            # fișierele lui ar avea proprietari amestecați pe care GC-ul nu le-ar mai putea șterge
+            raise Refused("set-owner: %s is owned by uid %d, the writer runs as uid %d: run the backup "
+                          "as the set's owner" % (cur.name, owner, os.geteuid()))
         idx = _set_names(st.set_fd, report, cur.name)
         last = evidence.last(set_id)
     top = max([i.seq for i in idx] + [last[0] if last else 0])
@@ -815,6 +857,7 @@ def _write_steps(st, source, release, report, *, keep, evidence, verify_state, d
     t = time.monotonic()
     info = source.start(set_id, run_id)
     _check_info(info)
+    source = _Deadlined(source, info["deadline_ms"])
     directory = _fetch_directory(source, info, set_id, run_id, seq)
     ph["start"] = round(time.monotonic() - t, 3)
     # 4. instalația

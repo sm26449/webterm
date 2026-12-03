@@ -1394,8 +1394,47 @@ def l5_lock_recheck():
           (r.result, r.reason))
 
 
+def l6_contract():
+    print("contractul sursei: deadline_ms mărginit, termenul scriitorului, proprietarul setului (review faza 2, L6)")
+    for bad in (0, -1, 600001, 10 ** 12, "600000", None, True):
+        class D(Source):
+            def start(self, set_id, run_id, _b=bad):
+                i = super().start(set_id, run_id)
+                i["deadline_ms"] = _b
+                return i
+        c = fresh()
+        r = run(c, [1], source=D([1]))
+        check("deadline_ms = %r → refuzat" % (bad,), r.result == "refused" and "deadline_ms" in r.reason, r.reason)
+
+    class Slow(Source):
+        def start(self, set_id, run_id):
+            i = super().start(set_id, run_id)
+            i["deadline_ms"] = 150
+            return i
+
+        def object(self, g, off, n):
+            time.sleep(0.06)
+            return super().object(g, off, n)
+    c = fresh()
+    run(c, [1])
+    before = indexes(c)
+    s_ = Slow([1, 2, 3, 4, 5, 6])
+    r = run(c, [1, 2, 3, 4, 5, 6], source=s_)
+    check("termenul trece în timpul obiectelor → refuzat, niciun index nou, snapshot eliberat",
+          r.result == "refused" and "deadline" in r.reason and indexes(c) == before and s_.released == 1, r.reason)
+    if os.geteuid() == 0:
+        c = fresh()
+        run(c, [1])
+        sd = os.path.join(root_of(c), cur_set(c)[0])
+        os.chown(sd, 12345, 12345)
+        before = indexes(c)
+        r = run(c, [1, 2])
+        check("setul curent are alt proprietar → refuzat cu set-owner, nimic scris",
+              r.result == "refused" and "set-owner" in r.reason and indexes(c) == before, r.reason)
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract]
 
 
 def main():
