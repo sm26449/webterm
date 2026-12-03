@@ -767,6 +767,63 @@ def g_guards(src):
     # gardianul din _materialize rămâne o centură.
 
 
+def g_commands(src):
+    print("== phase 5: the hostops set commands ==")
+    t = clone(src, "t-cmd")
+    use(t)
+    # clonă → alte inode-uri decât registrul: marcajul de test refăcut, registrul legat la fișierele clonei
+    ts.rebind_restored_sync(str(config.DB_PATH), str(config.TRANSCRIPT_DIR))
+    root = os.path.join(BASE, "cmd-backups")
+    state = os.path.join(BASE, "cmd-state")
+    os.makedirs(root, 0o700)
+    os.makedirs(state, 0o700)
+    rc, out = hostops_call(["capabilities"], b"", ENV)
+    check("capabilities → set: 1", rc == 0 and "set: 1" in out, out)
+    rc, out = hostops_call(["installation"], b"", ENV)
+    check("installation → the volume's id, read-only", rc == 0 and "installation: " + INST.hex() in out, out)
+    rc1, o1 = hostops_call(["set-backup", "--root", root, "--state", state, "--keep", "2"], b"", ENV)
+    rc2, o2 = hostops_call(["set-backup", "--root", root, "--state", state, "--keep", "2"], b"", ENV)
+    check("set-backup (app stopped, in process): committed twice; the second reuses every object; plain result "
+          "lines for the shell", rc1 == 0 and "result: committed" in o1 and "objects-new: 0" not in o1
+          and rc2 == 0 and "objects-new: 0" in o2 and "readable-indexes: 2" in o2, (o1[-400:], o2[-400:]))
+    ev_ = bstore.Evidence(os.path.join(state, "evidence.json"))
+    _sn, names = bstore.committed_indexes(root, PASS)
+    check("…host health's evidence lives in the state directory (v3, floor recorded)",
+          ev_.last(bs.parse_set_dir_name(_sn)) is not None and ev_.state(bs.parse_set_dir_name(_sn))[0] is not None)
+    rc, out = hostops_call(["set-list", "--root", root], b"", ENV)
+    idx = [x.split()[1] for x in out.splitlines() if x.startswith("index ")]
+    check("set-list → the indexes newest first", rc == 0 and idx == names and len(idx) == 2, out)
+    s0, r0 = bs.parse_index_name(idx[0])
+    s1, r1 = bs.parse_index_name(idx[1])
+    rc, out = hostops_call(["set-verify-record", "--state", state, "%d:%s:ok" % (s0, r0.hex()),
+                            "%d:%s:structural" % (s1, r1.hex())], b"", ENV)
+    vs = hostops.read_verify_state(state)
+    check("set-verify-record: a structural index → the pass failed; the newest ok is the known-good",
+          rc == 0 and "verify: failed" in out and vs.ok is False and vs.known_good == (s0, r0), (out, vs))
+    rc, out = hostops_call(["set-verify-record", "--state", state, "%d:%s:ok" % (s0, r0.hex()),
+                            "%d:%s:needs-original-key" % (s1, r1.hex())], b"", ENV)
+    check("…needs-original-key is reported, not a failure", rc == 0 and "verify: ok" in out
+          and hostops.read_verify_state(state).ok is True, out)
+    rc, out = hostops_call(["set-verify-record", "--state", state, "%d:%s:fine" % (s0, r0.hex())], b"", ENV)
+    check("…an unknown outcome word is refused", rc == hostops.EXIT_REFUSED, out)
+    rc, out = hostops_call(["set-gc", "--root", root, "--state", state, "--keep", "2", "--installation", INST.hex()],
+                           b"", ENV)
+    check("set-gc with the volume's installation id → ok, gc ok", rc == 0 and "gc: ok" in out, out[-300:])
+    rc, out = hostops_call(["set-gc", "--root", root, "--state", state, "--keep", "2", "--installation", "ab" * 16],
+                           b"", ENV)
+    check("set-gc with another installation id → refused", rc == hostops.EXIT_REFUSED
+          and "another installation" in out, out[-300:])
+    rc, out = hostops_call(["retire-set", "--root", root, "--state", state, "--set", _sn[4:]], b"", ENV)
+    check("retire-set of the current set → refused (it opens; committed recently)", rc == hostops.EXIT_REFUSED,
+          out[-300:])
+    rc, out = hostops_call(["set-backup", "--root", root, "--state", state, "--keep", "2", "--live"], b"", ENV)
+    check("set-backup --live with no gateway socket → refused, never a direct read", rc == hostops.EXIT_REFUSED
+          and "control socket" in out, out[-300:])
+    rc, out = hostops_call(["set-backup", "--root", root, "--state", os.path.join(BASE, "nope"), "--keep", "2"],
+                           b"", ENV)
+    check("a missing state directory → refused", rc == hostops.EXIT_REFUSED and "state directory" in out, out[-200:])
+
+
 def g_multichunk():
     print("== multi-chunk bundles (> 1 MiB): the same refusals at chunk boundaries ==")
     big = asyncio.run(build_big())
@@ -818,6 +875,7 @@ def main():
     g_outcomes(src, root, blob)
     g_multichunk()
     g_guards(src)
+    g_commands(src)
 
 
 try:

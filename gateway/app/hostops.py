@@ -58,12 +58,15 @@ import contextlib
 import errno
 import hashlib
 import io
+import json
 import os
+import re
 import secrets
 import shutil
 import stat
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import backup, backupstore, config, ctlsock, erasure, txstore, wtbk
@@ -747,6 +750,243 @@ def cmd_set_bundle(args):
     return EXIT_OK
 
 
+# ── backup sets (§12.10.2, faza 5): comenzile host ──────────────────────────────────────────────
+# Rădăcina setului (WEBTERM_BACKUP_DIR montat în container) și starea host health (în afara lui)
+# vin din argumente; în containerul keyless al lui backup.sh: /backup și /state. Starea:
+#   <state>/evidence.json   Evidence v3 (ultimul commit, podeaua, seq pierdute / recunoscute)
+#   <state>/verify.json     ultima trecere a întregului set: {v, ok, when, known_good, structural_newer,
+#                           report: [{seq, run_id, outcome}], last_ok}
+SET_CAPABILITY = 1
+VERIFY_MAX = 64 * 1024
+_OUTCOMES = ("ok", "ok-quarantine", "structural", "needs-original-key", "refused-policy", "skipped-lock",
+             "skipped-space")
+
+
+def _state_path(state, name):
+    if not state or not os.path.isdir(state):
+        raise Refused("the backup-set state directory %r does not exist" % state)
+    return os.path.join(state, name)
+
+
+def read_verify_state(state):
+    """→ backupstore.VerifyState from <state>/verify.json (absent → never ran)."""
+    p = _state_path(state, "verify.json")
+    try:
+        with open(p, "rb") as f:
+            raw = f.read(VERIFY_MAX + 1)
+    except FileNotFoundError:
+        return backupstore.VerifyState()
+    if len(raw) > VERIFY_MAX:
+        raise Refused("verify.json is too large")
+    try:
+        doc = json.loads(raw)
+        kg = doc.get("known_good")
+        known = (int(kg[0]), bytes.fromhex(kg[1])) if kg else None
+        return backupstore.VerifyState(ok=doc.get("ok"), when=doc.get("when"), known_good=known,
+                                       structural_newer=bool(doc.get("structural_newer")))
+    except (ValueError, TypeError, KeyError, IndexError) as e:
+        raise Refused("verify.json is unreadable (%s)" % e) from None
+
+
+def _write_json(path, doc):
+    data = json.dumps(doc, sort_keys=True).encode()
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def record_verify(state, results, now=None):
+    """The whole-set pass's report → verify.json. `results` = [(seq, run_id hex, outcome)], newest
+    first. Successful only if every index was checked and none is `structural` (§12.10.2). The last
+    known-good index is the newest `ok` (kept when there is none)."""
+    now = time.time() if now is None else now
+    prev = read_verify_state(state)
+    for _s, _r, o in results:
+        if o not in _OUTCOMES:
+            raise Refused("unknown outcome %r" % o)
+    ok = bool(results) and all(o in ("ok", "ok-quarantine", "needs-original-key", "refused-policy")
+                               for _s, _r, o in results)
+    good = next(((s, r) for s, r, o in results if o == "ok"), None)
+    known = good if good is not None else (
+        (prev.known_good[0], prev.known_good[1].hex()) if prev.known_good else None)
+    structural_newer = bool(known) and any(o == "structural" and s > known[0] for s, _r, o in results)
+    doc = {"v": 1, "ok": ok, "when": now, "known_good": list(known) if known else None,
+           "structural_newer": structural_newer, "last_ok": now if ok else None,
+           "report": [{"seq": s, "run_id": r, "outcome": o} for s, r, o in results]}
+    _write_json(_state_path(state, "verify.json"), doc)
+    return doc
+
+
+def _report_doc(r):
+    return {"result": r.result, "reason": r.reason[:300], "set_id": r.set_id.hex() if r.set_id else None,
+            "seq": r.seq, "run_id": r.run_id.hex() if r.run_id else None, "repaired": len(r.repaired),
+            "objects_new": r.objects_new, "bytes_new": r.bytes_new, "objects_reused": r.objects_reused,
+            "retention": r.retention, "gc": r.gc, "doubts": r.doubts[:20], "cleared": r.cleared_doubts[:20],
+            "deleted_indexes": len(r.deleted_indexes), "deleted_objects": r.deleted_objects,
+            "inactive": r.inactive[:20], "damaged": r.damaged[:20], "unknown": r.unknown[:20],
+            "readable_indexes": r.readable_indexes, "phases": r.phases}
+
+
+def _say_report(r):
+    # o linie JSON pentru jurnal și câteva linii simple pentru backup.sh (shell, fără python pe host)
+    print("report: " + json.dumps(_report_doc(r), sort_keys=True))
+    print("result: %s" % r.result)
+    print("retention: %s" % (r.retention or "-"))
+    print("gc: %s" % (r.gc or "-"))
+    print("readable-indexes: %s" % ("-" if r.readable_indexes is None else r.readable_indexes))
+    print("objects-new: %d" % r.objects_new)
+    print("bytes-new: %d" % r.bytes_new)
+    print("doubts: %d" % len(r.doubts))
+    return {"committed": EXIT_OK, "ok": EXIT_OK, "uncertain": EXIT_UNCERTAIN}.get(r.result, EXIT_REFUSED)
+
+
+def _seqs(xs):
+    out = []
+    for x in xs or ():
+        if not str(x).isdigit():
+            raise Refused("--accept-loss takes seq numbers")
+        out.append(int(x))
+    return out
+
+
+def cmd_capabilities(args):
+    """`hostops capabilities`: what this image's host commands support (backup.sh / restore.sh ask
+    before choosing a layout; an image without it predates backup sets)."""
+    print("set: %d" % SET_CAPABILITY)
+    print("outcome-contract: 1")
+    return EXIT_OK
+
+
+def cmd_installation(args):
+    """`hostops installation`: the volume's installation id (hex), read-only (the key opens
+    keys.wtk; nothing is written). `--set-gc` checks every set against it."""
+    data = str(config.DATA_DIR)
+    view = _DirView(data)
+    try:
+        inv = _inventory(view)
+        if inv.kind != "protected":
+            raise Refused("backup sets serve protected volumes only")
+        hk, _resolved = _open_keys(view, inv)
+    finally:
+        view.release()
+    print("installation: %s" % hk.ring.installation_id.hex())
+    return EXIT_OK
+
+
+def _set_source(args):
+    """Live: the gateway's control socket (only `.ctl` is mounted: never the volume, never a key).
+    Stopped: in process (the volume, the key and the boot lock, as the stopped single-file route)."""
+    if args.live:
+        try:
+            client = ctlsock.Client(ctlsock.socket_path())
+        except (ctlsock.ClientError, OSError) as e:
+            raise Refused("the running gateway did not answer on its backup control socket (%s) — refused" % e) \
+                from None
+        return ctlsock.SetSource(client), None
+    data = str(config.DATA_DIR)
+    _point_at(data)
+    try:
+        lock = keys.acquire_lock(data)
+    except keys.BootRefused as e:
+        raise Refused("the data directory is in use (%s): the app runs — use --live" % _refusal(e)) from None
+    try:
+        inv = _inventory(lock)
+        if inv.kind != "protected":
+            raise Refused("backup sets serve protected volumes only")
+        hk, _resolved = _open_keys(lock, inv)
+    except BaseException:
+        lock.release()
+        raise
+    return backup.LocalSetSource(keys=hk), lock
+
+
+def cmd_set_backup(args):
+    """`hostops set-backup --root DIR --state DIR --keep N [--live]`: one set run (§12.10.2 Writer)."""
+    pw = _passphrase()
+    if not 1 <= args.keep <= 10000:
+        raise Refused("--keep must be 1–10000")
+    ev = backupstore.Evidence(_state_path(args.state, "evidence.json"))
+    vs = read_verify_state(args.state)
+    hint = set()
+    for h in args.damaged or ():
+        if not re.fullmatch(r"[0-9a-f]{32}", h or ""):
+            raise Refused("--damaged takes generation ids (hex32)")
+        hint.add(bytes.fromhex(h))
+    src, lock = _set_source(args)
+    try:
+        r = backupstore.write_run(args.root, pw, src, keep=args.keep, evidence=ev, verify_state=vs,
+                                  damaged_hint=hint, accept_loss=_seqs(args.accept_loss),
+                                  accept_names=tuple(args.accept_name or ()), single_files=False)
+    finally:
+        if lock is not None:
+            lock.release()
+    return _say_report(r)
+
+
+def cmd_set_gc(args):
+    pw = _passphrase()
+    if not re.fullmatch(r"[0-9a-f]{32}", args.installation or ""):
+        raise Refused("--installation takes the hex id that `hostops installation` prints")
+    ev = backupstore.Evidence(_state_path(args.state, "evidence.json"))
+    r = backupstore.set_gc(args.root, pw, keep=args.keep, installation=bytes.fromhex(args.installation), evidence=ev,
+                           accept_loss=_seqs(args.accept_loss), accept_names=tuple(args.accept_name or ()))
+    return _say_report(r)
+
+
+def cmd_retire_set(args):
+    pw = _passphrase()
+    if not re.fullmatch(r"[0-9a-f]{32}", args.set or ""):
+        raise Refused("--set takes the set id (hex32)")
+    ev = backupstore.Evidence(_state_path(args.state, "evidence.json"))
+    r = backupstore.retire_set(args.root, pw, bytes.fromhex(args.set), evidence=ev, force_opens=args.force_opens,
+                               force_recent=args.force_recent)
+    return _say_report(r)
+
+
+def cmd_set_list(args):
+    """`hostops set-list --root DIR`: the current set and its committed indexes, newest first (the
+    whole-set pass's order). Shared lock; prints `set <name>` then `index <name>` lines."""
+    try:
+        name, idx = backupstore.committed_indexes(args.root, _passphrase(), unlocked_copy=args.unlocked_copy)
+    except backupstore.Refused as e:
+        _outcome("skipped-lock" if e.code == "lock" else "structural")
+        raise Refused(str(e)) from None
+    if name is None:
+        print("set: none")
+        return EXIT_OK
+    print("set: %s" % name)
+    for n in idx:
+        print("index %s" % n)
+    return EXIT_OK
+
+
+def cmd_set_verify_record(args):
+    """`hostops set-verify-record --state DIR SEQ:RUN:OUTCOME…` (newest first): verify.json."""
+    res = []
+    for item in args.results:
+        try:
+            s, r, o = item.split(":")
+            res.append((int(s), r, o))
+        except ValueError:
+            raise Refused("results are SEQ:RUN_ID:OUTCOME") from None
+        if not re.fullmatch(r"[0-9a-f]{32}", r):
+            raise Refused("a run id is hex32")
+    doc = record_verify(args.state, res)
+    print("verify: %s known-good %s" % ("ok" if doc["ok"] else "failed",
+                                         "%d:%s" % tuple(doc["known_good"]) if doc["known_good"] else "none"))
+    return EXIT_OK
+
+
 def cmd_estimate(args):
     """An upper bound of the backup's size (backup.sh: refuse early when the destination is too
     small). Reads sizes only (lstat), no lock: the app may run."""
@@ -780,10 +1020,42 @@ def main(argv=None):
     sb.add_argument("--index", required=True)
     sb.add_argument("--out", required=True)
     sb.add_argument("--unlocked-copy", action="store_true")
+    sub.add_parser("capabilities")
+    sub.add_parser("installation")
+    sw = sub.add_parser("set-backup")
+    sw.add_argument("--root", required=True)
+    sw.add_argument("--state", required=True)
+    sw.add_argument("--keep", type=int, required=True)
+    sw.add_argument("--live", action="store_true")
+    sw.add_argument("--damaged", action="append")
+    sw.add_argument("--accept-loss", action="append")
+    sw.add_argument("--accept-name", action="append")
+    sg = sub.add_parser("set-gc")
+    sg.add_argument("--root", required=True)
+    sg.add_argument("--state", required=True)
+    sg.add_argument("--keep", type=int, required=True)
+    sg.add_argument("--installation", required=True)
+    sg.add_argument("--accept-loss", action="append")
+    sg.add_argument("--accept-name", action="append")
+    sr = sub.add_parser("retire-set")
+    sr.add_argument("--root", required=True)
+    sr.add_argument("--state", required=True)
+    sr.add_argument("--set", required=True)
+    sr.add_argument("--force-opens", action="store_true")
+    sr.add_argument("--force-recent", action="store_true")
+    sl = sub.add_parser("set-list")
+    sl.add_argument("--root", required=True)
+    sl.add_argument("--unlocked-copy", action="store_true")
+    sv = sub.add_parser("set-verify-record")
+    sv.add_argument("--state", required=True)
+    sv.add_argument("results", nargs="*")
     args = p.parse_args(argv)
     _OUTCOME["said"] = False
     fn = {"backup": cmd_backup, "verify": cmd_verify, "stage-restore": cmd_stage,
-          "estimate": cmd_estimate, "set-bundle": cmd_set_bundle}[args.cmd]
+          "estimate": cmd_estimate, "set-bundle": cmd_set_bundle, "capabilities": cmd_capabilities,
+          "installation": cmd_installation, "set-backup": cmd_set_backup, "set-gc": cmd_set_gc,
+          "retire-set": cmd_retire_set, "set-list": cmd_set_list,
+          "set-verify-record": cmd_set_verify_record}[args.cmd]
     try:
         return fn(args)
     except (Refused, PinMismatch) as e:

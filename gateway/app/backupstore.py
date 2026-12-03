@@ -296,6 +296,7 @@ class Report:
     doubts: list = field(default_factory=list)
     cleared_doubts: list = field(default_factory=list)
     moved_indexes: list = field(default_factory=list)
+    readable_indexes: int = None            # indexurile lizibile rămase după retenție (backup.sh: single files)
     deleted_indexes: list = field(default_factory=list)
     deleted_objects: int = 0
     deleted_singles: list = field(default_factory=list)
@@ -1399,6 +1400,7 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
     # fereastra păstrată: rădăcinile lui sunt pierdute oricum
     roots = [i.directory for i in kept if i.ok]
     st.readable_indexes = len(roots)
+    report.readable_indexes = len(roots)
     # 3. GC
     _verify_lock(st, report)
     try:
