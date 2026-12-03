@@ -517,9 +517,18 @@ class _Store:
         self.passphrase = passphrase
         self.ops = ops or Ops()
         self.root = root
-        self.root_fd = os.open(root, _OPEN_DIR)
+        self.root_fd = None
         self.lock = None
         self.set_fd = None
+
+    def open(self):
+        """The pinned root dirfd (O_NOFOLLOW: a symlinked root is refused). Called inside the
+        caller's try, so a missing root is a refusal like any other (review phase 2, L1)."""
+        try:
+            self.root_fd = os.open(self.root, _OPEN_DIR)
+        except OSError as e:
+            raise Refused("cannot open the backup directory %s (%s)"
+                          % (self.root, errno.errorcode.get(e.errno, e))) from None
 
     def close(self):
         if self.set_fd is not None:
@@ -659,9 +668,9 @@ def write_run(root, passphrase, source, *, keep, evidence, verify_state=None, da
             report.result, report.reason = "refused", str(e)
         except Uncertain as e:
             report.result, report.reason = "uncertain", str(e)
-        except (OSError, ValueError) as e:
-            # o eroare neprevăzută: înainte de link = refuz (nimic publicat ca index); după = incert;
-            # după commit, commit-ul rămâne (retenția își raportează singură eșecurile)
+        except Exception as e:  # noqa: BLE001
+            # orice eroare neprevăzută (și a sursei: protocol, socket): înainte de link = refuz (nimic
+            # publicat ca index); după = incert; după commit, commit-ul rămâne (L1)
             if report.result == "committed":
                 report.reason = "after the commit: %s" % e
             elif report.result == "linking":
@@ -679,6 +688,7 @@ def _write_steps(st, source, release, report, *, keep, evidence, verify_state, d
                  single_files, now):
     ph = report.phases
     t = time.monotonic()
+    st.open()
     # 1. lacătul (neblocant), scanarea
     try:
         st.lock = SetLock(st.root_fd, exclusive=True, ops=st.ops)
@@ -1167,6 +1177,7 @@ def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), ops=None
     st = _Store(root, passphrase, ops)
     try:
         try:
+            st.open()
             st.lock = SetLock(st.root_fd, exclusive=True, ops=st.ops)
             sets, _ = _scan_root(st.root_fd, report)
             cur, sk = _choose(sets, passphrase, report)
@@ -1186,7 +1197,7 @@ def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), ops=None
             report.result = "ok"
         except Refused as e:
             report.reason = str(e)
-        except OSError as e:
+        except Exception as e:  # noqa: BLE001
             report.reason = "%s: %s" % (type(e).__name__, e)
     finally:
         st.close()
@@ -1204,6 +1215,7 @@ def retire_set(root, passphrase, set_id, *, ops=None):
     st = _Store(root, passphrase, ops)
     try:
         try:
+            st.open()
             st.lock = SetLock(st.root_fd, exclusive=True, ops=st.ops)
             sets, _ = _scan_root(st.root_fd, report)
             name = bs.set_dir_name(set_id)
@@ -1221,7 +1233,7 @@ def retire_set(root, passphrase, set_id, *, ops=None):
             report.result = "ok"
         except Refused as e:
             report.reason = str(e)
-        except OSError as e:
+        except Exception as e:  # noqa: BLE001
             report.reason = "%s: %s" % (type(e).__name__, e)
     finally:
         st.close()

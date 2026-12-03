@@ -984,21 +984,52 @@ def source_checks():
           (modes, dmode))
 
 
+def l1_any_exception():
+    print("orice excepție înaintea link-ului = refuz (review faza 2, L1)")
+
+    class StartBoom(Source):
+        def start(self, *a):
+            raise RuntimeError("socket protocol error")
+
+    class ObjectBoom(Source):
+        def object(self, *a):
+            raise RuntimeError("socket protocol error")
+    for cls in (StartBoom, ObjectBoom):
+        c = fresh()
+        run(c, [1])
+        before = indexes(c)
+        src = cls([1, 2])
+        try:
+            r = run(c, [1, 2], source=src)
+            res = (r.result, r.reason)
+        except Exception as e:  # noqa: BLE001
+            res = ("raised", type(e).__name__)
+        check("sursa aruncă RuntimeError în %s → refuzat, snapshot eliberat, niciun index nou" % cls.__name__,
+              res[0] == "refused" and src.released == 1 and indexes(c) == before, res)
+    c = fresh()
+    for root, what in ((os.path.join(c, "missing"), "lipsă"), (None, "symlink")):
+        if root is None:
+            root = os.path.join(c, "link")
+            os.symlink(root_of(c), root)
+        try:
+            r = st.write_run(root, PASS, Source([1]), keep=2, evidence=ev(c), reserve=0)
+            res = r.result
+        except Exception as e:  # noqa: BLE001
+            res = "raised " + type(e).__name__
+        check("rădăcina %s → refuzat (nu o excepție)" % what, res == "refused", res)
+
+
+TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
+         set_gc_cases, source_checks, l1_any_exception]
+
+
 def main():
     old = os.umask(0o022)
+    want = set(sys.argv[1:])
     try:
-        matrix()
-        doubt()
-        doubt_more()
-        repair()
-        sets_choice()
-        admission()
-        keep_rules()
-        singles()
-        locks()
-        retire()
-        set_gc_cases()
-        source_checks()
+        for t in TESTS:
+            if not want or t.__name__ in want:
+                t()
     finally:
         os.umask(old)
         shutil.rmtree(BASE, ignore_errors=True)
