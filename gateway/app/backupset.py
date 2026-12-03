@@ -276,7 +276,11 @@ class ObjectReader(wtbk.ChunkReader):
     its directory entry (plain_len None = from the name only). `read(n)` streams the plaintext;
     `finish()` proves the final chunk, EOF, and plaintext SHA-256 = the header's."""
 
-    def __init__(self, src, sk, *, file_len, expect=None):
+    def __init__(self, src, sk, *, file_len, expect):
+        # L2: fiecare obiect se citește legat de numele lui (gen, sha256) și, când există, de intrarea
+        # din director (plain_len); fără `expect` nu există apel valid
+        if type(expect) is not tuple or len(expect) != 3:
+            raise SetError("bad-reader-args")
         self._src = src
         head = self._exact(OBJ_HDR_LEN, "truncated-header")
         h = parse_object_header(head)
@@ -291,10 +295,9 @@ class ObjectReader(wtbk.ChunkReader):
         del k
         if h["set_id"] != sk.set_id:        # implicat de MAC (K_obj leagă set_id-ul SET-ului); centură
             raise SetError("bad-set-id")
-        if expect is not None:
-            gen, sha, plen = expect
-            if h["gen_id"] != gen or h["sha256"] != sha or (plen is not None and h["plain_len"] != plen):
-                raise SetError("entry-mismatch")
+        gen, sha, plen = expect
+        if h["gen_id"] != gen or h["sha256"] != sha or (plen is not None and h["plain_len"] != plen):
+            raise SetError("entry-mismatch")
         super().__init__(src, key, OBJ_PREFIX, mac, h["plain_len"])
         self.gen_id, self.sha256 = h["gen_id"], h["sha256"]
         self._h = hashlib.sha256()
@@ -484,11 +487,12 @@ def parse_dir_head(head):
 _DIR_BATCH = (1 << 20) // ENTRY_LEN     # intrări citite și verificate deodată
 
 
-def read_directory(r, content, *, set_id=None, seq=None, run_id=None):
+def read_directory(r, content, *, set_id, seq, run_id):
     """The WTBM1 prefix from the authenticated WTBK2 reader `r` (content 2 or 3), read exactly
     (68 B, then 56·count B: only the chunks the directory occupies are decrypted), before any byte
     of the WTS1: structure, caps, sorted unique gens, set_id = the SET's, seq / run_id = the file
-    name's (each when given) and the plain_len formula for `content` against the header.
+    name's and the plain_len formula for `content` against the header. `set_id`, `seq` and `run_id`
+    are required (L2); None says explicitly that there is nothing to compare (the bundle route).
     M1: the entries are read in ≤ 1 MiB batches, checked as they arrive and kept only as one raw
     buffer (no object per entry)."""
     if r.content != content or content not in (CONTENT_INDEX, CONTENT_BUNDLE):
@@ -600,14 +604,18 @@ class IndexReader:
     WTS1 substream; `finish()` proves the WTS1 was consumed exactly, the final chunk and EOF.
     A passphrase-only reader (GC, retention) stops after `directory` and never calls `finish()`."""
 
-    def __init__(self, src, passphrase, *, file_len, set_id, seq=None, run_id=None, max_wts=None):
+    def __init__(self, src, passphrase, *, file_len, set_id, seq, run_id, max_wts):
+        # L2: numele (seq, run_id) și plafonul WTS1 sunt obligatorii: un cititor de set nu deschide
+        # niciodată un index fără să-l lege de numele lui
         if type(file_len) is not int:
             raise SetError("bad-file-length")
+        if type(seq) is not int or type(run_id) is not bytes or type(max_wts) is not int:
+            raise SetError("bad-reader-args")
         _id16(set_id, "set-id")             # indexul se citește numai în setul lui
         self._r = wtbk.Reader(src, passphrase, contents=(CONTENT_INDEX,), file_len=file_len)
         self.unpacked_len = self._r.unpacked_len
         self.directory = read_directory(self._r, CONTENT_INDEX, set_id=set_id, seq=seq, run_id=run_id)
-        if max_wts is not None and self.directory.wts_len > max_wts:
+        if self.directory.wts_len > max_wts:
             raise SetError("too-large", "WTS1 of %d bytes" % self.directory.wts_len)
         self._wts = None
 
@@ -729,14 +737,16 @@ class BundleReader:
     directory order, each exactly plain_len bytes and SHA-256-checked when the next part opens or
     at `finish()`, which also runs the WTBK2 reader's `finish()` (final chunk, then EOF)."""
 
-    def __init__(self, r, *, set_id=None, max_wts=None):
+    def __init__(self, r, *, set_id, max_wts):
         if not isinstance(r, wtbk.Reader) or r.content != CONTENT_BUNDLE:
             raise SetError("bad-content-type")
+        if type(max_wts) is not int:
+            raise SetError("bad-reader-args")
         self._r = r
-        # fără set_id așteptat, ruta de restaurare ia identitatea din director, iar materializarea
-        # (faza 4) o compară cu `set` din manifestul autentificat sub MK
-        self.directory = read_directory(r, CONTENT_BUNDLE, set_id=set_id)
-        if max_wts is not None and self.directory.wts_len > max_wts:
+        # set_id=None (explicit): ruta de restaurare nu are SET; ia identitatea din director, iar
+        # materializarea (faza 4) o compară cu `set` din manifestul autentificat sub MK
+        self.directory = read_directory(r, CONTENT_BUNDLE, set_id=set_id, seq=None, run_id=None)
+        if self.directory.wts_len > max_wts:
             raise SetError("too-large", "WTS1 of %d bytes" % self.directory.wts_len)
         self._part = None
         self._next = 0          # 0 = WTS1, apoi 1 + indexul intrării

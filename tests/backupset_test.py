@@ -170,8 +170,14 @@ def make_object(sk, pt, gen=GEN, sha=None):
     return out.getvalue()
 
 
+def name_of(blob):
+    """(gen, sha256, None): ce spune numele fișierului (aici: câmpurile antetului, cum le-ar repeta numele)."""
+    return bytes(blob[24:40]), bytes(blob[40:72]), None
+
+
 def read_object(blob, sk, expect=None, file_len=None):
-    r = bs.ObjectReader(io.BytesIO(blob), sk, file_len=len(blob) if file_len is None else file_len, expect=expect)
+    r = bs.ObjectReader(io.BytesIO(blob), sk, file_len=len(blob) if file_len is None else file_len,
+                        expect=name_of(blob) if expect is None else expect)
     out = bytearray()
     while True:
         b = r.read(1 << 20)
@@ -183,6 +189,7 @@ def read_object(blob, sk, expect=None, file_len=None):
 
 
 def read_index(blob, set_id=SET_ID, seq=SEQ, run_id=RUN_ID, **kw):
+    kw.setdefault("max_wts", 1 << 30)
     r = bs.IndexReader(io.BytesIO(blob), PASS, file_len=len(blob), set_id=set_id, seq=seq, run_id=run_id, **kw)
     s = r.wts()
     out = bytearray()
@@ -197,6 +204,8 @@ def read_index(blob, set_id=SET_ID, seq=SEQ, run_id=RUN_ID, **kw):
 
 def read_bundle(blob, **kw):
     r = wtbk.Reader(io.BytesIO(blob), PASS, contents=(wtbk.CONTENT_WTS1, wtbk.CONTENT_BUNDLE), file_len=len(blob))
+    kw.setdefault("set_id", None)
+    kw.setdefault("max_wts", 1 << 30)
     b = bs.BundleReader(r, **kw)
     s = b.wts()
     wts_bytes = b"".join(iter(lambda: s.read(3), b""))
@@ -360,7 +369,7 @@ def negatives(sk, obj, idx, bundle):
         blob = raw_wtbk(2, pt)
         src = Src(blob)
         try:
-            bs.IndexReader(src, PASS, file_len=len(blob), set_id=SET_ID, seq=SEQ, run_id=RUN_ID)
+            bs.IndexReader(src, PASS, file_len=len(blob), set_id=SET_ID, seq=SEQ, run_id=RUN_ID, max_wts=1 << 30)
             why = None
         except wtbk.WtbkError as e:
             why = e.reason
@@ -415,11 +424,11 @@ def negatives(sk, obj, idx, bundle):
     hdr[72:80] = struct.pack("<Q", 1 << 52)
     src = Src(bytes(hdr) + obj[96:])
     check("WTBO1 plain_len 2^52 → too-large, doar antetul citit",
-          reason(lambda: bs.ObjectReader(src, sk, file_len=376)) == "too-large" and src.pos == 96, src.pos)
+          reason(lambda: bs.ObjectReader(src, sk, file_len=376, expect=(GEN, bytes(32), None))) == "too-large" and src.pos == 96, src.pos)
     for fl in (375, 377, 0):
         src = Src(obj)
         check("WTBO1 lungimea fișierului %d ≠ 376 → bad-file-length, doar antetul citit" % fl,
-              reason(lambda: bs.ObjectReader(src, sk, file_len=fl)) == "bad-file-length" and src.pos == 96)
+              reason(lambda: bs.ObjectReader(src, sk, file_len=fl, expect=name_of(obj))) == "bad-file-length" and src.pos == 96)
     check("ObjectWriter plain_len 2^52 → too-large",
           reason(lambda: bs.ObjectWriter(io.BytesIO(), sk, gen_id=GEN, sha256=sha, plain_len=1 << 52)) == "too-large")
 
@@ -441,13 +450,15 @@ def negatives(sk, obj, idx, bundle):
     check("ruta bundle (contents 1, 3) refuză content 2, 0 KDF",
           _kdf_free(lambda: wtbk.Reader(io.BytesIO(idx), PASS, contents=(1, 3))) == ("bad-content-type", 0))
     check("cititorul de set refuză content 1, 0 KDF",
-          _kdf_free(lambda: bs.IndexReader(io.BytesIO(v1), PASS, file_len=len(v1), set_id=SET_ID))
+          _kdf_free(lambda: bs.IndexReader(io.BytesIO(v1), PASS, file_len=len(v1), set_id=SET_ID, seq=SEQ, run_id=RUN_ID,
+                                                max_wts=1 << 30))
           == ("bad-content-type", 0))
     check("cititorul de set refuză content 3, 0 KDF",
-          _kdf_free(lambda: bs.IndexReader(io.BytesIO(bundle), PASS, file_len=len(bundle), set_id=SET_ID))
+          _kdf_free(lambda: bs.IndexReader(io.BytesIO(bundle), PASS, file_len=len(bundle), set_id=SET_ID, seq=SEQ,
+                                                run_id=RUN_ID, max_wts=1 << 30))
           == ("bad-content-type", 0))
     r1 = wtbk.Reader(io.BytesIO(v1), PASS, contents=(1, 3))
-    check("BundleReader peste un content 1 → bad-content-type", reason(lambda: bs.BundleReader(r1)) == "bad-content-type")
+    check("BundleReader peste un content 1 → bad-content-type", reason(lambda: bs.BundleReader(r1, set_id=None, max_wts=1 << 30)) == "bad-content-type")
     check("listă permisă goală / necunoscută → refuz",
           reason(lambda: wtbk.Reader(io.BytesIO(v1), PASS, contents=())) == "bad-content-type"
           and reason(lambda: wtbk.parse_header(v1[:56], contents=(4,))) == "bad-content-type")
@@ -473,7 +484,7 @@ def _kdf_free(fn):
 
 
 def _drain_bundle(r):
-    b = bs.BundleReader(r)
+    b = bs.BundleReader(r, set_id=None, max_wts=1 << 30)
     s = b.wts()
     while s.read(100):
         pass
@@ -565,7 +576,7 @@ def tamper(sk, obj, idx, bundle):
     check("WTBO1 autentic cu sha256 ≠ al textului → object-digest",
           reason(lambda: read_object(bytes(h) + mac + ct, sk)) == "object-digest")
     check("WTBO1: finish() cu text clar necitit → refuz",
-          reason(lambda: bs.ObjectReader(io.BytesIO(obj), sk, file_len=376).finish()) == "unconsumed-plaintext")
+          reason(lambda: bs.ObjectReader(io.BytesIO(obj), sk, file_len=376, expect=name_of(obj)).finish()) == "unconsumed-plaintext")
 
     # indexul: fiecare câmp al antetului WTBK2 și câțiva octeți din corp (fiecare = un scrypt)
     ifields = {"magic": (0, "bad-magic"), "ver": (5, "bad-version"), "kdf": (6, "bad-kdf"),
@@ -587,11 +598,14 @@ def tamper(sk, obj, idx, bundle):
           and reason(lambda: read_index(idx, run_id=bytes(16))) == "name-mismatch")
     check("index: max_wts sub wts_len → too-large", reason(lambda: read_index(idx, max_wts=4)) == "too-large")
     check("index: parolă greșită → bad-header-mac",
-          reason(lambda: bs.IndexReader(io.BytesIO(idx), "x", file_len=233, set_id=SET_ID)) == "bad-header-mac")
-    r = bs.IndexReader(io.BytesIO(idx), PASS, file_len=233, set_id=SET_ID)
+          reason(lambda: bs.IndexReader(io.BytesIO(idx), "x", file_len=233, set_id=SET_ID, seq=SEQ, run_id=RUN_ID,
+                                   max_wts=1 << 30)) == "bad-header-mac")
+    r = bs.IndexReader(io.BytesIO(idx), PASS, file_len=233, set_id=SET_ID, seq=SEQ, run_id=RUN_ID,
+                                   max_wts=1 << 30)
     r.wts().read(2)
     check("index: WTS1 citit parțial → finish refuză", reason(r.finish) == "unconsumed-plaintext")
-    r = bs.IndexReader(io.BytesIO(idx), PASS, file_len=233, set_id=SET_ID)
+    r = bs.IndexReader(io.BytesIO(idx), PASS, file_len=233, set_id=SET_ID, seq=SEQ, run_id=RUN_ID,
+                                   max_wts=1 << 30)
     check("index: finish fără WTS1 → refuz", reason(r.finish) == "unconsumed-plaintext")
     # bundle: fiecare câmp al antetului și corpul
     bfields = {"content 3→2": (11, "bad-content-type"), "plain_len": (36, "bad-file-length"),
@@ -682,7 +696,7 @@ def writers(sk):
     w.close()
     blob = out.getvalue()
     src = Src(blob)
-    r = bs.IndexReader(src, PASS, file_len=len(blob), set_id=SET_ID, seq=SEQ, run_id=RUN_ID)
+    r = bs.IndexReader(src, PASS, file_len=len(blob), set_id=SET_ID, seq=SEQ, run_id=RUN_ID, max_wts=1 << 30)
     chunks = -(-len(d) // c)
     check("GC: doar ⌈(68 + 56·count) / 2^20⌉ = %d chunk-uri decriptate" % chunks,
           r.directory.count == 20000 and chunks == 2 and src.pos == 88 + chunks * (c + 16), src.pos)
@@ -702,13 +716,13 @@ def writers(sk):
           wb == b"hello" and [o for _, o in got] == objs
           and len(blob) == 88 + d.bundle_plain_len() + 16 * -(-d.bundle_plain_len() // c))
     rr = wtbk.Reader(io.BytesIO(blob), PASS, contents=(1, 3))
-    br = bs.BundleReader(rr)
+    br = bs.BundleReader(rr, set_id=None, max_wts=1 << 30)
     check("bundle: obiect înaintea WTS1 → bundle-order", reason(br.next_object) == "bundle-order")
     s = br.wts()
     s.read(2)
     check("bundle: WTS1 necitit complet → următorul obiect refuzat", reason(br.next_object) == "unconsumed-plaintext")
     check("bundle: max_wts sub wts_len → too-large",
-          reason(lambda: bs.BundleReader(wtbk.Reader(io.BytesIO(blob), PASS, contents=(1, 3)), max_wts=4)) == "too-large")
+          reason(lambda: bs.BundleReader(wtbk.Reader(io.BytesIO(blob), PASS, contents=(1, 3)), set_id=None, max_wts=4)) == "too-large")
 
     print("nume")
     g = GEN.hex()
@@ -828,11 +842,40 @@ def hash_under_lock():
           reason(lambda: w.write(GEN_PT)) is not None and reason(w.close) is not None)
 
 
+def required_args(sk, obj, idx, bundle):
+    print("parametrii obligatorii ai cititorilor (review L2)")
+
+    def type_error(fn):
+        try:
+            fn()
+        except TypeError:
+            return True
+        except wtbk.WtbkError as e:
+            return e.reason == "bad-reader-args"
+        return False
+    check("IndexReader fără seq / run_id / max_wts → refuz",
+          all(type_error(lambda kw=kw: bs.IndexReader(io.BytesIO(idx), PASS, file_len=len(idx), set_id=SET_ID, **kw))
+              for kw in ({"run_id": RUN_ID, "max_wts": 1}, {"seq": SEQ, "max_wts": 1}, {"seq": SEQ, "run_id": RUN_ID},
+                         {"seq": None, "run_id": RUN_ID, "max_wts": 1}, {"seq": SEQ, "run_id": None, "max_wts": 1},
+                         {"seq": SEQ, "run_id": RUN_ID, "max_wts": None})))
+    check("ObjectReader fără expect / cu expect=None → refuz",
+          type_error(lambda: bs.ObjectReader(io.BytesIO(obj), sk, file_len=len(obj)))
+          and type_error(lambda: bs.ObjectReader(io.BytesIO(obj), sk, file_len=len(obj), expect=None)))
+    r3 = wtbk.Reader(io.BytesIO(bundle), PASS, contents=(1, 3))
+    check("BundleReader fără set_id / max_wts → refuz",
+          type_error(lambda: bs.BundleReader(r3, max_wts=1 << 30)) and type_error(lambda: bs.BundleReader(r3, set_id=None))
+          and type_error(lambda: bs.BundleReader(r3, set_id=None, max_wts=None)))
+    r2 = wtbk.Reader(io.BytesIO(idx), PASS, contents=(2,))
+    check("read_directory fără set_id / seq / run_id → refuz",
+          type_error(lambda: bs.read_directory(r2, 2)) and type_error(lambda: bs.read_directory(r2, 2, set_id=SET_ID)))
+
+
 def main():
     source_hygiene()
     memory()
     hash_under_lock()
     sk, obj, idx, bundle = vectors()
+    required_args(sk, obj, idx, bundle)
     negatives(sk, obj, idx, bundle)
     tamper(sk, obj, idx, bundle)
     writers(sk)
