@@ -110,6 +110,13 @@ if a[:2] == ["volume", "ls"]:
     sys.exit(0)
 if a[:1] == ["rm"]:
     sys.exit(0)
+if a[:1] == ["version"]:
+    # L-b: API-ul daemonului doar când testul îl cere (altfel „vechi" → bind)
+    api = rd("docker_api").strip()
+    if not api:
+        sys.exit(1)
+    print(api)
+    sys.exit(0)
 if a[:1] == ["ps"] and any(x.startswith("label=") for x in a):
     # L2/L-a: ajutoarele „rămase": `helpers` = linii „ID VOLUM PID"; filtrele de etichetă sunt EXACTE
     want = dict(x[len("label="):].split("=", 1) for x in a if x.startswith("label="))
@@ -186,7 +193,7 @@ if a[:1] != ["run"]:
     print("fake docker: unexpected %%s" %% a, file=sys.stderr)
     sys.exit(9)
 VAL = {"-v", "-e", "--entrypoint", "--env-file", "--volumes-from", "--user", "-u", "--network", "-w", "--name",
-       "--label"}
+       "--label", "--mount"}
 env = base_env()
 MAP = {"/data": "WT_DATA", "/out": "WT_OUT", "/in": "WT_IN"}
 MOUNTS = {}                 # destinaţia din container → calea pe host (argumentele hostops se traduc)
@@ -214,6 +221,11 @@ while i < len(a):
                 env[k] = val
             elif k in os.environ:
                 env[k] = os.environ[k]
+        elif o == "--mount":
+            kv = dict(x.split("=", 1) for x in v.split(",") if "=" in x)
+            if kv.get("type") == "volume" and kv.get("target") == "/data/.ctl":
+                env["WEBTERM_DATA_DIR"] = vol(kv["source"])
+                MOUNTS["/data/.ctl"] = os.path.join(vol(kv["source"]), kv.get("volume-subpath", ""))
         elif o == "--env-file":
             sys.exit("fake docker: --env-file is not allowed (M5)")
         elif o == "--entrypoint":
@@ -2267,10 +2279,33 @@ def test_m1v(e):
             e.put("hostops_pre", None)
 
 
+def test_lb(e):
+    """Verification of phase 5, L-b: with a Docker API ≥ 1.45 the live writer gets .ctl as a volume
+    subpath (resolved by the daemon inside the volume); older → the read-only bind of the host path."""
+    print("── phase-5 verification, L-b: .ctl as a volume subpath when Docker can")
+    kf = e.key_file("lb.key")
+    set_volume(e, "lbv", kf)
+    e.app("lbv", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=True)
+    os.makedirs(os.path.join(e.vol("lbv"), ".ctl"), 0o700)
+    base = os.path.join(e.base, "lb")
+    X = {"WEBTERM_VOLUME": "lbv", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": os.path.join(base, "out"),
+         "WEBTERM_BACKUP_STATE_DIR": os.path.join(base, "state"), "WEBTERM_BACKUP_LAYOUT": "set"}
+    try:
+        for api, want in (("1.47", "subpath"), ("1.44", "bind"), (None, "bind")):
+            e.put("docker_api", api)
+            rc, o = e.run("backup.sh", extra=X)
+            line = [c for c in e.calls().splitlines() if "set-backup" in c][-1:] or [""]
+            got = "subpath" if "volume-subpath=.ctl" in line[0] else ("bind" if ".ctl:/data/.ctl:ro" in line[0] else "?")
+            check("L-b: Docker API %s → .ctl by %s (never the whole volume)" % (api or "unknown", want),
+                  got == want and " -v lbv:/data" not in line[0], line[0][-300:])
+    finally:
+        e.put("docker_api", None)
+
+
 # suita trecuse de 420 s (termenul per-suită din run-tests.sh) după testele de seturi: partea de
 # seturi rulează din host_backup_sets_test.py, cu acelaşi Env şi aceleaşi ajutoare
 SET_TESTS = ("test_sets", "test_h1", "test_h2", "test_m1r", "test_m2r", "test_m3r", "test_m4r",
-             "test_l1r", "test_l2r", "test_l4r", "test_m1v")
+             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb")
 
 
 def main(only_sets=False):
@@ -2288,7 +2323,7 @@ def main(only_sets=False):
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb):
             if (t.__name__ in SET_TESTS) != only_sets:
                 continue
             if not want or t.__name__ in want:

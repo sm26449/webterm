@@ -442,11 +442,27 @@ caps_probe() {   # caps_probe: `hostops capabilities` of the app image, once per
 }
 has_cap() { printf '%s\n' "$CAPS" | grep -qx "$1: 1"; }
 CTL_ARGS=()
+SUBPATH_OK=""
 ctl_mount() {   # → CTL_ARGS: only DATA_DIR/.ctl, read-only; 1 when it cannot be mounted alone
-  local mp
+  local mp api
   mp=$(docker volume inspect --format '{{.Mountpoint}}' "$VOLUME" 2>/dev/null) || return 1
   [ -n "$mp" ] && [ -d "$mp/.ctl" ] && [ ! -L "$mp/.ctl" ] || return 1
-  CTL_ARGS=(-v "$mp/.ctl:/data/.ctl:ro")
+  # L-b (verificarea fazei 5): cu Docker ≥ 26 (API ≥ 1.45) montăm .ctl ca subcale a volumului — daemonul
+  # o rezolvă înăuntrul volumului, deci un nume schimbat între verificare și montare nu iese din el.
+  # Altfel bind-ul căii de pe host (reziduul: rămâne verificarea scriitorului, L3). Întrebat o dată.
+  if [ -z "$SUBPATH_OK" ]; then
+    SUBPATH_OK=0
+    api=$(docker version --format '{{.Server.APIVersion}}' 2>/dev/null) || api=""
+    case "$api" in
+      1.*) [ "${api#1.}" -ge 45 ] 2>/dev/null && SUBPATH_OK=1 ;;
+      [2-9]*) SUBPATH_OK=1 ;;
+    esac
+  fi
+  if [ "$SUBPATH_OK" = 1 ]; then
+    CTL_ARGS=(--mount "type=volume,source=$VOLUME,volume-subpath=.ctl,target=/data/.ctl,readonly")
+  else
+    CTL_ARGS=(-v "$mp/.ctl:/data/.ctl:ro")
+  fi
 }
 keyless() {   # keyless ro|rw ARGS…: app image, service user, no network, no key, no data volume
   local ro=""; [ "$1" = ro ] && ro=":ro"; shift
