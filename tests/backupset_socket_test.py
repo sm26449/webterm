@@ -791,6 +791,51 @@ def g_l4():
     os.unlink(p)
 
 
+async def g_t_socket(st, hk, path):
+    print("== T: the orphaned-worker release branch, the frame-write deadline ==")
+    gate, done = threading.Event(), threading.Event()
+    real = ctlsock._set_worker
+
+    def held(*a):
+        res = real(*a)                        # trece de ultima verificare a anulării
+        done.set()
+        gate.wait(10)                         # conexiunea pleacă acum: viitorul se termină cu 4-tuplul
+        return res
+    ctlsock._set_worker = held
+    try:
+        s = await asyncio.to_thread(raw_conn, path)
+        await asyncio.to_thread(send, s, set_start())
+        await asyncio.to_thread(done.wait, 30)
+        s.close()
+        await asyncio.sleep(0.3)
+        busy = not slot_free()
+        gate.set()
+        freed = await wait_for(lambda: slot_free() and spool_files() == [] and ctlsock._s.inflight is None)
+    finally:
+        ctlsock._set_worker = real
+        gate.set()
+    check("T: a worker that returned its snapshot after the connection left → _orphaned releases it (slot free)",
+          busy and freed, (busy, freed))
+    from types import SimpleNamespace as NS
+
+    class SlowWriter:
+        def write(self, b):
+            pass
+
+        async def drain(self):
+            await asyncio.sleep(5)
+    t0 = time.monotonic()
+    sp = ctlsock._Spool("x", -1, 0, "", None, snap=NS(started=time.monotonic(), hold_secs=0.3))
+    try:
+        await ctlsock._send(SlowWriter(), {"ok": True}, sp=sp)
+        res = "sent"
+    except asyncio.TimeoutError:
+        res = "timeout"
+    took = time.monotonic() - t0
+    check("T: a frame write is bounded by the snapshot's remaining time (≈0.3 s, not WRITE_SECS)",
+          res == "timeout" and took < 2, (res, round(took, 2)))
+
+
 def g_scale():
     print("== per-call cost does not grow with the number of external generations ==")
     from types import SimpleNamespace as NS
@@ -926,6 +971,39 @@ async def g_local(hk, root):
     src.release()
     check("in process: read() out of bounds → ValueError; objects() past the deadline → BackupBusy",
           not bad and late == "BackupBusy" and slot_free(), (bad, late))
+    # T: regulile serverului de obiecte, cu eroarea lor exactă (nu prinse de altă regulă)
+    src = backup.LocalSetSource(keys=hk)
+    info = await asyncio.to_thread(src.start, os.urandom(16), os.urandom(16))
+    ents = src._layout.entries()
+    g0, sha0, n0 = ents[0]
+
+    def err(fn):
+        try:
+            fn()
+            return None
+        except backup.SetServeError as e:
+            return str(e)
+    whole = src.object(g0, 0, n0)
+    again = err(lambda: src.object(g0, 0, 1))
+    check("T: re-opening a gen already served, with room left under external_bytes → 'already served'",
+          len(whole) == n0 and src._server.room() > 0 and again and "already served" in again, again)
+    g1, _s1, n1 = ents[1]
+    past = err(lambda: src.object(g1, 0, n1 + 1))
+    check("T: a read past phys_len → its own refusal ('past the end'), not shortened", past and "past the end" in past,
+          past)
+    # T: un nucleu a cărui listă externă diferă de trecerea de verificare
+    other = backup.SetLayout(src._layout.set_id, src._layout.run_id)
+    for g, (p_, bg) in list(src._layout.external.items())[1:]:
+        other.add(p_, bg)
+    other.freeze()
+    try:
+        backup.verify_spool(src._f, hk, layout=other)
+        why = "accepted"
+    except wts.SnapshotError as e:
+        why = str(e)
+    src.release()
+    check("T: a core whose external list differs from the verify pass's → refused (external-mismatch)",
+          "external-mismatch" in why, why)
     # termenul în proces: un snapshot cu bugetul epuizat → refuz, slot liber
     src = backup.LocalSetSource(keys=hk, hold_secs=0.0)
     r = await asyncio.to_thread(bstore.write_run, root, PASS, src, keep=2, evidence=ev, reserve=0)
@@ -992,6 +1070,7 @@ async def main():
         await g_l1(st, hk, path)
         path = ctlsock.socket_path()
         await g_l2(st, hk, path)
+        await g_t_socket(st, hk, path)
         g_parse()
         g_scale()
         g_l4()
