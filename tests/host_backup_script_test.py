@@ -1768,6 +1768,88 @@ def test_sets(e):
           "/data" not in body and "KEY_ARGS" not in body and "--network none" in body)
 
 
+def _health_log(e):
+    """A host-health.sh next to the scripts that only logs `ID|STATUS|MESSAGE` (review phase 5)."""
+    hh = os.path.join(e.scripts, "host-health.sh")
+    log = os.path.join(e.base, "health.log")
+    with open(hh, "w") as f:
+        f.write('#!/bin/sh\nprintf "%%s|%%s|%%s\\n" "$2" "$3" "$4" >> %s\n' % log)
+    os.chmod(hh, 0o755)
+    if os.path.exists(log):
+        os.unlink(log)
+    return log
+
+
+def _records(log):
+    return [x.split("|", 2) for x in open(log).read().splitlines()] if os.path.exists(log) else []
+
+
+def test_h1(e):
+    """Review phase 5, H1: the verify timer is installed everywhere; it must stay inert without a set,
+    never write the nightly `backup` record, skip (not fail) while the nightly holds the lock, and a
+    set command on a legacy volume writes nothing."""
+    print("── review phase 5, H1: the verify timer and the nightly record")
+    import fcntl
+    log = _health_log(e)
+    try:
+        kf = e.key_file("h1.key")
+        set_volume(e, "h1v", kf)
+        e.app("h1v", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+        state = os.path.join(e.base, "h1-state")
+        if os.path.isdir(e.out):
+            shutil.rmtree(e.out)
+        X = {"WEBTERM_VOLUME": "h1v", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_STATE_DIR": state}
+        # r1: instalare single (implicit) + destinaţie off-host eşuată → nightly warn
+        rc, out = e.run("backup.sh", extra=dict(X, WEBTERM_BACKUP_REMOTE="nowhere:x"))
+        nightly = [r for r in _records(log) if r[0] == "backup"]
+        st_out = os.stat(e.out)
+        rc, out = e.run("backup.sh", "--verify-set", "--if-due", extra=X)
+        check("H1: default single install, the verify timer → exit 0, no docker, no record, no state dir",
+              rc == 0 and e.calls() == "" and _records(log) == nightly and not os.path.exists(state), (out, e.calls()))
+        check("…the nightly's warn stays the last `backup` record; the backup directory untouched",
+              nightly and nightly[-1][1] == "warn" and os.stat(e.out).st_mode == st_out.st_mode
+              and os.stat(e.out).st_uid == st_out.st_uid, (nightly, out[-200:]))
+        rc, out = e.run("backup.sh", "--verify-set", "--if-due", extra=dict(X, WEBTERM_BACKUP_LAYOUT="set"))
+        check("H1: LAYOUT=set but no set on disk yet → the timer is inert too", rc == 0 and e.calls() == ""
+              and _records(log) == nightly, out)
+        # r2: seturi; timerul nu atinge niciodată înregistrarea `backup`
+        XS = dict(X, WEBTERM_BACKUP_LAYOUT="set")
+        e.run("backup.sh", extra=XS)
+        e.run("backup.sh", extra=XS)
+        before = [r for r in _records(log) if r[0] == "backup"]
+        rc, out = e.run("backup.sh", "--verify-set", extra=XS)
+        recs = _records(log)
+        check("H1: --verify-set writes `backup-verify` only, never `backup`",
+              rc == 0 and [r for r in recs if r[0] == "backup"] == before
+              and any(r[0] == "backup-verify" and r[1] == "ok" for r in recs), recs[-3:])
+        n = len(_records(log))
+        rc, out = e.run("backup.sh", "--verify-set", "--if-due", extra=XS)
+        check("…not due → exit 0, nothing recorded", rc == 0 and len(_records(log)) == n, out[-200:])
+        # nightly-ul ţine lacătul → timerul e amânat, nu eşuat
+        fd = os.open(os.path.join(e.base, ".deploy.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            os.unlink(os.path.join(state, "last-ok")) if os.path.exists(os.path.join(state, "last-ok")) else None
+            rc, out = e.run("backup.sh", "--verify-set", "--if-due", extra=XS)
+        finally:
+            os.close(fd)
+        check("H1: the lifecycle lock is held (nightly running) → the timer skips: exit 0, no record, no docker",
+              rc == 0 and "busy" in out and len(_records(log)) == n and e.calls() == "", (out[-300:], e.calls()))
+        # r3: volum legacy + comandă de set → refuz, NICIUN fişier scris în directorul de backup
+        legacy_volume(e, "h1leg")
+        e.app("h1leg", [])
+        out_l = os.path.join(e.base, "h1-legacy-out")
+        os.makedirs(out_l, 0o700)
+        rc, out = e.run("backup.sh", "--verify-set", extra={"WEBTERM_VOLUME": "h1leg", "WEBTERM_BACKUP_PASSPHRASE": PASS,
+                                                            "WEBTERM_BACKUP_DIR": out_l, "WEBTERM_BACKUP_STATE_DIR": state})
+        check("H1: a set command on a legacy volume → refused and NOTHING written (no cleartext tar.gz)",
+              rc != 0 and "protected volume" in out and os.listdir(out_l) == [], (out[-300:], os.listdir(out_l)))
+        check("…and it records `backup-verify` error, never `backup`",
+              [r[0] for r in _records(log)[n:]] == ["backup-verify"], _records(log)[n:])
+    finally:
+        os.unlink(os.path.join(e.scripts, "host-health.sh"))
+
+
 def main():
     global FOREIGN_DB
     FOREIGN_DB = _foreign_db()
@@ -1780,17 +1862,12 @@ def main():
               "sed -n 's/^WEBTERM_TX_RECORDINGS=//p'" in src
               and 'KEY_ARGS+=(-e "WEBTERM_TX_RECORDINGS=$tx")' in src)
     e = Env()
+    want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
-        test_backup(e)
-        test_restore(e)
-        test_hostops(e)
-        test_rcm1(e)
-        test_m1(e)
-        test_m2(e)
-        test_rm1(e)
-        test_rm2(e)
-        test_rm3(e)
-        test_sets(e)
+        for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
+                  test_rm3, test_sets, test_h1):
+            if not want or t.__name__ in want:
+                t(e)
     finally:
         shutil.rmtree(e.base, ignore_errors=True)
         shutil.rmtree(_BOOT_DIR, ignore_errors=True)

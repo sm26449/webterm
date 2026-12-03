@@ -58,17 +58,37 @@ fi
 if [ "${#ACCEPT[@]}" -gt 0 ] && [ "$OP" != set-gc ]; then
   echo "--accept-loss goes with --set-gc" >&2; exit 2
 fi
+# H1 (review faza 5): timerul restore test-ului e instalat pe ORICE instalare; fără modul set sau fără
+# vreun set pe disc iese aici — înaintea oricărui container, lacăt, chown sau înregistrare host health
+if [ "$OP" = verify-set ] && [ "$IF_DUE" = 1 ]; then
+  if [ "${WEBTERM_BACKUP_LAYOUT:-single}" != set ]; then
+    echo "verify-set: WEBTERM_BACKUP_LAYOUT is not 'set' — nothing to do"; exit 0
+  fi
+  if ! compgen -G "${WEBTERM_BACKUP_DIR:-/var/backups/webterm}/set-*" >/dev/null; then
+    echo "verify-set: no backup set exists yet — nothing to do"; exit 0
+  fi
+fi
 
 # 3.6.8: the outcome also lands in Settings → System health (a status file in the data volume,
 # written by host-health.sh --record). A nightly backup that failed only in journald was invisible
 # until the day it was needed. Best effort: never changes this script's exit code; no secrets in it.
 BK_SELF_DIR=$(cd "$(dirname "$0")" && pwd -P)
 BK_REASON="" BK_ARCHIVE="" BK_ENCRYPTED=false BK_OFFHOST=none BK_TMP="" BK_LAYOUT=single BK_WARN="" BK_NOTE=""
+# H1: doar rularea de backup scrie înregistrarea `backup`; restore test-ul setului are `backup-verify`
+# (scris de verify_set; aici doar refuzurile lui de dinainte); --set-gc / --retire-set nu scriu nimic
+BK_RECORDED=0
 # shellcheck disable=SC2329  # invoked through the EXIT trap
 _bk_status() {
   local rc=$? st=ok msg
   [ -z "${BK_TMP:-}" ] || rm -f "$BK_TMP"      # o arhivă neverificată nu rămâne niciodată
   [ -x "$BK_SELF_DIR/host-health.sh" ] || return 0
+  if [ "$OP" != backup ]; then
+    if [ "$OP" = verify-set ] && [ "$rc" != 0 ] && [ "$BK_RECORDED" = 0 ]; then
+      "$BK_SELF_DIR/host-health.sh" --record backup-verify error \
+        "${BK_REASON:-the whole-set restore test failed (exit code $rc)}" >/dev/null 2>&1 || true
+    fi
+    return 0
+  fi
   if [ "$rc" != 0 ]; then
     st=error; msg="${BK_REASON:-the backup failed (exit code $rc)}"
   else
@@ -103,6 +123,12 @@ lifecycle_lock() {   # lifecycle_lock INSTALL_DIR → returns holding the lock; 
   ( umask 077; : >>"$f" ) 2>/dev/null || {
     echo "✗ cannot create the lifecycle lock $f — refusing." >&2; exit 1; }
   exec 9>>"$f"
+  if [ "$OP" = verify-set ] && ! flock -n 9; then
+    # H1: noaptea (sau un upgrade) ține lacătul → restore test-ul e amânat, nu eșuat; nimic înregistrat
+    BK_RECORDED=1
+    echo "verify-set: another backup / restore / upgrade of this installation is running — skipped (busy)"
+    exit "$([ "$IF_DUE" = 1 ] && echo 0 || echo 1)"
+  fi
   flock -n 9 || {
     echo "✗ another deploy / rollback / upgrade / backup / restore of this installation is running" >&2
     echo "  (it holds $f) — refusing. Wait for it to finish, then run this again." >&2
@@ -177,9 +203,12 @@ docker volume inspect "$VOLUME" >/dev/null 2>&1 || {
 
 BK_REASON="the snapshot of the data volume failed"
 BK_RUN=$(docker run --rm -i --entrypoint python3 \
-  -v "$VOLUME":/data -v "$OUT":/out -e STAMP="$STAMP" "$IMAGE" - <<'PY'
+  -v "$VOLUME":/data -v "$OUT":/out -e STAMP="$STAMP" -e CLASSIFY_ONLY="$([ "$OP" = backup ] || echo 1)" \
+  "$IMAGE" - <<'PY'
 import sqlite3, stat, sys, tarfile, os
 stamp = os.environ["STAMP"]
+# H1 (review faza 5): comenzile de set doar clasifică volumul — pe un volum legacy nu se scrie nimic
+classify = os.environ.get("CLASSIFY_ONLY") == "1"
 # WT_DATA/WT_OUT: doar pentru testul hermetic (tests/host_backup_script_test.py); în container
 # rămân /data şi /out — nimeni altcineva nu dă -e aici
 D, O = os.environ.get("WT_DATA", "/data"), os.environ.get("WT_OUT", "/out")
@@ -234,6 +263,9 @@ else:
         sys.exit("REFUSING: /data/secret missing — this volume is not a WebTerm data volume")
     kind = "legacy"
     names = ("secret", "agent-signing.key", "agent-signing.pub", "transcripts")
+    if classify:
+        print("kind: legacy")
+        sys.exit(0)
 tmp = "/tmp/webterm-%s.db" % stamp
 src = sqlite3.connect(os.path.join(D, "webterm.db"))
 dst = sqlite3.connect(tmp)
@@ -390,7 +422,7 @@ verify_set() {   # the whole-set restore test, newest index first, serially (§1
   rc=0
   list=$(KL_EXTRA=(); keyless ro set-list --root /backup 2>&1) || rc=$?
   if [ "$rc" != 0 ]; then
-    rv_record warn "whole-set restore test skipped: $(printf '%s' "$list" | tail -n1 | cut -c1-120)"
+    vf_record warn "whole-set restore test skipped: $(printf '%s' "$list" | tail -n1 | cut -c1-120)"
     VS_FAILED=1
     return 1
   fi
@@ -426,16 +458,18 @@ verify_set() {   # the whole-set restore test, newest index first, serially (§1
   out=$(KL_EXTRA=(); keyless rw set-verify-record --state /state "${res[@]}" 2>&1) || rc=$?
   echo "verify-set: ${res[*]}"
   if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q '^verify: ok'; then
-    rv_record ok "whole-set restore test passed (${#res[@]} indexes of $setname)"
+    vf_record ok "whole-set restore test passed (${#res[@]} indexes of $setname)" "{\"indexes\":${#res[@]},\"last_ok\":$(date +%s)}"
     return 0
   fi
-  rv_record error "whole-set restore test FAILED: ${res[*]}"
+  vf_record error "whole-set restore test FAILED: ${res[*]}" "{\"indexes\":${#res[@]}}"
   VS_FAILED=1
   return 1
 }
-rv_record() {   # rv_record ok|warn|error MESSAGE — the restore test's own status (Settings → System health)
+vf_record() {   # vf_record ok|warn|error MESSAGE [DATA] — the whole-set restore test's own record (backup-verify)
+  BK_RECORDED=1
   [ -x "$BK_SELF_DIR/host-health.sh" ] || return 0
-  "$BK_SELF_DIR/host-health.sh" --record restore-verify "$1" "$(printf '%s' "$2" | cut -c1-190)" >/dev/null 2>&1 || true
+  "$BK_SELF_DIR/host-health.sh" --record backup-verify "$1" "$(printf '%s' "$2" | cut -c1-190)" ${3:+"$3"} \
+    >/dev/null 2>&1 || true
 }
 rotate_singles() {   # N3: backup.sh deletes its own (root-owned) single files once the set holds KEEP indexes
   local n="$1" stay f

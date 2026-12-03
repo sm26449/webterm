@@ -8,6 +8,7 @@
 #                                                  docker-cleanup.sh and restore.sh --verify call this)
 #
 # IDs: backup cert-check host-health cloudflare-token authentik-image docker-cleanup restore-verify
+#      backup-verify (backup.sh --verify-set, the backup set's whole-set restore test)
 # STATUS: ok | warn | error | skipped
 #
 # Why: the host timers (backup, certificate check) reported only to journald, so a backup that
@@ -152,7 +153,7 @@ py_tool() {
 import json, math, os, re, sys, time
 
 IDS = ("backup", "cert-check", "host-health", "cloudflare-token", "authentik-image",
-       "docker-cleanup", "restore-verify")
+       "docker-cleanup", "restore-verify", "backup-verify")
 STATUSES = ("ok", "warn", "error", "skipped")
 KEY = re.compile(r"^[a-z_]{1,32}$")
 SUBKEY = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")

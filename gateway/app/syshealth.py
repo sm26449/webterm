@@ -241,6 +241,10 @@ MESSAGES = {
     "restore_never_verified": "No backup has ever been verified",
     "restore_verified_old": "A backup was last verified {days} days ago",
     "restore_ok": "A backup was verified {days} days ago",
+    "restore_verify_failed": "The last restore test failed: {message}",
+    "backup_verify_failed": "The backup set's restore test did not pass: {message}",
+    "backup_verify_overdue": "The backup set's restore test last reported {age} ago",
+    "backup_verify_ok": "The backup set's restore test passed ({age} ago)",
     "backup_inapp_failed": "The scheduled backup failed ({stage}): {error}",
     "backup_inapp_ok": "The scheduled backup works",
     "cert_ok": "TLS certificate for {name}: {days} days left",
@@ -291,6 +295,7 @@ MESSAGES = {
 WHY = {
     "host.helper": "Host timers (backup, certificate check, Docker cleanup) and the Cloudflare token are only visible to EverShell through this helper.",
     "host.backup": "A nightly backup that fails quietly is worse than none: you believe you have one.",
+    "host.backup_verify": "A backup set is only as good as the indexes it can still restore; this test rebuilds and checks each one.",
     "host.cert_check": "It is the host-side second opinion on the certificate Traefik serves.",
     "host.docker_cleanup": "Without it old images and build cache fill the disk the database lives on.",
     "host.cloudflare": "DNS-01 certificates (the forward wildcard) renew only with a valid token; a revoked or expired one fails silently until the certificate expires.",
@@ -542,6 +547,23 @@ c_host_backup = _status_check(
     "backup", "webterm-backup.service", "webterm-backup.timer",
     ("host_backup_failed", "host_backup_stale", "host_backup_missing", "host_backup_ok"),
     fail_sev="critical", ok_params=lambda st: {"age": _age(st.get("age", 0))})
+async def c_host_backup_verify() -> Optional[Result]:
+    """3.9.x seturi: restore test-ul întregului set (`backup-verify`, scris de backup.sh). Fără
+    înregistrare = nu se aplică (modul single; timerul există pe orice instalare și iese imediat).
+    Eșuat / sărit → avertisment, refuzat (`error`) → critic; învechit (> 8 zile) = restant."""
+    st = _HOST.get("backup-verify") or hoststatus.read("backup-verify")
+    if st.get("state") != "ok":
+        return None
+    unit = "webterm-backup-verify.service"
+    if st["status"] in ("error", "warn"):
+        return Result("critical" if st["status"] == "error" else "warning", "backup_verify_failed",
+                      {"message": st.get("message") or "?"}, rec="check_timer", commands=_unit_cmds(unit))
+    if st.get("stale"):
+        return Result("warning", "backup_verify_overdue", {"age": _age(st.get("age", 0))}, rec="check_timer",
+                      commands=_unit_cmds(unit))
+    return Result("ok", "backup_verify_ok", {"age": _age(st.get("age", 0))})
+
+
 c_host_cert_check = _status_check(
     "cert-check", "webterm-cert-check.service", "webterm-cert-check.timer",
     ("cert_check_failed", "cert_check_stale", "cert_check_missing", "cert_check_ok"))
@@ -1168,6 +1190,10 @@ async def c_backup_restore() -> Optional[Result]:
     rv = _HOST.get("restore-verify") or {}
     if rv.get("state") == "ok" and rv.get("status") == "ok":
         ts = max(ts, float(rv.get("ts") or 0))
+    if rv.get("state") == "ok" and rv.get("status") in ("error", "warn") and float(rv.get("ts") or 0) > ts:
+        # review faza 5: un restore test eșuat, mai nou decât ultimul reușit, se vede (nu doar „vechi")
+        return Result("warning", "restore_verify_failed", {"message": rv.get("message") or "?"},
+                      rec="verify_backup", action="settings:backup")
     if not ts:
         return Result("info", "restore_never_verified", rec="verify_backup", action="settings:backup")
     days = int((time.time() - ts) // 86400)
@@ -1432,6 +1458,7 @@ async def c_forward_dns() -> Optional[Result]:
 CHECKS: list = [
     Check("host.helper", "fast", c_host_helper, source="host_helper"),
     Check("host.backup", "fast", c_host_backup, source="host_helper", critical=True),
+    Check("host.backup_verify", "fast", c_host_backup_verify, source="host_helper", critical=True),
     Check("host.cert_check", "fast", c_host_cert_check, source="host_helper"),
     Check("host.docker_cleanup", "fast", c_host_cleanup, source="host_helper"),
     Check("host.cloudflare", "fast", c_host_cloudflare, source="host_helper", critical=True),

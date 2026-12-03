@@ -398,6 +398,31 @@ async def test_checks(owner_uid):
     write_status(hs, "host-health", status_doc("host-health", data={"timers": timers}))
     r = await run_check("host.helper")
     check("all timers on, fresh → ok", r["severity"] == "ok", r)
+    # 3.9.x seturi (review faza 5, H1): restore test-ul setului are înregistrarea lui, separată de `backup`
+    syshealth._host_snapshot()
+    check("backup-verify absent (single layout) → not applicable", await syshealth.c_host_backup_verify() is None)
+    write_status(hs, "backup-verify", status_doc("backup-verify", status="error", message="structural idx 3"))
+    r = await run_check("host.backup_verify")
+    check("backup-verify error → critical, message shown", r["severity"] == "critical"
+          and r["message_key"] == "backup_verify_failed" and "structural" in str(r["params"]), r)
+    write_status(hs, "backup-verify", status_doc("backup-verify", status="warn", message="skipped"))
+    r = await run_check("host.backup_verify")
+    check("backup-verify warn → warning", r["severity"] == "warning", r)
+    write_status(hs, "backup-verify", status_doc("backup-verify", ts=int(time.time() - 9 * 86400)))
+    r = await run_check("host.backup_verify")
+    check("backup-verify ok but 9 days old → overdue warning", r["severity"] == "warning"
+          and r["message_key"] == "backup_verify_overdue", r)
+    write_status(hs, "backup-verify", status_doc("backup-verify", data={"indexes": 3, "last_ok": int(time.time())}))
+    r = await run_check("host.backup_verify")
+    check("backup-verify ok, fresh → ok", r["severity"] == "ok", r)
+    os.remove(os.path.join(hs, "backup-verify.json"))
+    write_status(hs, "restore-verify", status_doc("restore-verify", status="error", message="wrong key"))
+    syshealth._host_snapshot()
+    r = await syshealth.c_backup_restore()
+    check("a failed restore test newer than the last ok one is visible (not only 'old')",
+          r is not None and r.key == "restore_verify_failed" and r.severity == "warning", r)
+    os.remove(os.path.join(hs, "restore-verify.json"))
+    syshealth._host_snapshot()
     write_status(hs, "docker-cleanup", "garbage")
     r = await run_check("host.helper")
     check("a refused status file is reported (which and why)", r["severity"] == "warning"
@@ -1082,7 +1107,7 @@ async def test_routes(owner_uid):
                       and re.search(r'"critical"|\bsev\b', inspect.getsource(c.fn))]
     check("every check function that can return critical is declared critical-capable", not unflagged_crit, unflagged_crit)
     check("…the declared set (host.backup via fail_sev, certs.* via _CERT_SEV)", {
-        "host.backup", "host.cloudflare", "gateway.disk", "alerts.delivery", "signing.state", "oidc.sso",
+        "host.backup", "host.backup_verify", "host.cloudflare", "gateway.disk", "alerts.delivery", "signing.state", "oidc.sso",
         "config.forwards_http", "certs.main", "certs.forward", "certs.authentik", "clock.gateway",
         "agents.python", "roles.permanent_owner", "agents.mtls", "crypto.erasure", "alerts.mqtt"} == flagged, flagged)
 

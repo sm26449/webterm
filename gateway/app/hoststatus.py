@@ -46,6 +46,8 @@ IDS = {
     "authentik-image": 3600,    # written by host-health.sh
     "docker-cleanup": 86400,    # scripts/docker-cleanup.sh (webterm-docker-cleanup.timer, 04:17)
     "restore-verify": 0,        # scripts/restore.sh --verify (on demand: never stale)
+    # backup.sh --verify-set (seturi, 3.9.x): o trecere pe săptămână → învechit (restant) după 8 zile
+    "backup-verify": 4 * 86400,
 }
 STATUSES = ("ok", "warn", "error", "skipped")
 TIMER_STATES = ("enabled", "disabled", "missing")
@@ -145,6 +147,9 @@ def _data(sid: str, raw) -> dict:
         put("images_removed", _int(raw.get("images_removed"), 0, 100000))
     elif sid == "restore-verify":
         put("archive", _match(raw.get("archive"), _BASENAME_RE))
+    elif sid == "backup-verify":
+        put("indexes", _int(raw.get("indexes"), 0, 100000))
+        put("last_ok", _int(raw.get("last_ok"), 0, 2 ** 40))
     return out
 
 
