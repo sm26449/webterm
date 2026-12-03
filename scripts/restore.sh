@@ -88,7 +88,7 @@ ARCHIVE="${1:?usage: ./restore.sh [--verify] [--legacy-import] <archive.wtbk|.ta
 SRC_NAME="$ARCHIVE"
 [ -f "$ARCHIVE" ] || { echo "not found: $ARCHIVE"; exit 1; }
 # §12.10.2: un index de set (`.wtbi` într-un director cu SET) = ruta set; orice altceva = ruta de azi
-SET_ROUTE=0 SET_ROOT="" SET_NAME="" SET_INDEX=""
+SET_ROUTE=0 SET_ROOT="" SET_NAME="" SET_INDEX="" IS_WTBK=0
 case "$ARCHIVE" in
   *.wtbi)
     SET_DIR=$(cd "$(dirname "$ARCHIVE")" && pwd -P)
@@ -186,6 +186,7 @@ chmod 600 "$PINNED"
 SHA=$(sha256sum "$PINNED" | cut -d' ' -f1)
 MAGIC5=$(head -c 5 "$PINNED")
 if [ "$MAGIC5" = WTBK1 ] || [ "$MAGIC5" = WTBK2 ]; then
+  IS_WTBK=1
   : "${WEBTERM_BACKUP_PASSPHRASE:?encrypted archive (.wtbk) — set WEBTERM_BACKUP_PASSPHRASE}"
 elif [ "$(od -An -tx1 -N2 "$PINNED" | tr -d ' \n')" = 1f8b ]; then
   :   # un tar.gz 3.7: îl verifică doar codul gateway-ului (pasul 2)
@@ -322,7 +323,9 @@ CAPS=""; rc=0
 CAPS=$(hostops "$VMODE" capabilities </dev/null 2>&1) || rc=$?   # `exec -i` nu înghite răspunsul y/N
 [ "$rc" = 0 ] || CAPS=""
 has_cap() { printf '%s\n' "$CAPS" | grep -qx "$1: 1"; }
-if [ "${#PASS_ARGS[@]}" -gt 0 ] && ! has_cap passphrase-file; then
+# L-h: doar unde containerul chiar are nevoie de parolă — un .wtbk sau un set; un tar.gz 3.7 (decriptat
+# deja aici, pe host, dacă era .enc) se pune în staging fără ea, deci merge și pe o imagine veche
+if [ "${#PASS_ARGS[@]}" -gt 0 ] && { [ "$SET_ROUTE" = 1 ] || [ "$IS_WTBK" = 1 ]; } && ! has_cap passphrase-file; then
   refuse "REFUSING: this app image is older than these host scripts: it cannot read the backup passphrase" \
          "          from a file (no 'passphrase-file' in 'hostops capabilities'), and these scripts never pass" \
          "          it in the container environment. Run the restore.sh that came with that image" \

@@ -2432,10 +2432,46 @@ def test_lg(e):
         os.unlink(hh)
 
 
+def test_lh(e):
+    """Phase-5 re-verification, L-h: restore.sh refuses an image without `passphrase-file` only where
+    its container needs the passphrase (a .wtbk, a set); a 3.7 .tar.gz(.enc) still restores on it."""
+    print("── phase-5 re-verification, L-h: old images and 3.7 archives")
+    legacy_volume(e, "lhleg")
+    e.app("lhleg", [], running=False)
+    rc, o = backup_run(e, "lhleg", PE, plaintext_ok=False)
+    enc = [n for n in os.listdir(e.out) if n.endswith(".tar.gz.enc")]
+    check("L-h: fixture — a legacy volume's encrypted 3.7 archive", rc == 0 and len(enc) == 1, o[-300:])
+    enc_path = os.path.join(e.base, "lh.tar.gz.enc")
+    shutil.copy(os.path.join(e.out, enc[0]), enc_path)
+    e.app("lhleg", [], running=False)
+    e.put("hostops_pre", OLD_IMAGE)
+    try:
+        rc, o = restore(e, enc_path, "lhleg", PE, args=("--verify",))
+    finally:
+        e.put("hostops_pre", None)
+    check("L-h: an old image (no passphrase-file) + a .tar.gz.enc → not refused for the passphrase file; "
+          "the restore test runs", rc == 0 and "older than these host scripts" not in o and "restore test OK" in o,
+          o[-400:])
+    kf = e.key_file("lh.key")
+    protected_volume(e, "lhprot", kf)
+    e.app("lhprot", ["WEBTERM_MASTER_KEY_FILE=" + kf], running=False)
+    rc, o = backup_run(e, "lhprot", PE)
+    wtbk_path = os.path.join(e.base, "lh.wtbk")
+    shutil.copy(newest(e), wtbk_path)
+    e.app("lhprot", ["WEBTERM_MASTER_KEY_FILE=" + kf], running=False)
+    e.put("hostops_pre", OLD_IMAGE)
+    try:
+        rc, o = restore(e, wtbk_path, "lhprot", PE, args=("--verify",))
+    finally:
+        e.put("hostops_pre", None)
+    check("L-h: the same old image + a .wtbk → refused (its container needs the passphrase)",
+          rc != 0 and "older than these host scripts" in o, o[-300:])
+
+
 # suita trecuse de 420 s (termenul per-suită din run-tests.sh) după testele de seturi: partea de
 # seturi rulează din host_backup_sets_test.py, cu acelaşi Env şi aceleaşi ajutoare
 SET_TESTS = ("test_sets", "test_h1", "test_h2", "test_m1r", "test_m2r", "test_m3r", "test_m4r",
-             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_ld", "test_le", "test_lg")
+             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_ld", "test_le", "test_lg", "test_lh")
 
 
 def main(only_sets=False):
@@ -2453,7 +2489,7 @@ def main(only_sets=False):
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_ld, test_le, test_lg):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_ld, test_le, test_lg, test_lh):
             if (t.__name__ in SET_TESTS) != only_sets:
                 continue
             if not want or t.__name__ in want:
