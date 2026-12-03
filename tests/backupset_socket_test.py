@@ -844,19 +844,24 @@ def g_scale():
         lay = backup.SetLayout(b"\x01" * 16, b"\x02" * 16)
         for i in range(n):
             g = i.to_bytes(16, "big")
-            lay.add(None, NS(g=NS(gen_id=g, phys_len=100 + i % 7), sha=hashlib.sha256(g).digest()))
+            lay.add(NS(sid="s"), NS(g=NS(gen_id=g, phys_len=100 + i % 7), sha=hashlib.sha256(g).digest()))
         lay.freeze()
         return lay
 
     def per_call(n):
         lay = layout_of(n)
-        srv = backup.ExternalServer(NS(check=lambda: None), lay)
+        srv = backup.ExternalServer(NS(check=lambda: None, _open_gen=lambda sid, bg: os.open(os.devnull, os.O_RDONLY)),
+                                    lay)
+        gens = lay.gens
         sp = ctlsock._Spool("x", -1, 0, "", None, snap=object(), layout=lay, server=srv,
                             entries=lay.entries(), gens=lay.gens)
         t = time.perf_counter()
         for k in range(200):
             srv.room()
             ctlsock._page(sp, lay.gens[(k * 37) % n].hex(), 256)
+            with contextlib.suppress(backup.SetServeError):
+                srv.read(gens[k], 0, 10)          # /dev/null: 0 octeți → „shrank"; contează costul pe apel
+        srv.close()
         return (time.perf_counter() - t) / 200
     small, big = per_call(1000), per_call(100000)
     check("external_bytes and one objects page: per-call cost at 100k entries ≈ at 1k (< 5× and < 2 ms)",
@@ -992,8 +997,13 @@ async def g_local(hk, root):
     check("T: a read past phys_len → its own refusal ('past the end'), not shortened", past and "past the end" in past,
           past)
     # T: un nucleu a cărui listă externă diferă de trecerea de verificare
+    # același număr și aceleași octeți (deci `set` identic): diferă doar SHA-256 al unei intrări
+    import copy as _copy
     other = backup.SetLayout(src._layout.set_id, src._layout.run_id)
-    for g, (p_, bg) in list(src._layout.external.items())[1:]:
+    for i, (g, (p_, bg)) in enumerate(src._layout.external.items()):
+        if i == 0:
+            bg = _copy.copy(bg)
+            bg.sha = bytes(32)
         other.add(p_, bg)
     other.freeze()
     try:
