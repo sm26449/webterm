@@ -925,7 +925,7 @@ async def g_l2(st, hk, path):
     print("== SetSource.release closes the socket even after a failed start ==")
     s = await asyncio.to_thread(raw_conn, path)
     await asyncio.to_thread(send, s, set_start())
-    a = await asyncio.to_thread(recv, s)          # ține slotul: următorul start → busy
+    await asyncio.to_thread(recv, s)              # ține slotul: următorul start → busy
     c = await asyncio.to_thread(ctlsock.Client, path)
     src = ctlsock.SetSource(c)
     try:
