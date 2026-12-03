@@ -385,14 +385,21 @@ def doubt():
     objs = set(objects_on_disk(c))
     r = run(c, [4, 5], keep=3)
     check("index din mijloc pierdut (gol) → îndoială, nimic șters",
-          r.doubts and any("gap" in d for d in r.doubts) and not r.deleted_indexes and objs <= set(objects_on_disk(c))
+          r.doubts and any("seq 2" in d for d in r.doubts) and not r.deleted_indexes and objs <= set(objects_on_disk(c))
           and names[0] in indexes(c), r.doubts)
     r = run(c, [5, 6], keep=3)
-    check("KEEP=3: golul încă în intervalul rulării de dinainte → tot îndoială (M1)",
-          any("gap" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
-    r = run(c, [6, 7], keep=3)
-    check("golul sub cel mai vechi index păstrat → îndoiala dispare, rotația și GC-ul reiau",
-          not r.doubts and r.retention == "ok" and r.gc == "ok" and len(indexes(c)) == 3, (r.doubts, indexes(c)))
+    check("KEEP=3: pierderea rămâne îndoială la rularea următoare (host health o ține, N1)",
+          any("seq 2" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
+    for g in ([6, 7], [7, 8]):
+        r = run(c, g, keep=3)
+    check("… și după alte nopți, mult sub fereastră: tot îndoială (doar --accept-loss)",
+          any("seq 2" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
+    r = run(c, [8, 9], keep=3, accept_loss=(2,))
+    check("--accept-loss 2 → îndoiala dispare, rotația și GC-ul reiau",
+          not r.doubts and r.retention == "ok" and r.gc == "ok" and len(indexes(c)) == 3
+          and any("acknowledged" in d for d in r.cleared_doubts), (r.doubts, indexes(c)))
+    r = run(c, [9, 10], keep=3)
+    check("… recunoașterea e durabilă: noaptea următoare fără îndoială", not r.doubts and r.retention == "ok", r.doubts)
     # pierderea celui mai vechi index
     c = fresh()
     for g in ([1, 2], [2, 3], [3, 4]):
@@ -401,9 +408,11 @@ def doubt():
     sd = os.path.join(root_of(c), cur_set(c)[0])
     os.unlink(os.path.join(sd, names[0]))
     r = run(c, [4, 5], keep=keep)
-    check("cel mai vechi index pierdut → nicio îndoială, restul neschimbat",
-          not r.doubts and r.retention == "ok" and r.gc == "ok" and names[1] in indexes(c) and not r.deleted_indexes,
+    check("cel mai vechi index pierdut (≥ podeaua din host health) → îndoială, nimic șters (N1)",
+          any("seq 2" in d for d in r.doubts) and names[1] in indexes(c) and not r.deleted_indexes,
           (r.doubts, r.deleted_indexes))
+    r = run(c, [5], keep=keep, accept_loss=(2,))
+    check("… --accept-loss 2 → reia", not r.doubts and r.retention == "ok", r.doubts)
     # antet de index stricat
     for what, off in (("antetul", 10), ("MAC-ul antetului", 60), ("chunk-ul directorului", 100)):
         c = fresh()
@@ -1146,10 +1155,13 @@ def m1_strict_clearing():
     os.unlink(os.path.join(sd, names[1]))
     r = run(c, [4, 5], keep=2)
     check("KEEP=2, cel din mijloc pierdut → îndoială în rularea care îl descoperă",
-          any("gap" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
+          any("seq 2" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
     r = run(c, [5, 6], keep=2)
-    check("  … stinsă la rularea următoare (ar fi fost rotit de rularea de dinainte) și raportată",
-          not r.doubts and r.retention == "ok" and any("gap" in d for d in r.cleared_doubts), (r.doubts, r.cleared_doubts))
+    check("  … și la rularea următoare (N1: durabilă până la --accept-loss)",
+          any("seq 2" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
+    r = run(c, [6], keep=2, accept_loss=(2,))
+    check("  … --accept-loss 2: stinsă și raportată", not r.doubts and r.retention == "ok"
+          and any("seq 2" in d and "acknowledged" in d for d in r.cleared_doubts), (r.doubts, r.cleared_doubts))
     # dovada host health nu se stinge singură
     c = fresh()
     for g in ([1], [2], [3]):
@@ -1433,8 +1445,37 @@ def l6_contract():
               r.result == "refused" and "set-owner" in r.reason and indexes(c) == before, r.reason)
 
 
+def n1_durable_loss():
+    print("pierderea e durabilă peste nopți: podeaua și seq-urile pierdute din host health (re-review N1)")
+    for keep in (1, 2, 3):
+        c = fresh()
+        for g in ([1, 2], [2, 3], [3, 4]):
+            run(c, g, keep=3)
+        sd = os.path.join(root_of(c), cur_set(c)[0])
+        for n in indexes(c):
+            os.unlink(os.path.join(sd, n))
+        objs = set(objects_on_disk(c))
+        rs = [run(c, [9 + k], keep=keep) for k in range(4)]
+        check("KEEP=%d, toate indexurile pierdute: 4 nopți la rând îndoială, niciun obiect vechi șters" % keep,
+              all(r.result == "committed" and r.doubts and r.gc == "skipped: doubt" and not r.deleted_indexes
+                  for r in rs) and objs <= set(objects_on_disk(c)), [(r.doubts, r.deleted_objects) for r in rs])
+        r = run(c, [13], keep=keep, accept_loss=(1, 2, 3))
+        check("  … --accept-loss 1 2 3 → reia (rotație, GC)", not r.doubts and r.gc == "ok" and len(indexes(c)) == keep,
+              (r.doubts, indexes(c)))
+    # evidența versiunea 1 (listă) se citește încă
+    c = fresh()
+    run(c, [1])
+    n, sk = cur_set(c)
+    import json
+    with open(ev(c).path, "w") as f:
+        json.dump({sk.set_id.hex(): [1, indexes(c)[0][17:49], time.time()]}, f)
+    r = run(c, [1, 2])
+    check("evidență v1 ([seq, run, when]) citită: commit, podeaua scrisă în v2", r.result == "committed"
+          and not r.doubts and ev(c).state(sk.set_id)[0] == 1, (r.reason, r.doubts))
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss]
 
 
 def main():

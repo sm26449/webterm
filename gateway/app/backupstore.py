@@ -132,9 +132,14 @@ class Ops:
 # ── dovada independentă (starea host health, în afara directorului de backup) ──
 
 class Evidence:
-    """Host health's per-set record (§12.10.2 "Trust boundaries"): the last committed (seq, run_id)
-    of each set. Phase 5 stores it in host health's state; this file-backed one is the reference
-    implementation (temp + fsync + rename + fsync of its directory: it lives outside the set)."""
+    """Host health's per-set record (§12.10.2 "Trust boundaries"), independent of the set's files:
+    the last committed (seq, run_id) and its time, the **floor** (the oldest seq retention keeps
+    after its last successful rotation) and the seqs found lost (`lost`) or acknowledged by the
+    operator (`acked`). Phase 5 stores it in host health's state; this file-backed one is the
+    reference implementation (temp + fsync + rename + fsync of its directory: outside the set).
+
+    Format per set: version 2 = {"v": 2, "seq", "run", "when", "floor", "lost", "acked"}; the
+    version-1 list [seq, run_id hex, epoch] is still read (floor unknown, nothing lost)."""
 
     def __init__(self, path):
         self.path = path
@@ -153,25 +158,45 @@ class Evidence:
         v = self._load().get(set_id.hex())
         if v is None:
             return None
-        if type(v) is not list or len(v) != 3:
+        if type(v) is list:                             # versiunea 1
+            if len(v) != 3:
+                raise ValueError("evidence: bad record")
+            v = {"v": 2, "seq": v[0], "run": v[1], "when": v[2], "floor": None, "lost": [], "acked": []}
+        if type(v) is not dict or v.get("v") != 2:
+            raise ValueError("evidence: unknown record version")
+        seq, when, floor = v.get("seq"), v.get("when"), v.get("floor")
+        if seq is not None and (type(seq) is not int or not 1 <= seq < bs.MAX_SEQ
+                                or type(when) not in (int, float)):
             raise ValueError("evidence: bad record")
-        seq, run, when = v
-        if type(seq) is not int or not 1 <= seq < bs.MAX_SEQ or type(when) not in (int, float):
-            raise ValueError("evidence: bad record")
-        return seq, bytes.fromhex(run), float(when)
+        if floor is not None and (type(floor) is not int or not 1 <= floor < bs.MAX_SEQ):
+            raise ValueError("evidence: bad floor")
+        for k in ("lost", "acked"):
+            if type(v.get(k)) is not list or any(type(q) is not int or q < 1 for q in v[k]):
+                raise ValueError("evidence: bad %s" % k)
+        return v
 
     def last(self, set_id):
         e = self._entry(set_id)
-        return None if e is None else e[:2]
+        return None if e is None or e["seq"] is None else (e["seq"], bytes.fromhex(e["run"]))
 
     def committed_at(self, set_id):
-        """UTC epoch seconds of the set's last recorded commit, or None (L2: retire_set)."""
+        """UTC epoch seconds of the set's last recorded commit, or None (retire_set)."""
         e = self._entry(set_id)
-        return None if e is None else e[2]
+        return None if e is None or e["seq"] is None else float(e["when"])
 
-    def record(self, set_id, seq, run_id):
+    def state(self, set_id):
+        """→ (floor | None, lost set, acked set)."""
+        e = self._entry(set_id)
+        if e is None:
+            return None, set(), set()
+        return e["floor"], set(e["lost"]), set(e["acked"])
+
+    def _put(self, set_id, **kw):
         doc = self._load()
-        doc[set_id.hex()] = [seq, run_id.hex(), time.time()]
+        e = self._entry(set_id) or {"v": 2, "seq": None, "run": None, "when": None, "floor": None, "lost": [],
+                                    "acked": []}
+        e.update(kw)
+        doc[set_id.hex()] = e
         d = os.path.dirname(os.path.abspath(self.path))
         tmp = self.path + ".tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -186,6 +211,13 @@ class Evidence:
             os.fsync(dfd)
         finally:
             os.close(dfd)
+
+    def record(self, set_id, seq, run_id):
+        self._put(set_id, seq=seq, run=run_id.hex(), when=time.time())
+
+    def set_state(self, set_id, *, floor, lost, acked):
+        """N1: durable before any deletion that relies on it."""
+        self._put(set_id, floor=floor, lost=sorted(lost), acked=sorted(acked))
 
 
 @dataclass
@@ -549,7 +581,7 @@ def _read_roots(set_fd, passphrase, sk, idx, keep_dirs=None):
             os.close(fd)
 
 
-def _doubts(idx, lasts, accept_loss, clear_below, kept, pinned_extra=()):
+def _doubts(idx, lasts, accept_loss, clear_below, kept, pinned_extra=(), floor_known=False):
     """Retention step 1 → (doubts, cleared), each a list of (seq, why).
 
     `lasts` = host health's last committed (seq, run_id) as read before this run and now (the run's
@@ -566,7 +598,8 @@ def _doubts(idx, lasts, accept_loss, clear_below, kept, pinned_extra=()):
             out.append((i.seq, "index %s unreadable (%s)" % (i.name, i.why), any(i is k for k in kept)))
     seqs = [i.seq for i in idx]
     out += [(q, "two indexes with seq %d" % q, False) for q in sorted({q for q in seqs if seqs.count(q) > 1})]
-    if idx:
+    if idx and not floor_known:
+        # fără podeaua din host health: doar golurile dintre indexurile prezente (stinse sub interval)
         lo, hi = min(seqs), max(seqs)
         out += [(q, "index seq %d missing (gap)" % q, False) for q in range(lo, hi + 1) if q not in present]
     for last in lasts:
@@ -1228,9 +1261,26 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
         kept = [kg] + kept
         report.kept_known_good = (kg.seq, kg.run_id)
     _read_roots(st.set_fd, st.passphrase, sk, idx, keep_dirs=kept)
-    doubts, cleared = _doubts(ordered, [prior, last], set(accept_loss), clear_below, kept, pinned)
+    # N1: podeaua din host health face pierderea durabilă: orice seq lipsă din [podea, cel mai nou]
+    # (și orice seq găsit pierdut înainte) e o îndoială fixată până la --accept-loss, de la o rulare la alta
+    floor, lost, acked = evidence.state(report.set_id)
+    present = set(i.seq for i in idx)
+    newest = max([q for q in present] + [x[0] for x in (prior, last) if x is not None] + [0])
+    missing = set(q for q in range(floor, newest + 1) if q not in present) if floor is not None else set()
+    known_lost = (missing | lost) - acked
+    now_acked = known_lost & set(accept_loss)
+    known_lost -= now_acked
+    if known_lost != lost or now_acked:
+        try:
+            evidence.set_state(report.set_id, floor=floor, lost=known_lost, acked=acked | now_acked)
+        except Exception as e:  # noqa: BLE001
+            pinned.append((0, "cannot record the lost seqs in host health (%s)" % e))
+    pinned += [(q, "index seq %d is missing (host health: kept from seq %s on)" % (q, floor)) for q in sorted(known_lost)]
+    report.cleared_doubts += ["index seq %d missing — acknowledged" % q for q in sorted(now_acked)]
+    doubts, cleared = _doubts(ordered, [prior, last], set(accept_loss), clear_below, kept, pinned,
+                              floor_known=floor is not None)
     report.doubts = [w for _, w in doubts]
-    report.cleared_doubts = [w for _, w in cleared]
+    report.cleared_doubts += [w for _, w in cleared]
     if doubts:
         report.retention = "held: doubt"
         report.gc = "skipped: doubt"
@@ -1239,6 +1289,12 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
     _verify_lock(st, report)
     try:
         if rotate:
+            # N1: podeaua nouă (începutul ferestrei KEEP, fără known-good) e durabilă ÎNAINTEA oricărei
+            # ștergeri: un crash la mijloc lasă indexuri vechi sub podea, niciodată un gol deasupra ei
+            new_floor = ordered[-keep:][0].seq if ordered else None
+            if new_floor is not None and new_floor != floor:
+                evidence.set_state(report.set_id, floor=new_floor, lost=set(q for q in known_lost if q >= new_floor),
+                                   acked=set(q for q in acked | now_acked if q >= new_floor))
             for i in ordered:
                 if any(i is k for k in kept):
                     continue
@@ -1251,7 +1307,7 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
                 st.ops.fsync(st.set_fd, "rotate")
                 report.deleted_indexes.append(i.name)
         report.retention = "ok"
-    except OSError as e:
+    except Exception as e:  # noqa: BLE001
         report.retention = "held: %s" % e
         report.gc = "skipped: rotation not durable"
         return
