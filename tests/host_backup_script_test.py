@@ -2293,7 +2293,9 @@ def test_lb(e):
     X = {"WEBTERM_VOLUME": "lbv", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": os.path.join(base, "out"),
          "WEBTERM_BACKUP_STATE_DIR": os.path.join(base, "state"), "WEBTERM_BACKUP_LAYOUT": "set"}
     try:
-        for api, want in (("1.47", "subpath"), ("1.44", "bind"), (None, "bind")):
+        # „CLIENT SERVER", ca `docker version --format '{{.Client.APIVersion}} {{.Server.APIVersion}}'`
+        for api, want in (("1.47 1.47", "subpath"), ("1.44 1.44", "bind"), (None, "bind"),
+                          ("1.43 1.47", "bind"), ("1.47 1.44", "bind"), ("1.47", "bind")):
             e.put("docker_api", api)
             rc, o = e.run("backup.sh", extra=X)
             line = [c for c in e.calls().splitlines() if "set-backup" in c][-1:] or [""]

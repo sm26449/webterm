@@ -461,19 +461,25 @@ has_cap() { printf '%s\n' "$CAPS" | grep -qx "$1: 1"; }
 CTL_ARGS=()
 SUBPATH_OK=""
 ctl_mount() {   # → CTL_ARGS: only DATA_DIR/.ctl, read-only; 1 when it cannot be mounted alone
-  local mp api
+  local mp api ca sa extra v
   mp=$(docker volume inspect --format '{{.Mountpoint}}' "$VOLUME" 2>/dev/null) || return 1
   [ -n "$mp" ] && [ -d "$mp/.ctl" ] && [ ! -L "$mp/.ctl" ] || return 1
   # L-b (verificarea fazei 5): cu Docker ≥ 26 (API ≥ 1.45) montăm .ctl ca subcale a volumului — daemonul
   # o rezolvă înăuntrul volumului, deci un nume schimbat între verificare și montare nu iese din el.
   # Altfel bind-ul căii de pe host (reziduul: rămâne verificarea scriitorului, L3). Întrebat o dată.
   if [ -z "$SUBPATH_OK" ]; then
-    SUBPATH_OK=0
-    api=$(docker version --format '{{.Server.APIVersion}}' 2>/dev/null) || api=""
-    case "$api" in
-      1.*) [ "${api#1.}" -ge 45 ] 2>/dev/null && SUBPATH_OK=1 ;;
-      [2-9]*) SUBPATH_OK=1 ;;
-    esac
+    # L-f: AMBELE capete — un CLI < 26 nu știe `volume-subpath` chiar dacă daemonul e nou
+    SUBPATH_OK=1
+    api=$(docker version --format '{{.Client.APIVersion}} {{.Server.APIVersion}}' 2>/dev/null) || api=""
+    read -r ca sa extra <<<"$api"
+    { [ -n "$ca" ] && [ -n "$sa" ] && [ -z "$extra" ]; } || SUBPATH_OK=0
+    for v in "$ca" "$sa"; do
+      case "$v" in
+        1.*) [ "${v#1.}" -ge 45 ] 2>/dev/null || SUBPATH_OK=0 ;;
+        [2-9].*) ;;
+        *) SUBPATH_OK=0 ;;
+      esac
+    done
   fi
   if [ "$SUBPATH_OK" = 1 ]; then
     CTL_ARGS=(--mount "type=volume,source=$VOLUME,volume-subpath=.ctl,target=/data/.ctl,readonly")
