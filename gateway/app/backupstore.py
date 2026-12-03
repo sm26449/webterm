@@ -56,7 +56,12 @@ PAGE = 256                              # snapshot.objects: limit 1–256
 META_BYTES = 1 << 20                    # admiterea: 1 MiB de metadate peste fișiere
 DIR_BYTES = 4096                        # un director nou (SET-ul și directoarele unui set nou)
 INODE_SLACK = 16
-HOLD_MS = 600 * 1000                    # BACKUP_HOLD_SECS al gateway-ului: plafonul lui deadline_ms                # trecerea întregului set: > 8 zile = întârziată
+HOLD_MS = 600 * 1000
+# B: plafoane pentru ce vine din nume de fișiere sau din host health — nimic nu enumeră sau stochează
+# un interval de seq nemărginit
+SEQ_SPAN_MAX = 4096                     # [podea, cel mai nou] mai lat = „implausible”, o singură îndoială
+EVIDENCE_MAX = 1 << 20                  # Evidence nu scrie niciodată mai mult decât citește
+MAX_LOST_RANGES = 64                    # `lost` / `acked` ca intervale, numărul lor mărginit                    # BACKUP_HOLD_SECS al gateway-ului: plafonul lui deadline_ms                # trecerea întregului set: > 8 zile = întârziată
 NEW_FILE_MODE = 0o600
 NEW_DIR_MODE = 0o700
 
@@ -139,8 +144,10 @@ class Evidence:
     operator (`acked`). Phase 5 stores it in host health's state; this file-backed one is the
     reference implementation (temp + fsync + rename + fsync of its directory: outside the set).
 
-    Format per set: version 2 = {"v": 2, "seq", "run", "when", "floor", "lost", "acked"}; the
-    version-1 list [seq, run_id hex, epoch] is still read (floor unknown, nothing lost)."""
+    Format per set: version 3 = {"v": 3, "seq", "run", "when", "floor", "lost", "acked"}, `lost` and
+    `acked` as at most MAX_LOST_RANGES [first, last] ranges (B); version 2 (the same with lists of
+    seqs) and the version-1 list [seq, run_id hex, epoch] are still read. The file never exceeds
+    EVIDENCE_MAX: a write that would is refused, a larger file is refused as such."""
 
     def __init__(self, path):
         self.path = path
@@ -148,9 +155,12 @@ class Evidence:
     def _load(self):
         try:
             with open(self.path, "rb") as f:
-                doc = json.loads(f.read(1 << 20) or b"{}")
+                raw = f.read(EVIDENCE_MAX + 1)
         except FileNotFoundError:
             return {}
+        if len(raw) > EVIDENCE_MAX:
+            raise ValueError("evidence: file too large (> %d bytes)" % EVIDENCE_MAX)
+        doc = json.loads(raw or b"{}")
         if type(doc) is not dict:
             raise ValueError("evidence: not an object")
         return doc
@@ -162,8 +172,13 @@ class Evidence:
         if type(v) is list:                             # versiunea 1
             if len(v) != 3:
                 raise ValueError("evidence: bad record")
-            v = {"v": 2, "seq": v[0], "run": v[1], "when": v[2], "floor": None, "lost": [], "acked": []}
-        if type(v) is not dict or v.get("v") != 2:
+            v = {"v": 3, "seq": v[0], "run": v[1], "when": v[2], "floor": None, "lost": [], "acked": []}
+        if type(v) is dict and v.get("v") == 2:         # versiunea 2: liste de seq
+            for k in ("lost", "acked"):
+                if type(v.get(k)) is not list or any(type(q) is not int or q < 1 for q in v[k]):
+                    raise ValueError("evidence: bad %s" % k)
+            v = dict(v, v=3, lost=_to_ranges(v["lost"]), acked=_to_ranges(v["acked"]))
+        if type(v) is not dict or v.get("v") != 3:
             raise ValueError("evidence: unknown record version")
         seq, when, floor = v.get("seq"), v.get("when"), v.get("floor")
         if seq is not None and (type(seq) is not int or not 1 <= seq < bs.MAX_SEQ
@@ -172,7 +187,10 @@ class Evidence:
         if floor is not None and (type(floor) is not int or not 1 <= floor < bs.MAX_SEQ):
             raise ValueError("evidence: bad floor")
         for k in ("lost", "acked"):
-            if type(v.get(k)) is not list or any(type(q) is not int or q < 1 for q in v[k]):
+            rs = v.get(k)
+            if (type(rs) is not list or len(rs) > MAX_LOST_RANGES
+                    or any(type(r) is not list or len(r) != 2 or any(type(q) is not int for q in r)
+                           or not 1 <= r[0] <= r[1] or r[1] - r[0] > SEQ_SPAN_MAX for r in rs)):
                 raise ValueError("evidence: bad %s" % k)
         return v
 
@@ -190,19 +208,23 @@ class Evidence:
         e = self._entry(set_id)
         if e is None:
             return None, set(), set()
-        return e["floor"], set(e["lost"]), set(e["acked"])
+        return e["floor"], _from_ranges(e["lost"]), _from_ranges(e["acked"])
 
     def _put(self, set_id, **kw):
         doc = self._load()
-        e = self._entry(set_id) or {"v": 2, "seq": None, "run": None, "when": None, "floor": None, "lost": [],
+        e = self._entry(set_id) or {"v": 3, "seq": None, "run": None, "when": None, "floor": None, "lost": [],
                                     "acked": []}
         e.update(kw)
+        e["v"] = 3
         doc[set_id.hex()] = e
+        data = json.dumps(doc, sort_keys=True).encode()
+        if len(data) > EVIDENCE_MAX:
+            raise ValueError("evidence: record too large (%d bytes, limit %d)" % (len(data), EVIDENCE_MAX))
         d = os.path.dirname(os.path.abspath(self.path))
         tmp = self.path + ".tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
-            os.write(fd, json.dumps(doc, sort_keys=True).encode())
+            os.write(fd, data)
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -218,7 +240,24 @@ class Evidence:
 
     def set_state(self, set_id, *, floor, lost, acked):
         """N1: durable before any deletion that relies on it."""
-        self._put(set_id, floor=floor, lost=sorted(lost), acked=sorted(acked))
+        lr, ar = _to_ranges(lost), _to_ranges(acked)
+        if len(lr) > MAX_LOST_RANGES or len(ar) > MAX_LOST_RANGES:
+            raise ValueError("evidence: more than %d lost / acknowledged ranges" % MAX_LOST_RANGES)
+        self._put(set_id, floor=floor, lost=lr, acked=ar)
+
+
+def _to_ranges(seqs):
+    out = []
+    for q in sorted(set(seqs)):
+        if out and q == out[-1][1] + 1:
+            out[-1][1] = q
+        else:
+            out.append([q, q])
+    return out
+
+
+def _from_ranges(rs):
+    return set(q for a, b in rs for q in range(a, b + 1))
 
 
 @dataclass
@@ -604,10 +643,16 @@ def _doubts(idx, lasts, accept_loss, clear_below, kept, pinned_extra=(), floor_k
             out.append((i.seq, "index %s unreadable (%s)" % (i.name, i.why), any(i is k for k in kept), named))
     seqs = [i.seq for i in idx]
     out += [(q, "two indexes with seq %d" % q, False, None) for q in sorted({q for q in seqs if seqs.count(q) > 1})]
-    if idx and not floor_known:
-        # fără podeaua din host health: doar golurile dintre indexurile prezente (stinse sub interval)
-        lo, hi = min(seqs), max(seqs)
-        out += [(q, "index seq %d missing (gap)" % q, False, None) for q in range(lo, hi + 1) if q not in present]
+    ok_seqs = [i.seq for i in idx if i.ok]
+    if ok_seqs and not floor_known:
+        # fără podeaua din host health: doar golurile dintre indexurile LIZIBILE (stinse sub interval);
+        # un interval implauzibil e o singură îndoială fixată, fără enumerare (B)
+        lo, hi = min(ok_seqs), max(ok_seqs)
+        if hi - lo > SEQ_SPAN_MAX:
+            out.append((0, "seq range implausible (%d to %d): nothing enumerated" % (lo, hi), True, None))
+        else:
+            out += [(q, "index seq %d missing (gap)" % q, False, None) for q in range(lo, hi + 1)
+                    if q not in present]
     for last in lasts:
         if last is None:
             continue
@@ -889,7 +934,15 @@ def _write_steps(st, source, release, report, *, keep, evidence, verify_state, d
                           "as the set's owner" % (cur.name, owner, os.geteuid()))
         idx = _set_names(st.set_fd, report, cur.name)
         last = evidence.last(set_id)
-    top = max([i.seq for i in idx] + [last[0] if last else 0])
+    # B: seq-ul următor = 1 + max(host health, cel mai nou index LIZIBIL): numele de deasupra dovezii
+    # se citesc (de sus în jos) până la primul lizibil; un nume plantat nu mută seq-ul
+    top = last[0] if last else 0
+    above = sorted((i for i in idx if i.seq > top), key=lambda i: (i.seq, i.run_id), reverse=True)
+    for i in above:
+        _read_roots(st.set_fd, st.passphrase, sk, [i], keep_dirs=())
+        if i.ok:
+            top = i.seq
+            break
     seq = top + 1
     if seq >= bs.MAX_SEQ:
         raise Refused("seq exhausted in this set: retire it (--retire-set) to start a new one")
@@ -1271,9 +1324,18 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
     # N1: podeaua din host health face pierderea durabilă: orice seq lipsă din [podea, cel mai nou]
     # (și orice seq găsit pierdut înainte) e o îndoială fixată până la --accept-loss, de la o rulare la alta
     floor, lost, acked = evidence.state(report.set_id)
-    present = set(i.seq for i in idx)
-    newest = max([q for q in present] + [x[0] for x in (prior, last) if x is not None] + [0])
-    missing = set(q for q in range(floor, newest + 1) if q not in present) if floor is not None else set()
+    names_present = set(i.seq for i in idx)
+    # B: doar indexurile LIZIBILE (și host health) dau „cel mai nou”: un nume plantat nu întinde intervalul
+    newest = max([i.seq for i in idx if i.ok] + [x[0] for x in (prior, last) if x is not None] + [0])
+    if floor is not None and newest - floor > SEQ_SPAN_MAX:
+        # seq 0: niciun --accept-loss nu o stinge; se repară dovada din host health sau setul
+        pinned.append((0, "seq range implausible: host health keeps from seq %d, the newest is %d "
+                              "(more than %d apart): nothing enumerated, nothing deleted" % (floor, newest, SEQ_SPAN_MAX)))
+        missing = set()
+    elif floor is not None:
+        missing = set(q for q in range(floor, newest + 1) if q not in names_present)
+    else:
+        missing = set()
     known_lost = (missing | lost) - acked
     now_acked = known_lost & set(accept_loss)
     known_lost -= now_acked

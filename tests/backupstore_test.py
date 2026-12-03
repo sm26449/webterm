@@ -1609,8 +1609,72 @@ def a_floor_monotone():
               (res, floors))
 
 
+def b_bounded_seqs():
+    print("intervalul de seq mărginit; un nume ilizibil nu mută seq-ul (round 2, B)")
+    for q in (200000, 900000000000):
+        c = fresh()
+        run(c, [1], keep=2)
+        run(c, [2], keep=2)
+        sd = os.path.join(root_of(c), cur_set(c)[0])
+        planted = os.path.join(sd, "idx-%012d-%s.wtbi" % (q, "ab" * 16))
+        with open(planted, "wb") as f:
+            f.write(b"junk")
+        t = time.time()
+        r1 = run(c, [3], keep=2)
+        dt = time.time() - t
+        size = os.path.getsize(ev(c).path)
+        os.unlink(planted)
+        rs = [run(c, [3 + k], keep=2) for k in range(1, 4)]
+        check("nume ilizibil cu seq %d: seq-ul următor 3, puține îndoieli, evidență mică, < 10 s; după ștergerea "
+              "lui, 3 nopți normale" % q,
+              r1.result == "committed" and r1.seq == 3 and 0 < len(r1.doubts) <= 4 and size < 4096 and dt < 10
+              and all(r.result == "committed" and not r.doubts and r.retention == "ok" for r in rs)
+              and [r.seq for r in rs] == [4, 5, 6],
+              (r1.seq, len(r1.doubts), size, round(dt, 1), [(r.result, r.reason[:60], r.doubts[:1]) for r in rs]))
+    # host health spune un seq enorm: o singură îndoială „implausible”, nicio enumerare
+    c = fresh()
+    r1 = run(c, [1], keep=2)
+    run(c, [2], keep=2)
+    ev(c).record(r1.set_id, 900000000000, b"\x07" * 16)
+    t = time.time()
+    r = run(c, [3], keep=2)
+    check("host health cu seq 9e11 → o îndoială „implausible”, fără enumerare, rapid",
+          r.result == "committed" and len(r.doubts) <= 3 and any("implausible" in d for d in r.doubts)
+          and time.time() - t < 10 and os.path.getsize(ev(c).path) < 4096, (r.doubts[:3], os.path.getsize(ev(c).path)))
+    # pierderile se țin ca intervale
+    c = fresh()
+    for g in range(1, 12):
+        run(c, [g], keep=12)
+    sd = os.path.join(root_of(c), cur_set(c)[0])
+    for n in indexes(c)[1:10]:
+        os.unlink(os.path.join(sd, n))
+    for k in range(3):
+        r = run(c, [20 + k], keep=3)
+    import json
+    with open(ev(c).path) as f:
+        rec = list(json.load(f).values())[0]
+    check("9 indexuri pierdute → `lost` stocat ca un interval [2, 10], 3 nopți la rând îndoială",
+          rec.get("v") == 3 and rec["lost"] == [[2, 10]] and r.doubts, (rec.get("v"), rec.get("lost"), r.doubts[:2]))
+    # evidența nu poate trece de limita ei de citire
+    e = st.Evidence(os.path.join(c, "health", "big.json"))
+    try:
+        e._put(b"\x01" * 16, seq=1, run="00" * 16, when=1.0, pad="x" * (st.EVIDENCE_MAX + 10))
+        res = "written"
+    except ValueError as x:
+        res = str(x)
+    check("Evidence refuză să scrie peste limita pe care o citește", "too large" in res and not os.path.exists(e.path), res)
+    with open(e.path, "w") as f:
+        f.write("{" + " " * (st.EVIDENCE_MAX + 5) + "}")
+    try:
+        e.last(b"\x01" * 16)
+        res = "read"
+    except ValueError as x:
+        res = str(x)
+    check("… și un fișier mai mare decât limita e refuzat ca atare (nu un JSON tăiat)", "too large" in res, res)
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs, n5_window_needs_name, a_floor_monotone]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs, n5_window_needs_name, a_floor_monotone, b_bounded_seqs]
 
 
 def main():
