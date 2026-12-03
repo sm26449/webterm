@@ -27,9 +27,20 @@ the host backup is refused (hostops), never a direct read.
   before the first await and released only when the worker has really finished.
 * **Disconnect**: the worker owns a submitted snapshot (cancel flag, unlinks its spool on exit); the
   connection's ready spools are unlinked with it. Nothing is kept for a later connection.
+* **Backup sets** (§12.10.2, `layout: "set"` on `snapshot.start`, with `set_id` and `run_id` hex32;
+  a request without `layout` is the protocol above byte for byte): the spool holds the set core
+  (`wts-content-3`, verified under the MK with its external list = the verify pass's) and the ready
+  spool record OWNS the snapshot (pins): freed exactly once on `snapshot.release`, disconnect, the
+  janitor's expiry, a deadline miss, an error, or a worker that finishes after its connection left.
+  One immutable deadline (step-1 start + the hold budget) bounds the verify, every frame write and
+  every read. `snapshot.objects {snap, after, limit 1–256}` pages the external list (answer ≤ 64 KiB);
+  `snapshot.object {snap, gen, offset, length}` serves one external generation by the rules of
+  `backup.ExternalServer` (one open object, sequential reads, re-hashed, `changed` aborts the run).
 """
 import asyncio
+import bisect
 import contextlib
+import re
 import hashlib
 import json
 import logging
@@ -66,11 +77,19 @@ OPS = {
     "snapshot.start": frozenset({"profile", "recordings"}),
     "snapshot.read": frozenset({"snap", "offset", "length"}),
     "snapshot.release": frozenset({"snap"}),
+    "snapshot.objects": frozenset({"snap", "after", "limit"}),
+    "snapshot.object": frozenset({"snap", "gen", "offset", "length"}),
 }
+# chei opționale, toate deodată sau niciuna (fără ele: protocolul de dinainte, octet cu octet)
+OPTIONAL = {"snapshot.start": frozenset({"layout", "set_id", "run_id"})}
+ANSWER_MAX = 64 * 1024                  # un răspuns JSON (snapshot.objects), nu un cadru de date
+PAGE_MAX = 256
+SET_HOLD_SECS = backup.txstore.BACKUP_HOLD_SECS     # termenul unui snapshot de set (testele îl scurtează)
 _BASE_KEYS = frozenset({"v", "op", "id"})
 _SNAP_RE_LEN = 32
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _PEERCRED = struct.Struct("3i")
+_HEX32 = re.compile(r"[0-9a-f]{32}")
 
 
 class _Proto(Exception):
@@ -86,6 +105,11 @@ class _Spool:
     conn: object
     created: float = field(default_factory=time.monotonic)
     last_read: float = field(default_factory=time.monotonic)
+    snap: object = None                 # layout set: BackupSnapshot-ul deținut de spool (pin-uri)
+    layout: object = None
+    server: object = None
+    entries: list = None                # [(gen, sha, len)] sortat, pentru paginare
+    busy: bool = False                  # o citire în thread: janitor-ul nu închide fd-urile de sub ea
 
 
 @dataclass
@@ -101,6 +125,8 @@ class _State:
     uid: int = None
     # teste: injectează un worker (fileobj, include, cancel) → None
     worker: object = None
+    # teste: worker de set (fileobj, layout, include, cancel) → BackupSnapshot
+    set_worker: object = None
     clock: object = time.monotonic
 
 
@@ -256,9 +282,23 @@ def _unlink_spool(name):
 
 def _drop(sp):
     _s.spools.pop(sp.name, None)
+    _free_holder(sp)
     with contextlib.suppress(OSError):
         os.close(sp.fd)
     _unlink_spool(sp.name)
+
+
+def _free_holder(sp):
+    """§12.10.2: the set snapshot (open object fd, pins) is freed exactly once, whoever gets here first."""
+    snap, sp.snap = sp.snap, None
+    if sp.server is not None:
+        sp.server.close()
+    if snap is not None:
+        snap.release()
+
+
+def _remaining(sp):
+    return None if sp.snap is None else backup.snapshot_remaining(sp.snap)
 
 
 def expire_spools():
@@ -266,7 +306,12 @@ def expire_spools():
     now = _s.clock()
     n = 0
     for sp in list(_s.spools.values()):
-        if now - sp.created > SPOOL_LIFE_SECS or now - sp.last_read > SPOOL_IDLE_SECS:
+        if sp.busy:
+            # o citire e în curs într-un thread: închiderea fd-ului de sub pread l-ar putea face să
+            # citească alt fișier (numărul refolosit); termenul îl oprește oricum în citire (snap.check)
+            continue
+        left = _remaining(sp)
+        if now - sp.created > SPOOL_LIFE_SECS or now - sp.last_read > SPOOL_IDLE_SECS or (left is not None and left <= 0):
             log.warning("backup spool %s expired unread — removed", sp.name[:8])
             _drop(sp)
             n += 1
@@ -299,6 +344,36 @@ def _estimate():
 def _fs_size(dir_fd):
     st = os.fstatvfs(dir_fd)
     return st.f_blocks * st.f_frsize
+
+
+def _set_worker(fd, name, include, cancel, spool_fd, layout):
+    """Layout `set`: the core into the spool, verified under the MK against the verify pass's
+    external list, all under the snapshot's deadline. → (size, sha256 hex, unpacked, snapshot);
+    the snapshot is the caller's from here. On any failure: snapshot released, spool unlinked."""
+    ok = False
+    snap = None
+    try:
+        budget = backup.write_budget(max(backup.HEADROOM_MIN, _fs_size(spool_fd) // backup.HEADROOM_DIV))
+        with budget, os.fdopen(os.dup(fd), "w+b") as f:
+            if _s.set_worker is not None:
+                snap = _s.set_worker(f, layout, include, cancel)
+            else:
+                snap = backup.spool_set_snapshot(f, layout, include, cancel)
+            if cancel.is_set():
+                raise backup.SnapshotBusy("cancelled")
+            size, sha, unpacked = backup.verify_spool(f, layout=layout, check=snap.check)
+        if cancel.is_set():
+            raise backup.SnapshotBusy("cancelled")
+        ok = True
+        return size, sha, unpacked, snap
+    finally:
+        if not ok:
+            if snap is not None:
+                snap.release()
+            with contextlib.suppress(OSError):
+                os.close(fd)
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=spool_fd)
 
 
 def _worker(fd, name, include, cancel, spool_fd):
@@ -336,10 +411,17 @@ def _frame(payload: bytes) -> bytes:
     return struct.pack(">I", len(payload)) + payload
 
 
-async def _send(writer, obj=None, raw=None):
+async def _send(writer, obj=None, raw=None, sp=None):
     data = _frame(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode() if raw is None else raw)
+    timeout = WRITE_SECS
+    if sp is not None and sp.snap is not None:
+        # §12.10.2: fiecare cadru al unui snapshot de set, mărginit și de termenul lui
+        left = _remaining(sp)
+        if left <= 0:
+            raise asyncio.TimeoutError()
+        timeout = min(WRITE_SECS, left)
     writer.write(data)
-    await asyncio.wait_for(writer.drain(), WRITE_SECS)
+    await asyncio.wait_for(writer.drain(), timeout)
 
 
 async def _read_request(reader, timeout):
@@ -362,7 +444,10 @@ async def _read_request(reader, timeout):
         raise _Proto("invalid json") from None
     if type(req) is not dict or req.get("v") != VERSION or req.get("op") not in OPS:
         raise _Proto("version or op")
-    if set(req) - _BASE_KEYS - OPS[req["op"]] or not OPS[req["op"]] <= set(req) or "id" not in req:
+    opt = OPTIONAL.get(req["op"], frozenset())
+    if set(req) - _BASE_KEYS - OPS[req["op"]] - opt or not OPS[req["op"]] <= set(req) or "id" not in req:
+        raise _Proto("keys")
+    if opt & set(req) and not opt <= set(req):
         raise _Proto("keys")
     if type(req["id"]) not in (int, str) or (type(req["id"]) is str and len(req["id"]) > 64):
         raise _Proto("id")
@@ -419,6 +504,12 @@ async def _handle(reader, writer):
             elif op == "snapshot.read":
                 if not await _op_read(req, writer, conn, peer):
                     return
+            elif op == "snapshot.objects":
+                if not await _op_objects(req, writer, conn, peer):
+                    return
+            elif op == "snapshot.object":
+                if not await _op_object(req, writer, conn, peer):
+                    return
             else:
                 sp = _s.spools.get(req["snap"]) if type(req["snap"]) is str else None
                 if sp is None or sp.conn is not conn:
@@ -442,6 +533,14 @@ async def _op_start(req, reader, writer, conn, peer):
     if req["profile"] != "portable" or req["recordings"] not in ("all", "none"):
         await _send(writer, {"ok": False, "id": rid, "error": "protocol"})
         return False
+    layout = None
+    if "layout" in req:
+        if req["layout"] != "set" or any(type(req[k]) is not str or not _HEX32.fullmatch(req[k])
+                                         for k in ("set_id", "run_id")):
+            await _audit(peer, "snapshot.start", 400, "bad set layout")
+            await _send(writer, {"ok": False, "id": rid, "error": "protocol"})
+            return False
+        layout = backup.SetLayout(bytes.fromhex(req["set_id"]), bytes.fromhex(req["run_id"]), SET_HOLD_SECS)
     if (_s.inflight is not None or any(sp.conn is conn for sp in _s.spools.values())
             or len(_s.spools) >= MAX_SPOOLS):
         await _audit(peer, "snapshot.start", 409, "busy")
@@ -480,7 +579,11 @@ async def _op_start(req, reader, writer, conn, peer):
                      dir_fd=_s.spool_fd)
         loop = asyncio.get_running_loop()
         # de aici worker-ul e proprietarul spool-ului (îl şterge el la eşec / anulare)
-        fut = loop.run_in_executor(None, _worker, fd, name, req["recordings"] == "all", cancel, _s.spool_fd)
+        if layout is None:
+            fut = loop.run_in_executor(None, _worker, fd, name, req["recordings"] == "all", cancel, _s.spool_fd)
+        else:
+            fut = loop.run_in_executor(None, _set_worker, fd, name, req["recordings"] == "all", cancel,
+                                       _s.spool_fd, layout)
         fut.add_done_callback(_clear_inflight(cancel, unless_ready=True))
     finally:
         if fut is None:
@@ -515,7 +618,12 @@ async def _op_start(req, reader, writer, conn, peer):
                 await _send(writer, {"ok": False, "id": rid, "code": "backup.busy"})
         return False
     try:
-        size, sha, unpacked = fut.result()
+        res = fut.result()
+        snap = None
+        if layout is None:
+            size, sha, unpacked = res
+        else:
+            size, sha, unpacked, snap = res
     except backup.NoSpace:
         await _audit(peer, "snapshot.start", 507, "no space (budget)")
         await _send(writer, {"ok": False, "id": rid, "code": "backup.noSpace"})
@@ -530,19 +638,40 @@ async def _op_start(req, reader, writer, conn, peer):
         await _send(writer, {"ok": False, "id": rid, "code": "backup.failed"})
         return True
     sp = _Spool(name, fd, size, sha, conn, created=_s.clock(), last_read=_s.clock())
+    if snap is not None:
+        sp.snap, sp.layout = snap, layout
+        sp.server = backup.ExternalServer(snap, layout)
+        sp.entries = layout.entries()
     _s.spools[name] = sp
     # slotul trece la spool-ul gata în acelaşi pas sincron (bugetul de spool-uri îl vede imediat)
     _clear_inflight(cancel)(None)
-    await _audit(peer, "snapshot.start", 200, "size=%d" % size)
-    # `unpacked`: mărimea exactă a tar-ului din WTS1, pe care hostops o declară în antetul WTBK2
-    await _send(writer, {"ok": True, "id": rid, "snap": name, "size": size, "sha256": sha, "unpacked": unpacked})
+    if snap is None:
+        await _audit(peer, "snapshot.start", 200, "size=%d" % size)
+        # `unpacked`: mărimea exactă a tar-ului din WTS1, pe care hostops o declară în antetul WTBK2
+        await _send(writer, {"ok": True, "id": rid, "snap": name, "size": size, "sha256": sha, "unpacked": unpacked})
+        return True
+    left = _remaining(sp)
+    if left <= 0:
+        _drop(sp)
+        await _audit(peer, "snapshot.start", 408, "deadline")
+        await _send(writer, {"ok": False, "id": rid, "code": "backup.deadline"})
+        return False
+    await _audit(peer, "snapshot.start", 200, "set size=%d external=%d" % (size, len(sp.entries)))
+    await _send(writer, {"ok": True, "id": rid, "snap": name, "size": size, "sha256": sha, "unpacked": unpacked,
+                         "installation": layout.installation.hex(), "external": len(sp.entries),
+                         "external_bytes": layout.external_bytes(), "external_digest": layout.digest().hex(),
+                         "deadline_ms": max(1, int(left * 1000))}, sp=sp)
     return True
 
 
 def _orphaned(fd, name):
-    """The worker finished after its connection was gone: a spool nobody will read is removed."""
+    """The worker finished after its connection was gone: a spool nobody will read is removed, and
+    a set snapshot it produced is released (its pins would otherwise outlive everyone)."""
     def done(f):
         if not f.cancelled() and f.exception() is None:
+            res = f.result()
+            if type(res) is tuple and len(res) == 4 and res[3] is not None:
+                res[3].release()
             with contextlib.suppress(OSError):
                 os.close(fd)
             _unlink_spool(name)
@@ -571,14 +700,88 @@ async def _op_read(req, writer, conn, peer):
         await _send(writer, {"ok": False, "id": rid, "error": "bad-read"})
         return False
     n = min(n, sp.size - off)
-    data = await asyncio.to_thread(os.pread, sp.fd, n, off)
+    if sp.snap is not None and _remaining(sp) <= 0:
+        _drop(sp)
+        await _send(writer, {"ok": False, "id": rid, "code": "backup.deadline"})
+        return False
+    sp.busy = True
+    try:
+        data = await asyncio.to_thread(os.pread, sp.fd, n, off)
+    finally:
+        sp.busy = False
     if len(data) != n:
         _drop(sp)
         await _send(writer, {"ok": False, "id": rid, "code": "backup.failed"})
         return False
     sp.last_read = _s.clock()
-    await _send(writer, {"ok": True, "id": rid, "offset": off, "length": n})
-    await _send(writer, raw=data)
+    await _send(writer, {"ok": True, "id": rid, "offset": off, "length": n}, sp=sp)
+    await _send(writer, raw=data, sp=sp)
+    return True
+
+
+def _set_spool(req, conn):
+    sp = _s.spools.get(req["snap"]) if type(req["snap"]) is str else None
+    return sp if sp is not None and sp.conn is conn and sp.snap is not None else None
+
+
+async def _op_objects(req, writer, conn, peer):
+    """`snapshot.objects {snap, after, limit}` → `{items: [[gen, sha256, len]…], more}` in gen order."""
+    rid = req["id"]
+    sp = _set_spool(req, conn)
+    after, limit = req["after"], req["limit"]
+    if (sp is None or type(limit) is not int or not 1 <= limit <= PAGE_MAX or type(after) is not str
+            or (after and not _HEX32.fullmatch(after))):
+        await _audit(peer, "snapshot.objects", 400, "bad request")
+        await _send(writer, {"ok": False, "id": rid, "error": "bad-objects"})
+        return False
+    if _remaining(sp) <= 0:
+        _drop(sp)
+        await _send(writer, {"ok": False, "id": rid, "code": "backup.deadline"})
+        return False
+    gens = [e[0] for e in sp.entries]
+    i = bisect.bisect_right(gens, bytes.fromhex(after)) if after else 0
+    page = sp.entries[i:i + limit]
+    doc = {"ok": True, "id": rid, "items": [[g.hex(), sha.hex(), n] for g, sha, n in page],
+           "more": i + limit < len(gens)}
+    sp.last_read = _s.clock()
+    await _send(writer, doc, sp=sp)
+    return True
+
+
+async def _op_object(req, writer, conn, peer):
+    """`snapshot.object {snap, gen, offset, length}` → header frame + data frame (backup.ExternalServer)."""
+    rid = req["id"]
+    sp = _set_spool(req, conn)
+    gen, off, n = req["gen"], req["offset"], req["length"]
+    if (sp is None or type(gen) is not str or not _HEX32.fullmatch(gen) or type(off) is not int or off < 0
+            or type(n) is not int or not 1 <= n <= READ_MAX):
+        await _audit(peer, "snapshot.object", 400, "bad request")
+        await _send(writer, {"ok": False, "id": rid, "error": "bad-object"})
+        return False
+    sp.busy = True
+    try:
+        data = await asyncio.to_thread(sp.server.read, bytes.fromhex(gen), off, n)
+    except backup.SetServeError as e:
+        _drop(sp)                               # o încălcare sau `changed` oprește rularea: nimic publicat
+        await _audit(peer, "snapshot.object", 409 if e.code == "changed" else 400, e.code)
+        await _send(writer, {"ok": False, "id": rid, "code": "backup.changed" if e.code == "changed" else "",
+                             "error": "changed" if e.code == "changed" else "bad-object"})
+        return False
+    except backup.txstore.BackupBusy:
+        _drop(sp)
+        await _audit(peer, "snapshot.object", 408, "deadline")
+        await _send(writer, {"ok": False, "id": rid, "code": "backup.deadline"})
+        return False
+    except (backup.txstore.GenCorrupt, OSError) as e:
+        _drop(sp)
+        await _audit(peer, "snapshot.object", 500, type(e).__name__)
+        await _send(writer, {"ok": False, "id": rid, "code": "backup.changed", "error": "changed"})
+        return False
+    finally:
+        sp.busy = False
+    sp.last_read = _s.clock()
+    await _send(writer, {"ok": True, "id": rid, "gen": gen, "offset": off, "length": len(data)}, sp=sp)
+    await _send(writer, raw=data, sp=sp)
     return True
 
 
@@ -630,19 +833,25 @@ class Client:
         return bytes(buf)
 
     def _recv(self, limit=FRAME_MAX):
-        (n,) = struct.unpack(">I", self._exact(4))
-        if n > limit:
-            raise ClientError("oversized frame from the gateway")
-        return self._exact(n)
+        try:
+            (n,) = struct.unpack(">I", self._exact(4))
+            if n > limit:
+                raise ClientError("oversized frame from the gateway")
+            return self._exact(n)
+        except socket.timeout:
+            raise ClientError("the gateway did not send in time") from None
 
-    def call(self, op, timeout=None, **kw):
+    def call(self, op, timeout=None, answer_max=FRAME_MAX, **kw):
         self._id += 1
         req = dict(kw, v=VERSION, op=op, id=self._id)
         self.sock.settimeout(self.io_timeout)
-        self.sock.sendall(_frame(json.dumps(req).encode()))
+        try:
+            self.sock.sendall(_frame(json.dumps(req).encode()))
+        except socket.timeout:
+            raise ClientError("the gateway did not take %s in time" % op) from None
         self.sock.settimeout(timeout or self.io_timeout)
         try:
-            doc = json.loads(self._recv())
+            doc = json.loads(self._recv(answer_max))
         except socket.timeout:
             raise ClientError("the gateway did not answer %s in time" % op) from None
         if type(doc) is not dict:
@@ -686,3 +895,81 @@ class Client:
         if h.hexdigest() != sha:
             raise ClientError("the archive read from the gateway does not match its SHA-256")
         self.call("snapshot.release", snap=snap)
+
+
+class SetSource:
+    """§12.10.2: the four socket calls as the keyless set writer's source (backupstore.write_run).
+    Bytes in, bytes out: the socket's hex and `after = ""` are converted here, and every answer is
+    checked for exactly its shape (a wrong type, length or key → ClientError, which the writer
+    turns into a refusal). Every call runs under the client's socket timeout."""
+
+    def __init__(self, client, *, recordings=True):
+        self.c = client
+        self.recordings = recordings
+        self.snap = None
+
+    @staticmethod
+    def _hex(v, n):
+        if type(v) is not str or len(v) != 2 * n or not re.fullmatch(r"[0-9a-f]+", v):
+            raise ClientError("bad hex field from the gateway")
+        return bytes.fromhex(v)
+
+    def start(self, set_id, run_id):
+        doc = self.c.call("snapshot.start", timeout=self.c.start_timeout, profile="portable",
+                          recordings="all" if self.recordings else "none", layout="set",
+                          set_id=set_id.hex(), run_id=run_id.hex())
+        if not doc.get("ok"):
+            raise ClientError("the gateway refused the set snapshot (%s)" % (doc.get("code") or doc.get("error")),
+                              doc.get("code", ""))
+        want = {"ok", "id", "snap", "size", "sha256", "unpacked", "installation", "external", "external_bytes",
+                "external_digest", "deadline_ms"}
+        if set(doc) != want or type(doc["snap"]) is not str or not _HEX32.fullmatch(doc["snap"]):
+            raise ClientError("bad snapshot.start answer")
+        for k in ("size", "unpacked", "external", "external_bytes", "deadline_ms"):
+            if type(doc[k]) is not int or doc[k] < 0:
+                raise ClientError("bad snapshot.start answer (%s)" % k)
+        self.snap = doc["snap"]
+        return {"size": doc["size"], "sha256": self._hex(doc["sha256"], 32), "unpacked": doc["unpacked"],
+                "installation": self._hex(doc["installation"], 16), "external": doc["external"],
+                "external_bytes": doc["external_bytes"], "external_digest": self._hex(doc["external_digest"], 32),
+                "deadline_ms": doc["deadline_ms"]}
+
+    def objects(self, after, limit):
+        doc = self.c.call("snapshot.objects", answer_max=ANSWER_MAX, snap=self.snap,
+                          after="" if after is None else after.hex(), limit=limit)
+        if not doc.get("ok") or set(doc) != {"ok", "id", "items", "more"} or type(doc["items"]) is not list \
+                or type(doc["more"]) is not bool or len(doc["items"]) > limit:
+            raise ClientError("snapshot.objects refused (%s)" % (doc.get("code") or doc.get("error")))
+        out = []
+        for it in doc["items"]:
+            if type(it) is not list or len(it) != 3 or type(it[2]) is not int or it[2] < 0:
+                raise ClientError("bad snapshot.objects item")
+            out.append((self._hex(it[0], 16), self._hex(it[1], 32), it[2]))
+        return out, doc["more"]
+
+    def read(self, offset, length):
+        hd = self.c.call("snapshot.read", snap=self.snap, offset=offset, length=length)
+        if not hd.get("ok") or hd.get("offset") != offset or type(hd.get("length")) is not int:
+            raise ClientError("snapshot.read refused (%s)" % (hd.get("code") or hd.get("error")))
+        data = self.c._recv(READ_MAX)
+        if len(data) != hd["length"]:
+            raise ClientError("short snapshot.read")
+        return data
+
+    def object(self, gen, offset, length):
+        hd = self.c.call("snapshot.object", snap=self.snap, gen=gen.hex(), offset=offset, length=length)
+        if not hd.get("ok") or hd.get("gen") != gen.hex() or hd.get("offset") != offset \
+                or type(hd.get("length")) is not int:
+            raise ClientError("snapshot.object refused (%s)" % (hd.get("code") or hd.get("error")), hd.get("code", ""))
+        data = self.c._recv(READ_MAX)
+        if len(data) != hd["length"] or not data:
+            raise ClientError("short snapshot.object")
+        return data
+
+    def release(self):
+        if self.snap is not None:
+            snap, self.snap = self.snap, None
+            try:
+                self.c.call("snapshot.release", snap=snap)
+            finally:
+                self.c.close()

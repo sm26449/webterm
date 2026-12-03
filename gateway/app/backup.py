@@ -58,6 +58,7 @@ from . import keyring as kr
 from . import keys as keystore
 from . import legacyvault
 from . import snapshot as wts
+from . import txdesc
 from . import txstore
 from . import wtbk
 
@@ -1593,10 +1594,50 @@ def _parse_content_manifest(raw: bytes) -> dict:
     return _parse_content_doc(raw)[0]
 
 
-def _parse_content_doc(raw: bytes) -> tuple:
+# §12.10.2: `wts-content-3` = `wts-content-2` + `external` + `set`. Acceptat DOAR de apelantul care o
+# cere explicit: verificarea nucleului unui set în gateway ("set-core", faza 3) și ruta bundle (faza 4).
+# Orice alt cititor (restore din aplicație, hostops pe o arhivă single-file) îl refuză ca manifest greșit.
+CONTENT3_ROUTES = frozenset({"set-core", "bundle"})
+_CONTENT2_KEYS = frozenset({"format", "files", "created", "erasure", "erasure_journal", "recordings"})
+SET_EXTERNAL_MAX = 1 << 20              # = backupset.MAX_ENTRIES
+SET_EXTERNAL_BYTES_MAX = 1 << 52        # exclusiv, = plafonul comun al setului
+
+
+def _parse_external(doc, err):
+    """`external` (sorted by gen, unique) and `set` of a wts-content-3 → (list of (gen bytes,
+    phys_len, sha256 bytes), set dict with bytes ids). Totals must match `set`."""
+    ext, st = doc["external"], doc["set"]
+    if type(ext) is not list or len(ext) > SET_EXTERNAL_MAX or type(st) is not dict \
+            or set(st) != {"set_id", "run_id", "external_count", "external_bytes"}:
+        raise err()
+    out, prev, total = [], None, 0
+    for e in ext:
+        if type(e) is not dict or set(e) != {"gen", "phys_len", "sha256"} or type(e["gen"]) is not str \
+                or not _GEN_HEX.match(e["gen"]) or type(e["phys_len"]) is not int or e["phys_len"] < 0 \
+                or type(e["sha256"]) is not str or not _SHA_HEX.match(e["sha256"]):
+            raise err()
+        g = bytes.fromhex(e["gen"])
+        if prev is not None and not prev < g:
+            raise err()                          # sortat strict ⇒ și unic
+        prev = g
+        total += e["phys_len"]
+        out.append((g, e["phys_len"], bytes.fromhex(e["sha256"])))
+    for k in ("set_id", "run_id"):
+        if type(st[k]) is not str or not _GEN_HEX.match(st[k]):
+            raise err()
+    if st["external_count"] != len(out) or st["external_bytes"] != total or total >= SET_EXTERNAL_BYTES_MAX \
+            or type(st["external_count"]) is not int or type(st["external_bytes"]) is not int:
+        raise err()
+    return out, {"set_id": bytes.fromhex(st["set_id"]), "run_id": bytes.fromhex(st["run_id"]),
+                 "external_count": len(out), "external_bytes": total}
+
+
+def _parse_content_doc(raw: bytes, content3=None) -> tuple:
     """(files, v2 extras | None). v1 = {format, files}; v2 (§12.11.3) adds `created`, `erasure`
     ("tracked"), `erasure_journal` (the WTJ1 member, its length, SHA-256, head, attested heads) and
-    `recordings` (one entry per descriptor of the DB copy)."""
+    `recordings` (one entry per descriptor of the DB copy). v3 (§12.10.2, backup sets) = v2 +
+    `external` + `set`, accepted only when `content3` names a route of CONTENT3_ROUTES; extras then
+    carry `external` [(gen, phys_len, sha256)] and `set`. No external generation may be a member."""
     def err():
         return wts.SnapshotError("bad-content-manifest")
     doc = _strict_json(raw, err)
@@ -1607,8 +1648,11 @@ def _parse_content_doc(raw: bytes) -> tuple:
         if JOURNAL_MEMBER in files:
             raise err()                          # un jurnal e membru doar al unui manifest v2
         return files, None
-    if doc.get("format") != "wts-content-2" or set(doc) != {"format", "files", "created", "erasure",
-                                                            "erasure_journal", "recordings"}:
+    v3 = doc.get("format") == "wts-content-3"
+    if v3:
+        if content3 not in CONTENT3_ROUTES or set(doc) != _CONTENT2_KEYS | {"external", "set"}:
+            raise err()
+    elif doc.get("format") != "wts-content-2" or set(doc) != _CONTENT2_KEYS:
         raise err()
     files = _file_list(doc["files"], err)
     ej, recs = doc["erasure_journal"], doc["recordings"]
@@ -1637,7 +1681,16 @@ def _parse_content_doc(raw: bytes) -> tuple:
         seen.add((r["sid"], r["kind"]))
     if files.get(JOURNAL_MEMBER) != (ej["length"], ej["sha256"]):
         raise err()
-    return files, {k: doc[k] for k in ("created", "erasure", "erasure_journal", "recordings")}
+    extras = {k: doc[k] for k in ("created", "erasure", "erasure_journal", "recordings")}
+    if v3:
+        ext, st = _parse_external(doc, err)
+        gens = {g.hex() for g, _n, _s in ext}
+        for name in files:
+            m = _TX_GEN.match(name.rsplit("/", 1)[-1])
+            if m and m.group(3) in gens:
+                raise err()                     # o generație externă nu e niciodată și membru
+        extras["external"], extras["set"] = ext, st
+    return files, extras
 
 
 # ---------------------------------------------------------------- writing WTS1
@@ -1718,7 +1771,8 @@ class _TarOut:
     def finish(self, extra=None):
         doc = {"format": "wts-content-1", "files": self.entries}
         if extra is not None:
-            doc = dict(extra, format="wts-content-2", files=self.entries)
+            fmt = "wts-content-3" if "external" in extra else "wts-content-2"
+            doc = dict(extra, format=fmt, files=self.entries)
         man = _canon(doc)
         if len(man) > CONTENT_MANIFEST_MAX:
             raise wts.SnapshotTooLarge("manifest")
@@ -1916,7 +1970,7 @@ def _limits(host: bool) -> tuple:
 
 
 def _write_wts(out, hk: HostKeys, keys_blob: bytes, include_transcripts: bool, local: bool,
-               portable: bool, safety: bool = False, cancel=None, host: bool = False) -> None:
+               portable: bool, safety: bool = False, cancel=None, host: bool = False, layout=None):
     """Streams a WTS1 container to `out`: tar.gz {webterm.db (VACUUM INTO), keys.wtk, fleet
     signing key, [transcripts], wts-manifest.json (last)}. Never `secret`, never the MK.
     `host`: no fixed size budget (a file on disk, read back with its own size as the budget)."""
@@ -1926,8 +1980,10 @@ def _write_wts(out, hk: HostKeys, keys_blob: bytes, include_transcripts: bool, l
     if txstore.enabled():
         # PR6c (§12.11.3): copia DB-ului, înregistrările WTX1 şi textul clar al migrării printr-un
         # SINGUR snapshot (bariera Store-ului viu, sau lacătul de boot fără el)
-        _write_wts_tx(out, hk, keys_blob, include_transcripts, local, portable, safety, signing, cancel, host)
-        return
+        return _write_wts_tx(out, hk, keys_blob, include_transcripts, local, portable, safety, signing, cancel,
+                             host, layout)
+    if layout is not None:
+        raise ValueError("a backup set needs encrypted recordings on — refused")
     # flag oprit: exact calea PR5 (boot-ul a refuzat deja un volum cu artefacte criptate)
     w = wts.Writer(out, installation_id=ring.installation_id, epoch=ring.epoch, mk_id=ring.mk_id,
                    snk=ring.snk if local else None, mk=hk.mk if portable else None, max_plaintext=max_pt)
@@ -1971,7 +2027,8 @@ class SnapshotBusy(ValueError):
 
 
 def _write_wts_tx(out, hk: HostKeys, keys_blob: bytes, include_transcripts: bool, local: bool,
-                  portable: bool, safety: bool, signing: dict, cancel=None, host: bool = False) -> None:
+                  portable: bool, safety: bool, signing: dict, cancel=None, host: bool = False,
+                  layout=None):
     """§12.11.3 with encrypted recordings on: `txstore.backup_snapshot()` (VACUUM INTO + pins
     under the barrier), then per recording pair a verify pass and an emit pass. A pair that fails
     authentication is excluded as a unit (listed with its reason, alarm, the backup goes on); a
@@ -1981,13 +2038,19 @@ def _write_wts_tx(out, hk: HostKeys, keys_blob: bytes, include_transcripts: bool
     ring = hk.ring
     max_pt, max_un = _limits(host)
     dropped = {}
+    # §12.10.2 (layout set): la succes, snapshot-ul (pin-uri, copia DB) NU se eliberează aici: îl
+    # deține apelantul (înregistrarea spool-ului gata), care servește obiectele externe din el
     for attempt in (0, 1):
+        if layout is not None:
+            layout.reset()
         with work_dir() as td:
             dbcopy = os.path.join(td, "webterm.db")
             reserve_space(td, db_size(), "the database copy of the backup")
+            keep = False
             try:
                 snap = txstore.backup_snapshot(dbcopy, kwk=ring.kwk, inst=ring.installation_id,
-                                               recordings=include_transcripts, cancel=cancel)
+                                               recordings=include_transcripts, cancel=cancel,
+                                               **({} if layout is None else {"hold_secs": layout.hold_secs}))
             except txstore.BackupBusy as e:
                 raise SnapshotBusy("the backup could not take its snapshot now (%s) — try again in a "
                                    "moment" % e.detail) from None
@@ -2003,7 +2066,7 @@ def _write_wts_tx(out, hk: HostKeys, keys_blob: bytes, include_transcripts: bool
                 for name, b in signing.items():
                     t.add_bytes(name, b)
                 extra = _erasure_member(t, dbcopy, ring, include_transcripts, safety, snap=snap,
-                                        dropped=dropped)
+                                        dropped=dropped, layout=layout)
                 if extra is None:
                     if include_transcripts:
                         # fără jurnal (copie de siguranţă de diagnostic, set de date neurmărit): v1,
@@ -2013,6 +2076,9 @@ def _write_wts_tx(out, hk: HostKeys, keys_blob: bytes, include_transcripts: bool
                 else:
                     t.finish(extra)
                 w.close()
+                if layout is not None:
+                    keep = True
+                    return snap
                 return
             except txstore.BackupChanged as e:
                 snap.alarm("transcript.backupExcluded", "%s: changed while it was copied" % e.sid)
@@ -2026,11 +2092,12 @@ def _write_wts_tx(out, hk: HostKeys, keys_blob: bytes, include_transcripts: bool
             except txstore.BackupBusy as e:
                 raise SnapshotBusy("the backup snapshot was stopped (%s) — nothing was written" % e.detail) from None
             finally:
-                snap.release()
+                if not keep:
+                    snap.release()
 
 
 def _erasure_member(t, dbcopy: str, ring, include_transcripts: bool, safety: bool = False, snap=None,
-                    dropped=None):
+                    dropped=None, layout=None):
     """§12.11.3: the erasure journal cut at the DB copy's committed head, the recordings of the
     snapshot (verified, emitted or excluded) and the v2 manifest fields. None = this dataset never
     had a journal (the manifest stays v1). A journal that does not match the DB fails the whole
@@ -2054,18 +2121,23 @@ def _erasure_member(t, dbcopy: str, ring, include_transcripts: bool, safety: boo
                              % found[0][:80])
         return None
     if m is None:
+        if layout is not None:
+            raise ValueError("a backup set needs the erasure journal (wts-content-3 extends wts-content-2) — refused")
         return None
     t.add_bytes(JOURNAL_MEMBER, m["bytes"])
-    recs = _emit_recordings(t, snap, dropped or {}) if snap is not None else []
+    recs = _emit_recordings(t, snap, dropped or {}, layout) if snap is not None else []
     head = m["head"]
-    return {"created": int(time.time()), "erasure": "tracked", "recordings": recs,
-            "erasure_journal": {"member": JOURNAL_MEMBER, "length": len(m["bytes"]),
-                                "sha256": hashlib.sha256(m["bytes"]).hexdigest(),
-                                "head": {"n": head.n, "mac": head.mac.hex()},
-                                "attested": m["attested"]}}
+    doc = {"created": int(time.time()), "erasure": "tracked", "recordings": recs,
+           "erasure_journal": {"member": JOURNAL_MEMBER, "length": len(m["bytes"]),
+                               "sha256": hashlib.sha256(m["bytes"]).hexdigest(),
+                               "head": {"n": head.n, "mac": head.mac.hex()},
+                               "attested": m["attested"]}}
+    if layout is not None:
+        doc.update(layout.manifest())
+    return doc
 
 
-def _emit_recordings(t, snap, dropped: dict) -> list:
+def _emit_recordings(t, snap, dropped: dict, layout=None) -> list:
     """The manifest's `recordings` (§12.11.3): every descriptor of the copy (+ `one-kind` for the
     kind a sid never had), and, with recordings requested, each pair verified then emitted as
     `transcripts/<sid>.<k>.<gen>.wtx` (exactly phys_len bytes), or excluded as a unit with its
@@ -2085,6 +2157,11 @@ def _emit_recordings(t, snap, dropped: dict) -> list:
             recs.extend({"sid": p.sid, "kind": k, "state": "excluded", "reason": why[:64]} for k in p.kinds)
             continue
         for bg in p.gens:
+            if layout is not None and bg.g.state == txdesc.STATE_SEALED:
+                # §12.10.2: generația sigilată a unei perechi incluse e EXTERNĂ (un obiect al setului):
+                # nu e membru; manifestul o numește (gen, phys_len, SHA-256 din trecerea de verificare)
+                layout.add(p, bg)
+                continue
             t.add_stream("transcripts/" + txstore.gen_name(p.sid, bg.kind, bg.g.gen_id.hex()),
                          bg.g.phys_len, snap.gen_chunks(p, bg))
         recs.extend({"sid": p.sid, "kind": k, "state": "included"} for k in p.kinds)
@@ -2186,20 +2263,263 @@ def _file_budget(f) -> dict:
     return {"max_plaintext": os.fstat(f.fileno()).st_size, "max_unpacked": HOST_MAX}
 
 
-def verify_spool(f, keys=None) -> tuple:
+def verify_spool(f, keys=None, layout=None, check=None) -> tuple:
     """The full archive check of a spooled WTS1 (portable route, database included) BEFORE anything
     of it is offered; → (size, SHA-256 hex) of exactly the verified bytes, and the exact unpacked
-    size of its tar stream (the WTBK2 header declares it)."""
+    size of its tar stream (the WTBK2 header declares it).
+    §12.10.2 `layout` (a set core, `wts-content-3`): the manifest, authenticated under the MK, must
+    name exactly the set / run of the request and an `external` list equal to the verify pass's
+    (gen, phys_len, SHA-256), none of them a member. `check` (the snapshot's deadline) runs on
+    every read of the spool."""
     hk, _ = _host(keys)
+    src = f if check is None else _CheckedReader(f, check)
     f.seek(0)
-    info, _inner = _verify_wts(f, hk, None, prefer="portable", **_file_budget(f))
+    info, _inner = _verify_wts(src, hk, None, prefer="portable", content3="set-core" if layout is not None else None,
+                               **_file_budget(f))
+    if layout is not None:
+        c = info.get("_content") or {}
+        if c.get("set") != {"set_id": layout.set_id, "run_id": layout.run_id, "external_count": len(layout.external),
+                            "external_bytes": layout.external_bytes()} \
+                or c.get("external") != [(g, n, sha) for g, sha, n in layout.entries()]:
+            raise wts.SnapshotError("external-mismatch", "the core's external list is not the verify pass's")
+    elif (info.get("_content") or {}).get("external") is not None:
+        raise wts.SnapshotError("bad-content-manifest")
     f.seek(0)
     h = hashlib.sha256()
     size = 0
-    for b in iter(lambda: f.read(1 << 20), b""):
+    for b in iter(lambda: src.read(1 << 20), b""):
         h.update(b)
         size += len(b)
     return size, h.hexdigest(), info["unpacked_len"]
+
+
+class _CheckedReader:
+    """A read-only proxy that runs `check()` (the snapshot's deadline / cancel) before every read."""
+
+    def __init__(self, f, check):
+        self._f, self._check = f, check
+
+    def read(self, n=-1):
+        self._check()
+        return self._f.read(n)
+
+    def __getattr__(self, name):
+        return getattr(self._f, name)
+
+
+# ── seturi de backup, faza 3 (§12.10.2 „Writer"): nucleul, obiectele externe, sursa în proces ──
+
+
+class SetLayout:
+    """One set core being written: the request's set_id / run_id, and the external generations the
+    emit pass set aside (sealed generations of included pairs), each with the pair it belongs to,
+    so they can be served from the same pinned snapshot."""
+
+    def __init__(self, set_id: bytes, run_id: bytes, hold_secs: float = txstore.BACKUP_HOLD_SECS):
+        if type(set_id) is not bytes or len(set_id) != 16 or type(run_id) is not bytes or len(run_id) != 16:
+            raise ValueError("set_id / run_id: 16 bytes each")
+        self.set_id, self.run_id = set_id, run_id
+        self.hold_secs = hold_secs
+        self.installation = None
+        self.reset()
+
+    def reset(self):
+        self.external = {}                      # gen bytes → (pair, BkGen)
+
+    def add(self, p, bg):
+        g = bg.g.gen_id
+        if g in self.external or bg.sha is None:
+            raise ValueError("external generation listed twice, or not verified")
+        self.external[g] = (p, bg)
+
+    def entries(self):
+        """[(gen, sha256, phys_len)] sorted by gen: the set directory's entries."""
+        return [(g, self.external[g][1].sha, self.external[g][1].g.phys_len) for g in sorted(self.external)]
+
+    def external_bytes(self):
+        return sum(bg.g.phys_len for _p, bg in self.external.values())
+
+    def digest(self) -> bytes:
+        """`external_digest`: SHA-256 of count u32 ‖ (gen 16 ‖ sha256 32 ‖ phys_len u64 LE) entries
+        (= backupset.Directory.digest of the same list)."""
+        h = hashlib.sha256(len(self.external).to_bytes(4, "little"))
+        for g, sha, n in self.entries():
+            h.update(g + sha + n.to_bytes(8, "little"))
+        return h.digest()
+
+    def manifest(self) -> dict:
+        ents = self.entries()
+        return {"external": [{"gen": g.hex(), "phys_len": n, "sha256": sha.hex()} for g, sha, n in ents],
+                "set": {"set_id": self.set_id.hex(), "run_id": self.run_id.hex(), "external_count": len(ents),
+                        "external_bytes": sum(n for _g, _s, n in ents)}}
+
+
+class SetServeError(ValueError):
+    """A refused `snapshot.object` (code: `protocol` = outside the rules; `changed` = the bytes are not
+    the verify pass's, the run must abort)."""
+
+    def __init__(self, code, detail=""):
+        super().__init__("%s: %s" % (code, detail) if detail else code)
+        self.code = code
+
+
+class ExternalServer:
+    """Serves the external generations of one snapshot, by the rules of `snapshot.object`: only
+    gens of this snapshot's list; at most one open object (offset 0 opens it through the snapshot's
+    `_open_gen`, ledger inode check, and closes any other); every later read starts at the previous
+    end, never past phys_len; each gen opened once; the read that reaches phys_len returns its bytes
+    only if their SHA-256 equals the verify pass's (else `changed`); total ≤ external_bytes. Every
+    read runs the snapshot's `check()` (deadline, cancel) per chunk."""
+
+    CHUNK = 64 * 1024
+
+    def __init__(self, snap, layout):
+        self.snap, self.layout = snap, layout
+        self.total = 0
+        self.opened = set()
+        self.cur = None                          # (gen, fd, next offset, hasher, phys_len, sha)
+        self.on_chunk = None                     # teste: cârlig după fiecare bucată citită
+
+    def close(self):
+        if self.cur is not None:
+            fd = self.cur[1]
+            self.cur = None
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    def read(self, gen: bytes, offset: int, length: int) -> bytes:
+        ent = self.layout.external.get(gen)
+        if ent is None:
+            raise SetServeError("protocol", "not an external generation of this snapshot")
+        p, bg = ent
+        end = bg.g.phys_len
+        if type(length) is not int or not 1 <= length <= 1 << 20 or type(offset) is not int:
+            raise SetServeError("protocol", "length")
+        if offset == 0 and (self.cur is None or self.cur[0] != gen):
+            if gen in self.opened:
+                raise SetServeError("protocol", "generation already served")
+            self.close()
+            self.snap.check()
+            fd = self.snap._open_gen(p.sid, bg)
+            self.opened.add(gen)
+            self.cur = [gen, fd, 0, hashlib.sha256(), end, bg.sha]
+        cur = self.cur
+        if cur is None or cur[0] != gen or offset != cur[2]:
+            raise SetServeError("protocol", "reads must be sequential from 0")
+        if offset + length > end:
+            # strict: o cerere care trece de phys_len e refuzată, nu scurtată (clientul știe lungimea)
+            raise SetServeError("protocol", "past the end of the generation")
+        n = length
+        if self.total + n > self.layout.external_bytes():
+            raise SetServeError("protocol", "more than external_bytes")
+        out = bytearray()
+        while len(out) < n:
+            self.snap.check()
+            b = os.pread(cur[1], min(self.CHUNK, n - len(out)), offset + len(out))
+            if not b:
+                raise SetServeError("changed", "generation shrank")
+            out += b
+            if self.on_chunk is not None:
+                self.on_chunk()
+        self.snap.check()
+        cur[3].update(out)
+        cur[2] = offset + n
+        self.total += n
+        if cur[2] == end:
+            ok = hmac.compare_digest(cur[3].digest(), cur[5])
+            self.close()
+            if not ok:
+                raise SetServeError("changed", "generation changed since the verify pass")
+        return bytes(out)
+
+
+def spool_set_snapshot(f, layout: SetLayout, include_transcripts: bool = True, cancel=None, keys=None):
+    """§12.10.2: the set core (`wts-content-3`: every member except the external generations) of the
+    live or stopped volume, written into the private spool `f` through the same snapshot (barrier,
+    pins, verify pass, emit pass) and fsynced. → the BackupSnapshot, which the CALLER now owns and
+    must release exactly once (it keeps the pins the external generations need)."""
+    if not is_protected():
+        raise ValueError("backup sets serve protected volumes only")
+    hk, blob = _host(keys)
+    layout.installation = hk.ring.installation_id
+    member_preflight(include_transcripts)
+    snap = _write_wts(metered(f, "the backup set spool"), hk, blob, include_transcripts, local=True, portable=True,
+                      cancel=cancel, host=True, layout=layout)
+    try:
+        f.flush()
+        _fsync(f.fileno())
+    except BaseException:
+        snap.release()
+        raise
+    return snap
+
+
+def snapshot_remaining(snap) -> float:
+    """Seconds left of the snapshot's one immutable deadline (step-1 start + hold budget)."""
+    return snap.started + snap.hold_secs - time.monotonic()
+
+
+class LocalSetSource:
+    """§12.10.2 "App stopped": the four calls of the control socket, in process (the stopped route's
+    container holds the volume, the MK and the boot lock). The same core spool (a private file in
+    the volume's work directory), the same verify, the same object rules and deadline."""
+
+    def __init__(self, *, recordings: bool = True, keys=None, hold_secs: float = txstore.BACKUP_HOLD_SECS):
+        self._recordings, self._keys, self._hold = recordings, keys, hold_secs
+        self._stack = None
+        self._f = None
+        self._snap = None
+        self._server = None
+        self._size = 0
+        self._layout = None
+
+    def start(self, set_id, run_id):
+        if self._stack is not None:
+            raise ValueError("one snapshot per source")
+        self._stack = contextlib.ExitStack()
+        try:
+            td = self._stack.enter_context(work_dir("set-"))
+            self._f = self._stack.enter_context(open(os.open(os.path.join(td, "core"), os.O_RDWR | os.O_CREAT
+                                                             | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600),
+                                                         "w+b"))
+            self._layout = SetLayout(set_id, run_id, self._hold)
+            self._snap = spool_set_snapshot(self._f, self._layout, self._recordings, keys=self._keys)
+            size, sha, unpacked = verify_spool(self._f, self._keys, layout=self._layout, check=self._snap.check)
+            self._size = size
+            self._server = ExternalServer(self._snap, self._layout)
+            left = snapshot_remaining(self._snap)
+            if left <= 0:
+                raise txstore.BackupBusy("busy", "deadline")
+            return {"size": size, "sha256": bytes.fromhex(sha), "unpacked": unpacked,
+                    "installation": self._layout.installation, "external": len(self._layout.external),
+                    "external_bytes": self._layout.external_bytes(), "external_digest": self._layout.digest(),
+                    "deadline_ms": max(1, int(left * 1000))}
+        except BaseException:
+            self.release()
+            raise
+
+    def objects(self, after, limit):
+        ents = self._layout.entries()
+        if after is not None:
+            ents = [e for e in ents if e[0] > after]
+        return [(g, sha, n) for g, sha, n in ents[:limit]], len(ents) > limit
+
+    def read(self, offset, length):
+        self._snap.check()
+        return os.pread(self._f.fileno(), min(length, max(0, self._size - offset)), offset)
+
+    def object(self, gen, offset, length):
+        return self._server.read(gen, offset, length)
+
+    def release(self):
+        if self._server is not None:
+            self._server.close()
+        if self._snap is not None:
+            self._snap.release()
+            self._snap = None
+        if self._stack is not None:
+            stack, self._stack = self._stack, None
+            stack.close()
 
 
 def free_bytes(path) -> int:
@@ -2454,7 +2774,7 @@ def _unlock(reader, hk: HostKeys, mk=None, prefer: str = "local") -> None:
 
 
 def _unpack_verified(reader, dest, db_dest=None, max_unpacked=RESTORE_MAX_UNCOMPRESSED,
-                     placeholder=None) -> tuple:
+                     placeholder=None, content3=None) -> tuple:
     """Streams the authenticated tar.gz through the strict extractor into `dest` (a fresh
     private dir; None = hash only, except `webterm.db` into `db_dest` when given — R-M2's
     restorable check of a produced container), then the gzip and WTS1 streams to their
@@ -2497,7 +2817,7 @@ def _unpack_verified(reader, dest, db_dest=None, max_unpacked=RESTORE_MAX_UNCOMP
         raise wts.SnapshotError("conflicting-members") from None
     if CONTENT_MANIFEST not in arc.mem:
         raise wts.SnapshotError("no-content-manifest")
-    files, extras = _parse_content_doc(arc.mem[CONTENT_MANIFEST])
+    files, extras = _parse_content_doc(arc.mem[CONTENT_MANIFEST], content3)
     if files != arc.seen:
         raise wts.SnapshotError("content-manifest-mismatch")
     if "webterm.db" not in arc.seen or KEYS_NAME not in arc.seen:
@@ -2597,7 +2917,7 @@ def _open_inner(blob: bytes, reader, hk: HostKeys, mk=None) -> kr.Keyring:
 
 def _verify_wts(fileobj, hk: HostKeys, dest, mk=None, prefer="local", max_plaintext=wts.MAX_PLAINTEXT,
                 restorable: bool = True, max_unpacked=RESTORE_MAX_UNCOMPRESSED, expect_unpacked=None,
-                placeholder=None) -> tuple:
+                placeholder=None, content3=None) -> tuple:
     """Full check of a WTS1. R-M2: `restorable` (default) = structural (header MAC, envelope,
     every chunk, final frame, EOF, strict tar, content manifest, signing pair, inner keys.wtk
     bound to the header) + the database (integrity + minimal schema): extracted into `dest`, or,
@@ -2611,7 +2931,7 @@ def _verify_wts(fileobj, hk: HostKeys, dest, mk=None, prefer="local", max_plaint
         # DB-ul extras pentru verificare: în directorul de lucru de pe volum, nu în /tmp (tmpfs mic)
         tmp = stack.enter_context(work_dir("verify-")) if dest is None and restorable else None
         info, inner_blob = _unpack_verified(reader, dest, db_dest=tmp, max_unpacked=max_unpacked,
-                                            placeholder=placeholder)
+                                            placeholder=placeholder, content3=content3)
         if expect_unpacked is not None and info["unpacked_len"] != expect_unpacked:
             raise wts.SnapshotError("declared-size-mismatch", "%d unpacked, %d declared"
                                     % (info["unpacked_len"], expect_unpacked))
