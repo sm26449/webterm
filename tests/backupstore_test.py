@@ -248,7 +248,7 @@ def base_state(keep=2):
     # treacă prin matrice și rotația lor, curățenia și ștergerea setului abandonat
     for s_ in ("webterm-20260101-000000.wtbk", "webterm-20260102-000000.wtbk"):
         with open(os.path.join(root_of(c), s_), "wb") as f:
-            f.write(b"x")
+            f.write(b"WTBK2" + bytes(60))
     with open(os.path.join(root_of(c), cur_set(c)[0], ".tmp", "left.tmp"), "wb") as f:
         f.write(b"left")
     os.makedirs(os.path.join(root_of(c), "set-" + "a" * 32, ".tmp"))
@@ -754,7 +754,7 @@ def singles():
     names = ["webterm-2026010%d-000000.wtbk" % i for i in range(1, 5)]
     for n in names:
         with open(os.path.join(root_of(c), n), "wb") as f:
-            f.write(b"x")
+            f.write(b"WTBK2" + bytes(60))
     os.mkdir(os.path.join(root_of(c), "webterm-20260109-000000.wtbk"))
     r = run(c, [1], keep=3)
     check("un index din KEEP=3 → rămân cele mai noi 2", r.deleted_singles == names[:2]
@@ -1181,8 +1181,45 @@ def m2_durable_before_link():
           and before.count("fsync:reused") == 2 and "fsync:shard-durable" in before, (r2.result, before))
 
 
+def m3_singles_count():
+    print("arhivele single-file: numărate doar indexurile lizibile, doar arhivele noastre (review faza 2, M3)")
+    c = fresh()
+    names = ["webterm-2026010%d-000000.wtbk" % i for i in (1, 2)]
+    for n in names:
+        with open(os.path.join(root_of(c), n), "wb") as f:
+            f.write(b"WTBK2" + b"\0" * 60)
+    run(c, [1], keep=3)
+    sd = os.path.join(root_of(c), cur_set(c)[0])
+    with open(os.path.join(sd, "idx-notes.txt"), "wb") as f:
+        f.write(b"x")
+    r = run(c, [1, 2], keep=4)
+    left = [n for n in names if os.path.exists(os.path.join(root_of(c), n))]
+    check("2 indexuri lizibile + un nume idx-… necunoscut, KEEP=4 → rămân KEEP − 2 = 2 single-file",
+          len(left) == 2, (left, r.deleted_singles, r.doubts))
+    c = fresh()
+    planted = {"webterm-20250101-000000.wtbk": b"not an archive", "webterm-20250102-000000.tar.gz": b"PK\x03\x04",
+               "webterm-20250103-000000.tar.gz.enc": b"plain text"}
+    good = {"webterm-20250104-000000.wtbk": b"WTBK1" + b"\0" * 40, "webterm-20250105-000000.tar.gz": b"\x1f\x8b\x08",
+            "webterm-20250106-000000.tar.gz.enc": b"Salted__" + b"\0" * 8}
+    for n, b in list(planted.items()) + list(good.items()):
+        with open(os.path.join(root_of(c), n), "wb") as f:
+            f.write(b)
+    if os.geteuid() == 0:
+        n = "webterm-20250107-000000.wtbk"
+        with open(os.path.join(root_of(c), n), "wb") as f:
+            f.write(b"WTBK2" + b"\0" * 60)
+        os.chown(os.path.join(root_of(c), n), 12345, 12345)
+        planted[n] = b""
+    for g in ([1], [1], [1]):
+        r = run(c, g, keep=2)
+    check("nume de arhivă cu antet străin sau alt proprietar → nici numărate, nici șterse; ale noastre șterse",
+          all(os.path.exists(os.path.join(root_of(c), n)) for n in planted)
+          and not any(os.path.exists(os.path.join(root_of(c), n)) for n in good)
+          and all(any(n in u for u in r.unknown) for n in planted), (r.deleted_singles, r.unknown))
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count]
 
 
 def main():

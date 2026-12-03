@@ -352,13 +352,44 @@ def _scan_root(root_fd, report):
                 continue
             sets.append(_inspect_set(root_fd, name, bytes.fromhex(m.group(1))))
             continue
-        if _SINGLE.fullmatch(name) and stat.S_ISREG(st.st_mode):
-            singles.append(name)
+        if _SINGLE.fullmatch(name):
+            why = _single_file_ok(root_fd, name, st)
+            if why is None:
+                singles.append(name)
+            else:
+                report.unknown.append("%s (%s: not counted, never deleted)" % (name, why))
             continue
         if _SINGLE_TMP.fullmatch(name):
             continue                    # temporarul lui backup.sh: al lui, nu al nostru
         report.unknown.append(name)
     return sets, singles
+
+
+_SINGLE_MAGIC = {"wtbk": (b"WTBK1", b"WTBK2"), "tar.gz": (b"\x1f\x8b",), "tar.gz.enc": (b"Salted__",)}
+
+
+def _single_file_ok(root_fd, name, lst):
+    """M3: a single-file archive counts (and may be rotated) only if it is a regular file owned by
+    this uid whose first bytes are its format's (WTBK1 / WTBK2, gzip, `openssl enc`'s `Salted__`).
+    → None, or why not. A name that only *looks* like ours is reported and left alone."""
+    if not stat.S_ISREG(lst.st_mode):
+        return "not a regular file"
+    if lst.st_uid != os.geteuid():
+        return "owned by uid %d" % lst.st_uid
+    try:
+        fd, fst = _open_regular(root_fd, name)
+    except (ValueError, OSError) as e:
+        return "unreadable (%s)" % e
+    try:
+        if (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino):
+            return "replaced while checked"
+        head = os.pread(fd, 8, 0)
+    finally:
+        os.close(fd)
+    ext = _SINGLE.fullmatch(name).group(2)
+    if not any(head.startswith(m) for m in _SINGLE_MAGIC[ext]):
+        return "not a %s header" % ext
+    return None
 
 
 def _inspect_set(root_fd, name, set_id):
@@ -533,6 +564,7 @@ class _Store:
         self.root_fd = None
         self.lock = None
         self.set_fd = None
+        self.readable_indexes = 0
 
     def open(self):
         """The pinned root dirfd (O_NOFOLLOW: a symlinked root is refused). Called inside the
@@ -1124,6 +1156,7 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
     # un index ilizibil rămas fără îndoială a fost recunoscut de operator (--accept-loss) sau e sub
     # fereastra păstrată: rădăcinile lui sunt pierdute oricum
     roots = [i.directory for i in kept if i.directory is not None]
+    st.readable_indexes = len(roots)
     # 3. GC
     try:
         report.deleted_objects = _gc(st, roots, report)
@@ -1208,13 +1241,12 @@ def _gc(st, roots, report):
 def _rotate_singles(st, report, singles, keep):
     """Retention step 4: once the current set holds KEEP committed indexes the single files go,
     oldest first; before that the newest KEEP − n stay."""
-    n = len([x for x in _listdir(st.set_fd) if x.startswith("idx-")])
+    # M3: n = indexurile LIZIBILE rămase după rotație (din citirea rădăcinilor), nu orice nume idx-*
+    n = st.readable_indexes
     stay = max(0, keep - n)
     ordered = sorted(singles, key=lambda s: (_SINGLE.fullmatch(s).group(1), s))
     drop = ordered[:len(ordered) - stay] if stay else ordered
     for name in drop:
-        if not stat.S_ISREG(_lstat(st.root_fd, name).st_mode):
-            continue
         st.ops.unlink(st.root_fd, name, "single")
         report.deleted_singles.append(name)
     if drop:
