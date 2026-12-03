@@ -1942,6 +1942,40 @@ def test_h2(e):
           not [n for n in os.listdir(out) if n.startswith(".verify-")], os.listdir(out))
 
 
+def test_m1r(e):
+    """Review phase 5, M1: restore.sh keeps its private directory root's; the builder gets PRIV/w and
+    its bundle is taken by rename and checked before anything reads it."""
+    print("── review phase 5, M1: restore.sh's private directory")
+    kf = e.key_file("m1r.key")
+    set_volume(e, "m1rv", kf)
+    e.app("m1rv", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+    base = os.path.join(e.base, "m1r")
+    out, state = os.path.join(base, "out"), os.path.join(base, "state")
+    X = {"WEBTERM_VOLUME": "m1rv", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": out,
+         "WEBTERM_BACKUP_STATE_DIR": state, "WEBTERM_BACKUP_LAYOUT": "set"}
+    rc, o = e.run("backup.sh", extra=X)
+    idx = os.path.join(out, "sets", _sets(out)[0], _indexes(out)[0])
+    rc, o = restore(e, idx, "m1rv", PE, args=("--verify",))
+    calls = e.calls()
+    check("M1: restore --verify of an index → OK; the builder's only writable mount is PRIV/w",
+          rc == 0 and "restore test OK" in o and "/w:/out" in calls, (o[-300:], calls[-500:]))
+    secret = os.path.join(base, "root-secret")
+    with open(secret, "w") as f:
+        f.write("root only")
+    os.chmod(secret, 0o600)
+    e.put("hostops_pre", EVIL_BUNDLE)
+    try:
+        for kind in ("link", "hard"):
+            rc, o = restore(e, idx, "m1rv", dict(PE, EVIL=kind, EVIL_TARGET=secret), args=("--verify",))
+            calls = e.calls()
+            check("M1: the builder leaves a %s → refused before anything reads it"
+                  % ("symlink" if kind == "link" else "hard link"),
+                  rc != 0 and "plain file" in o and "app.hostops verify" not in calls
+                  and open(secret).read() == "root only", (o[-300:], calls[-300:]))
+    finally:
+        e.put("hostops_pre", None)
+
+
 def main():
     global FOREIGN_DB
     FOREIGN_DB = _foreign_db()
@@ -1957,7 +1991,7 @@ def main():
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r):
             if not want or t.__name__ in want:
                 t(e)
     finally:

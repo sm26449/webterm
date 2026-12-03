@@ -295,16 +295,22 @@ if [ "$SET_ROUTE" = 1 ]; then
   fi
   [ -n "${APP_IMG:-}" ] || APP_IMG=$(docker inspect --format '{{.Image}}' "$APP_CID") \
     || refuse "REFUSING: cannot inspect the app container — nothing was changed."
-  chown "$OWNER" "$PRIV" 2>/dev/null || true
+  # M1 (review faza 5): PRIV rămâne al root-ului; constructorul (uid-ul gateway-ului) primește doar
+  # PRIV/w, apoi bundle-ul e redenumit în PRIV și verificat (fișier obișnuit, o legătură, al uid-ului
+  # gateway-ului) înainte de orice citire — un symlink / hard link lăsat de el nu se urmează niciodată
+  { mkdir -m 700 -- "$PRIV/w" && chown -- "$OWNER" "$PRIV/w"; } \
+    || refuse "REFUSING: cannot prepare the builder's directory — nothing was changed."
   rc=0
   BOUT=$(docker run --rm --network none --user "$OWNER" --entrypoint python3 \
-    -v "$SET_ROOT:/backup:ro" -v "$PRIV:/out" -e WEBTERM_BACKUP_PASSPHRASE "$APP_IMG" \
+    -v "$SET_ROOT:/backup:ro" -v "$PRIV/w:/out" -e WEBTERM_BACKUP_PASSPHRASE "$APP_IMG" \
     -m app.hostops set-bundle --root /backup --set "$SET_NAME" --index "$SET_INDEX" --out /out "${UNLOCKED[@]}" 2>&1) || rc=$?
   [ "$rc" = 0 ] || refuse "$(printf '%s' "$BOUT" | tail -n3)" \
     "REFUSING: the bundle of '$SRC_NAME' could not be built — nothing was changed."
-  BUNDLE=$(find "$PRIV" -maxdepth 1 -type f -name 'bundle-*.wtbk' | head -n1)
-  [ -n "$BUNDLE" ] || refuse "REFUSING: the bundle builder wrote nothing — nothing was changed."
-  mv -- "$BUNDLE" "$PINNED"
+  BNAME=$(find "$PRIV/w" -mindepth 1 -maxdepth 1 -name 'bundle-*.wtbk' -printf '%f\n' | head -n1)
+  [ -n "$BNAME" ] || refuse "REFUSING: the bundle builder wrote nothing — nothing was changed."
+  mv -T -- "$PRIV/w/$BNAME" "$PINNED" || refuse "REFUSING: cannot take the bundle — nothing was changed."
+  { [ -f "$PINNED" ] && [ ! -L "$PINNED" ] && [ "$(stat -c '%h %u:%g' -- "$PINNED")" = "1 $OWNER" ]; } \
+    || refuse "REFUSING: the bundle builder did not leave a plain file of its own — nothing was changed."
   chmod 600 "$PINNED"
   SHA=$(sha256sum "$PINNED" | cut -d' ' -f1)
   WANT=$(printf '%s\n' "$BOUT" | sed -n 's/^index .* sha256 \([0-9a-f]*\)$/\1/p')
