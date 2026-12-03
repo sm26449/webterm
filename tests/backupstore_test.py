@@ -1589,8 +1589,28 @@ def n5_window_needs_name():
     check("set_gc: accept_loss 2 + numele lui → mutat în .bad", r.moved_indexes == [n2[1]], (r.reason, r.moved_indexes))
 
 
+def a_floor_monotone():
+    print("podeaua nu coboară niciodată; KEEP mărit nu creează îndoieli (round 2, A)")
+    for kg_on in (True, False):
+        c = fresh()
+        r1 = run(c, [1], keep=2)
+        vs = st.VerifyState(ok=True, when=time.time(), known_good=(r1.seq, r1.run_id)) if kg_on else None
+        for k in range(5):
+            run(c, [1, 2 + k], keep=2, verify_state=vs)
+        floor0 = ev(c).state(r1.set_id)[0]
+        res = []
+        for k, keep in enumerate((4, 4, 5, 3, 1, 2)):
+            r = run(c, [1, 9 + k], keep=keep, verify_state=vs)
+            res.append((keep, r.result, r.doubts[:2], r.retention))
+        floors = [floor0, ev(c).state(r1.set_id)[0]]
+        check("KEEP 2 → 4, 5, 3, 1, 2 peste 6 nopți (known-good %s) → fără îndoieli, podeaua nu coboară"
+              % ("da" if kg_on else "nu"),
+              all(x[1] == "committed" and not x[2] and x[3] == "ok" for x in res) and floors[1] >= floors[0],
+              (res, floors))
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs, n5_window_needs_name]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs, n5_window_needs_name, a_floor_monotone]
 
 
 def main():
