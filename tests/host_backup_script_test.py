@@ -1976,6 +1976,38 @@ def test_m1r(e):
         e.put("hostops_pre", None)
 
 
+FAIL_BUNDLE = ("import sys\nif sys.argv[1:2] == ['set-bundle']:\n"
+               "    print('outcome: structural'); sys.exit(3)\n")
+
+
+def test_m2r(e):
+    """Review phase 5, M2: the single archives are rotated only once the set's restore test passed and
+    its known-good index is inside the KEEP window — never while the test failed or never ran."""
+    print("── review phase 5, M2: single archives kept until the set is proven")
+    kf = e.key_file("m2r.key")
+    set_volume(e, "m2rv", kf)
+    e.app("m2rv", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+    base = os.path.join(e.base, "m2r")
+    out, state = os.path.join(base, "out"), os.path.join(base, "state")
+    X = {"WEBTERM_VOLUME": "m2rv", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": out,
+         "WEBTERM_BACKUP_STATE_DIR": state, "WEBTERM_BACKUP_KEEP": "1"}
+    e.run("backup.sh", extra=X)
+    X["WEBTERM_BACKUP_LAYOUT"] = "set"
+    rc, o = e.run("backup.sh", extra=X)
+    check("M2: first set night (restore test never passed) → the single archive stays",
+          rc == 0 and len(_singles(out)) == 1 and "kept until" in o, o[-300:])
+    e.put("hostops_pre", FAIL_BUNDLE)
+    try:
+        rc, o = e.run("backup.sh", extra=X)
+    finally:
+        e.put("hostops_pre", None)
+    check("M2: the restore test ran and failed → committed, the single archive still stays",
+          rc == 0 and "backup set: committed" in o and len(_singles(out)) == 1, o[-300:])
+    rc, o = e.run("backup.sh", extra=X)
+    check("M2: the restore test passes (its known-good index kept) → now it is rotated",
+          rc == 0 and _singles(out) == [], o[-300:])
+
+
 def main():
     global FOREIGN_DB
     FOREIGN_DB = _foreign_db()
@@ -1991,7 +2023,7 @@ def main():
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r):
             if not want or t.__name__ in want:
                 t(e)
     finally:

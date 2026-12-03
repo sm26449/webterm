@@ -587,8 +587,13 @@ set_mode() {   # the set operations; never returns
   BK_ENCRYPTED=true
   if [ "$(printf '%s\n' "$out" | sed -n 's/^retention: //p')" != ok ]; then
     BK_WARN="retention held ($(printf '%s\n' "$out" | sed -n 's/^retention: //p' | cut -c1-60)): nothing old was deleted — check the doubts (docs/INSTALL.md, backup sets)"
-  else
+  elif [ "$VS_FAILED" = 0 ] && [ "$(printf '%s\n' "$out" | sed -n 's/^verify-ok: //p')" = 1 ] \
+       && [ "$(printf '%s\n' "$out" | sed -n 's/^known-good-kept: //p')" = 1 ]; then
+    # M2: arhivele single dispar doar când setul are un index dovedit bun (ultima trecere reușită,
+    # known-good-ul ei încă păstrat) — niciodată cât restore test-ul e eșuat sau încă nefăcut
     rotate_singles "$(printf '%s\n' "$out" | sed -n 's/^readable-indexes: //p')"
+  else
+    BK_NOTE="${BK_NOTE:+$BK_NOTE; }single archives kept until the set's restore test has passed"
   fi
   # restore test-ul întregului set era scadent și n-a trecut (eșuat sau sărit): alarma vine prin
   # înregistrarea `backup` (warn → System health), în fiecare noapte până trece — acoperă și „restante"
@@ -596,6 +601,7 @@ set_mode() {   # the set operations; never returns
     BK_WARN="${BK_WARN:+$BK_WARN; }the whole-set restore test is due and did not pass (scripts/backup.sh --verify-set)"
   fi
   echo "backup set: committed ($BK_ARCHIVE)"
+  [ -z "$BK_NOTE" ] || echo "note: $BK_NOTE"
   [ -z "$BK_WARN" ] || echo "WARNING: $BK_WARN"
   exit 0
 }

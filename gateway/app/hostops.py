@@ -934,7 +934,23 @@ def cmd_set_backup(args):
     finally:
         if lock is not None:
             lock.release()
-    return _say_report(r)
+    rc = _say_report(r)
+    # M2 (review faza 5): backup.sh rotește arhivele single doar când ultima trecere a întregului set a
+    # reușit și indexul ei known-good e încă păstrat pe disc (în fereastra KEEP sau ținut ca known-good)
+    print("verify-ok: %d" % (1 if vs.ok is True and not vs.structural_newer else 0))
+    print("known-good-kept: %d" % (1 if _known_good_kept(args.root, r, vs) else 0))
+    return rc
+
+
+def _known_good_kept(root, r, vs):
+    if vs.known_good is None or r.set_id is None or r.retention != "ok":
+        return False
+    seq, run_id = vs.known_good
+    try:
+        st = os.lstat(os.path.join(root, bs.set_dir_name(r.set_id), bs.index_name(seq, run_id)))
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode)
 
 
 def cmd_set_gc(args):
