@@ -86,7 +86,13 @@ _HELD = []
 
 
 class Refused(Exception):
-    """Known uncommitted: nothing was published (exit 3)."""
+    """Known uncommitted: nothing was published (exit 3). `code`: "lock" (another holder of the set
+    lock) or "space" (no room above the reserve) when the refusal is not about the set's bytes;
+    the whole-set pass reports those as `skipped-lock` / `skipped-space`, never `structural`."""
+
+    def __init__(self, msg="", code=""):
+        super().__init__(msg)
+        self.code = code
 
 
 class Uncertain(Exception):
@@ -337,7 +343,7 @@ class SetLock:
             try:
                 fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise Refused("another backup, set GC or restore holds the backup set lock") from None
+                raise Refused("another backup, set GC or restore holds the backup set lock", code="lock") from None
             cur = os.stat(LOCK_NAME, dir_fd=root_fd, follow_symlinks=False)
             if (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino):
                 raise Refused("the backup set lock was replaced")
@@ -1808,7 +1814,7 @@ def build_bundle(root, passphrase, set_name, index_name, out_dir, *, unlocked_co
             sv = os.fstatvfs(dfd)
             need = bundle_len(d)
             if sv.f_bavail * sv.f_frsize - need < keep:
-                raise Refused("not enough space for the bundle: %d MiB needed above the %d MiB reserve"
+                raise Refused(code="space", msg="not enough space for the bundle: %d MiB needed above the %d MiB reserve"
                               % (need >> 20, keep >> 20))
             target = "bundle-%s.wtbk" % run.hex()
             try:

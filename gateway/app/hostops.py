@@ -36,6 +36,11 @@ digest is checked when the input ends, which is before the end of the archive is
 before anything is published; WTBK1 and 3.7 archives are read whole (≤ 2 GiB, as before). Legacy archives (a 3.7 tar.gz, already decrypted by
 the script) go through the same public `backup` entry points.
 
+Outcome line (§12.10.2 whole-set verification): `verify` and `set-bundle` print exactly one
+`outcome: ok | ok-quarantine | structural | needs-original-key | refused-policy | skipped-lock |
+skipped-space` per run, refusals included (a refusal before the route is chosen — the WTBK2 header,
+the passphrase, the volume's own key — is `structural`); a missing line never means ok.
+
 Exit codes (R-M1, stage-restore): 0 committed — the new flag is published and its directory
 fsynced; 3 refused before any change — the data volume is exactly as it was (the caller may
 restart the app); 4 outcome uncertain — something failed after the volume began to change (a
@@ -203,11 +208,22 @@ def _bundle_of(r):
     try:
         br = bs.BundleReader(r, set_id=None, max_wts=r.plain_len)
     except wtbk.WtbkError as e:
-        _say("outcome: structural")
+        _outcome("structural")
         raise Refused("the bundle is refused: %s" % _refusal(e)) from None
     budget = {"max_plaintext": br.directory.wts_len, "max_unpacked": br.index_unpacked_len,
               "expect_unpacked": br.index_unpacked_len}
     return br, br.wts(), budget
+
+
+_OUTCOME = {"said": False}
+
+
+def _outcome(word, out=False):
+    """L1 (faza 4): exactly one `outcome: <word>` per verify / set-bundle run (stdout on success,
+    stderr on a refusal); main() adds `structural` to any refusal that did not name one."""
+    if not _OUTCOME["said"]:
+        _OUTCOME["said"] = True
+        (print if out else _say)("outcome: %s" % word)
 
 
 def verify_outcome(e=None, info=None):
@@ -575,8 +591,7 @@ def cmd_verify(args):
                     info["bundle"] = True
                 r.finish()
             except Exception as e:              # noqa: BLE001 — orice eroare a cititorului = refuz
-                if bun is not None:
-                    _say("outcome: %s" % verify_outcome(e))
+                _outcome(verify_outcome(e))
                 raise Refused("the archive is refused: %s" % _refusal(e)) from None
             digest = src.digest
         else:
@@ -598,8 +613,7 @@ def cmd_verify(args):
     print("sha256: %s" % digest)
     print("volume: %s" % inv.kind)
     print("archive: %s" % ("legacy-import" if route == "legacy-import" else info.get("format") or "legacy"))
-    if info.get("bundle"):
-        print("outcome: %s" % verify_outcome(None, info))
+    _outcome(verify_outcome(None, info), out=True)
     if hk is not None:
         print("master-key: %s (%s) opens this volume's keys.wtk" % (kr.key_id(hk.mk).hex(), resolved.source))
         print("volume-key: %d" % (resolved.source == "volume"))
@@ -724,7 +738,9 @@ def cmd_set_bundle(args):
         res = backupstore.build_bundle(args.root, _passphrase(), args.set, args.index, args.out,
                                        unlocked_copy=args.unlocked_copy)
     except (backupstore.Refused, wtbk.WtbkError, OSError, ValueError) as e:
-        _say("outcome: structural")
+        # L1 (faza 4): lacăt ținut / lipsă de spațiu nu sunt defecte ale setului
+        code = getattr(e, "code", "")
+        _outcome("skipped-lock" if code == "lock" else "skipped-space" if code == "space" else "structural")
         raise Refused("the bundle cannot be built: %s" % _refusal(e)) from None
     print("index %s run_id %s sha256 %s" % (res["index"], res["run_id"], res["sha256"]))
     print("bundle: %s" % res["path"])
@@ -765,17 +781,22 @@ def main(argv=None):
     sb.add_argument("--out", required=True)
     sb.add_argument("--unlocked-copy", action="store_true")
     args = p.parse_args(argv)
+    _OUTCOME["said"] = False
     fn = {"backup": cmd_backup, "verify": cmd_verify, "stage-restore": cmd_stage,
           "estimate": cmd_estimate, "set-bundle": cmd_set_bundle}[args.cmd]
     try:
         return fn(args)
     except (Refused, PinMismatch) as e:
+        if args.cmd in ("verify", "set-bundle"):
+            _outcome("structural")
         _say("REFUSING: %s" % e)
         return EXIT_REFUSED
     except Uncertain as e:
         _say("UNCERTAIN: %s" % e)
         return EXIT_UNCERTAIN
     except keys.BootRefused as e:
+        if args.cmd in ("verify", "set-bundle"):
+            _outcome("structural")
         _say("REFUSING: %s" % _refusal(e))
         return EXIT_REFUSED
 

@@ -580,6 +580,17 @@ def g_outcomes(src, root, blob):
     sha = hashlib.sha256(blob).hexdigest()
     rc, out = hostops_call(["verify", "--sha256", sha], blob, ENV)
     check("ok", rc == 0 and "outcome: ok" in out, out[-200:])
+    # L1 (faza 4): contractul `outcome:` — verify scrie mereu o linie; set-bundle numește skipped-lock / -space
+    wrongpw = dict(ENV, WEBTERM_BACKUP_PASSPHRASE="wrong")
+    rc, out = hostops_call(["verify", "--sha256", sha], blob, wrongpw)
+    check("verify, a wrong passphrase (WTBK2 header) → exit 3 with `outcome: structural`",
+          rc == hostops.EXIT_REFUSED and "outcome: structural" in out, out[-200:])
+    rc, out = hostops_call(["verify", "--sha256", sha], blob, dict(ENV, WEBTERM_MASTER_KEY_FILE=key_file(MK2, "mkx.key")))
+    check("verify, the volume's key refused before the route → exit 3 with an `outcome:` line",
+          rc == hostops.EXIT_REFUSED and "outcome: structural" in out, out[-200:])
+    rc, out = hostops_call(["verify", "--sha256", sha], blob, ENV)
+    check("verify, accepted → `outcome: ok` (every verify prints exactly one outcome line)",
+          rc == 0 and out.count("outcome: ") == 1, out[-200:])
     bad = blob[:200] + bytes([blob[200] ^ 1]) + blob[201:]
     rc, out = hostops_call(["verify", "--sha256", hashlib.sha256(bad).hexdigest()], bad, ENV)
     check("a bit flipped in the bundle → structural", rc == hostops.EXIT_REFUSED and "outcome: structural" in out,
@@ -614,6 +625,27 @@ def g_outcomes(src, root, blob):
           out[-300:])
     rc, out = hostops_call(["set-bundle", "--root", root, "--set", set_name, "--index", names[0], "--out", out_dir],
                            b"", dict(ENV, WEBTERM_BACKUP_PASSPHRASE="wrong"))
+    import fcntl
+    lfd = os.open(os.path.join(root, bstore.LOCK_NAME), os.O_RDONLY)
+    try:
+        fcntl.flock(lfd, fcntl.LOCK_EX)
+        os.makedirs(os.path.join(BASE, "cli-lock"), 0o700)
+        rc, out = hostops_call(["set-bundle", "--root", root, "--set", set_name, "--index", names[0], "--out",
+                                os.path.join(BASE, "cli-lock")], b"", ENV)
+    finally:
+        os.close(lfd)
+    check("set-bundle while a writer holds the set lock → `outcome: skipped-lock`", rc == hostops.EXIT_REFUSED
+          and "outcome: skipped-lock" in out, out[-200:])
+    real_vfs = os.fstatvfs
+    os.fstatvfs = lambda fd: os.statvfs_result((4096, 4096, 1000, 1, 1, 1000, 1000, 1000, 0, 255))
+    try:
+        os.makedirs(os.path.join(BASE, "cli-space"), 0o700)
+        rc, out = hostops_call(["set-bundle", "--root", root, "--set", set_name, "--index", names[0], "--out",
+                                os.path.join(BASE, "cli-space")], b"", ENV)
+    finally:
+        os.fstatvfs = real_vfs
+    check("set-bundle without room for the bundle → `outcome: skipped-space`", rc == hostops.EXIT_REFUSED
+          and "outcome: skipped-space" in out, out[-200:])
     # M1 (faza 4): același index construit de două ori în același director: primul rămâne
     first = os.path.join(out_dir, files[0])
     before = open(first, "rb").read()
