@@ -888,6 +888,77 @@ def bundle_unpacked():
               and (want is not None or b.index_unpacked_len == unpacked - 232), (why, src.pos))
 
 
+def gaps(sk, obj, idx):
+    print("goluri de test ale review-ului fazei 1 (L5)")
+    with KdfCount() as kc:
+        why = reason(lambda: bs.IndexReader(io.BytesIO(idx), PASS, file_len=len(idx) + 1, set_id=SET_ID, seq=SEQ,
+                                            run_id=RUN_ID, max_wts=1 << 30))
+    check("index: lungimea fișierului ≠ formula → bad-file-length, 0 KDF", why == "bad-file-length" and kc.n == 0, why)
+    # un cap de director cu count care nu încape în plain_len: refuzat după primul chunk
+    sha = hashlib.sha256(b"").digest()
+    big = the_dir(entries=[(i.to_bytes(16, "big"), sha, 0) for i in range(30000)], wts_len=0)
+    head = bytearray(big.encode())
+    struct.pack_into("<I", head, 64, 60000)
+    blob = raw_wtbk(2, bytes(head))
+    src = Src(blob)
+    why = reason(lambda: bs.IndexReader(src, PASS, file_len=len(blob), set_id=SET_ID, seq=SEQ, run_id=RUN_ID,
+                                        max_wts=1 << 30))
+    check("index: count din cap > plain_len → bad-plain-len după primul chunk",
+          why == "bad-plain-len" and src.pos == 88 + (1 << 20) + 16, (why, src.pos))
+    for n_ent in (0, 1):
+        d = the_dir(entries=[] if n_ent == 0 else [(GEN, hashlib.sha256(GEN_PT).digest(), 232)], wts_len=0)
+        out = io.BytesIO()
+        w = bs.IndexWriter(out, PASS, d, unpacked_len=0, wts_sha256=hashlib.sha256(b"").digest(), **FAST)
+        w.close()
+        r, got = read_index(out.getvalue())
+        out = io.BytesIO()
+        w = bs.BundleWriter(out, PASS, d, index_unpacked_len=0, wts_sha256=hashlib.sha256(b"").digest(), **FAST)
+        if n_ent:
+            w.write(GEN_PT)
+        w.close()
+        dd, wb, objs = read_bundle(out.getvalue())
+        check("index și bundle cu %d intrări și WTS1 gol: roundtrip" % n_ent,
+              got == b"" and r.directory.count == n_ent and wb == b"" and len(objs) == n_ent and dd.count == n_ent)
+    b = bs.Bounded(Src(b"abc"), 5)
+    check("Bounded: read(-1) → unbounded-read; sursa scurtă → truncated; finish cu rest → refuz",
+          reason(lambda: b.read(-1)) == "unbounded-read" and b.read(5) == b"abc" and reason(lambda: b.read(5)) == "truncated"
+          and reason(bs.Bounded(Src(b"abc"), 2).finish) == "unconsumed-plaintext")
+    r = bs.IndexReader(io.BytesIO(idx), PASS, file_len=len(idx), set_id=SET_ID, seq=SEQ, run_id=RUN_ID, max_wts=5)
+    s = r.wts()
+    check("WTS1: substream-ul se oprește la wts_len (EOF propriu, nimic citit peste)",
+          s.read(100) == b"hello" and s.read(100) == b"" and s.left == 0)
+    r.finish()
+    check("ObjectReader: expect doar din nume (plain_len None) → acceptat",
+          read_object(obj, sk, expect=(GEN, bytes.fromhex(GEN_SHA), None)) == GEN_PT)
+    check("Directory: tampon brut nealiniat / entries și raw deodată → refuz",
+          reason(lambda: bs.Directory(set_id=SET_ID, run_id=RUN_ID, seq=1, created=0, wts_len=0, raw=b"x" * 55))
+          == "truncated-directory"
+          and reason(lambda: bs.Directory(set_id=SET_ID, run_id=RUN_ID, seq=1, created=0, wts_len=0, entries=[],
+                                          raw=b"")) == "bad-directory")
+    import threading
+
+    class Slow:
+        def __init__(self):
+            self.ev, self.go = threading.Event(), threading.Event()
+
+        def write(self, b):
+            if len(b) > 1000:
+                self.ev.set()
+                self.go.wait(5)
+            return len(b)
+    sink = Slow()
+    d = the_dir(entries=[], wts_len=3 << 20)
+    w = bs.IndexWriter(sink, PASS, d, unpacked_len=0, wts_sha256=bytes(32), **FAST)
+    t = threading.Thread(target=lambda: reason(lambda: w.write(bytes(2 << 20))))
+    t.start()
+    sink.ev.wait(5)
+    why = reason(lambda: w.write(b"x"))
+    sink.go.set()
+    t.join()
+    check("scriere concurentă → writer-concurrent, writerul rămâne stricat",
+          why == "writer-concurrent" and reason(w.close) is not None, why)
+
+
 def main():
     source_hygiene()
     bundle_unpacked()
@@ -895,6 +966,7 @@ def main():
     hash_under_lock()
     sk, obj, idx, bundle = vectors()
     required_args(sk, obj, idx, bundle)
+    gaps(sk, obj, idx)
     negatives(sk, obj, idx, bundle)
     tamper(sk, obj, idx, bundle)
     writers(sk)
