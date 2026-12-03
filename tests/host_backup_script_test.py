@@ -2139,7 +2139,7 @@ def test_l2r(e):
     check("L2: a stale .verify-* directory is swept", rc == 0 and not os.path.exists(os.path.join(out, ".verify-stale1")),
           os.listdir(out))
     # TERM la mijlocul unei rulări: trap-ul scoate ajutoarele ACESTUI pid
-    e.put("hostops_pre", "import time, sys\nif sys.argv[1:2] == ['set-backup']:\n    time.sleep(30)\n")
+    e.put("hostops_pre", "import time, sys\nif sys.argv[1:2] == ['set-backup']:\n    time.sleep(5)\n")
     e.reset_calls()
     try:
         p = subprocess.Popen(["bash", os.path.join(e.scripts, "backup.sh")], cwd=e.inst, env=e.env(X),
@@ -2213,13 +2213,19 @@ def test_l4r(e):
         os.unlink(os.path.join(e.scripts, "host-health.sh"))
 
 
-def main():
+# suita trecuse de 420 s (termenul per-suită din run-tests.sh) după testele de seturi: partea de
+# seturi rulează din host_backup_sets_test.py, cu acelaşi Env şi aceleaşi ajutoare
+SET_TESTS = ("test_sets", "test_h1", "test_h2", "test_m1r", "test_m2r", "test_m3r", "test_m4r",
+             "test_l1r", "test_l2r", "test_l4r")
+
+
+def main(only_sets=False):
     global FOREIGN_DB
     FOREIGN_DB = _foreign_db()
     # 3.8 (repetiţia e2e a activării): containerul nou în care rulează codul gateway-ului (backup
     # offline, staging-ul restore-ului) primeşte ACELAŞI flag de înregistrări criptate ca app-ul;
     # fără el, restore.sh refuza orice arhivă cu înregistrări WTX1 / jurnal de ştergeri
-    for sc in ("backup.sh", "restore.sh"):
+    for sc in (() if only_sets else ("backup.sh", "restore.sh")):
         src = open(os.path.join(REPO, "scripts", sc)).read()
         check("%s: the tool container gets the app's WEBTERM_TX_RECORDINGS" % sc,
               "sed -n 's/^WEBTERM_TX_RECORDINGS=//p'" in src
@@ -2229,6 +2235,8 @@ def main():
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
                   test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r):
+            if (t.__name__ in SET_TESTS) != only_sets:
+                continue
             if not want or t.__name__ in want:
                 t(e)
     finally:
