@@ -53,7 +53,7 @@ STATUSES = ("ok", "warn", "error", "skipped")
 TIMER_STATES = ("enabled", "disabled", "missing")
 KIT_KEYS = ("backup", "cert_check", "cleanup")          # host-health.sh's kit report (3.6.9)
 TIMERS = ("webterm-backup.timer", "webterm-cert-check.timer", "webterm-host-health.timer",
-          "webterm-docker-cleanup.timer")
+          "webterm-docker-cleanup.timer", "webterm-backup-verify.timer")
 _VERSION_RE = re.compile(r"^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}$")
 _PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _BASENAME_RE =re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")

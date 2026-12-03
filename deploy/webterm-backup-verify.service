@@ -1,12 +1,18 @@
 [Unit]
 Description=WebTerm — whole-set restore test of the backup set (when due)
 Wants=webterm-backup-verify.timer
+# după backup-ul nocturn, niciodată în paralel cu el: lacătul de lifecycle îl face să sară („busy"),
+# nu să eșueze; ordinea asta doar evită încercarea când pornesc amândouă odată
+After=webterm-backup.service docker.service
 
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/webterm
-# Acționează doar în modul set și doar când ultima trecere reușită e mai veche de
-# WEBTERM_BACKUP_DEEP_DAYS (implicit 7); altfel iese 0 imediat.
+# Acționează doar în modul set, doar când există un set și doar când ultima trecere reușită e mai
+# veche de WEBTERM_BACKUP_DEEP_DAYS (implicit 7); altfel iese 0 imediat, fără niciun container.
 ExecStart=/opt/webterm/scripts/backup.sh --verify-set --if-due
 SuccessExitStatus=0
 EnvironmentFile=-/etc/default/webterm-backup
+# un test de restore citește tot setul: cu prioritate mică, ca să nu încetinească app-ul
+Nice=10
+IOSchedulingClass=idle

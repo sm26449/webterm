@@ -26,8 +26,8 @@ no() { FAIL=$((FAIL + 1)); echo "  ✗ $*"; }
 secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'; }
 cleanup() {
   docker rm -f $APP $APP2 $APP3 >/dev/null 2>&1 || true
-  # ajutoarele `docker run --rm` ale scripturilor, dacă un kill le-a lăsat
-  for c in $(docker ps -aq --filter "volume=$VOL" --filter "volume=$VOL2" 2>/dev/null); do docker rm -f "$c" >/dev/null 2>&1; done
+  # ajutoarele numite de backup.sh pentru volumele de test, dacă un kill le-a lăsat (doar ale noastre)
+  for c in $(docker ps -aq --filter "name=^webterm-bk-$P-" 2>/dev/null); do docker rm -f "$c" >/dev/null 2>&1; done
   docker volume rm -f $VOL $VOL2 $VOL3 >/dev/null 2>&1 || true
   mountpoint -q "$SMALL" 2>/dev/null && umount "$SMALL"
   rm -rf "$WORK"
@@ -133,6 +133,16 @@ echo "      sessions/tx_files: $(in_vol $VOL "$SESS_COUNT")"
 docker start $APP >/dev/null; healthy $APP || no "app did not come back after the seed"
 
 # ── 2. referinţa single-file, apoi trei rulări set KEEP=2 (app pornit: helperul viu .ctl) ─────────
+# H1 (review faza 5): pe o instalare single, timerul restore test-ului nu face nimic: niciun container,
+# niciun chown, nicio stare
+echo "── the verify timer on a default (single) install"
+b0=$(stat -c %u:%g:%a "$WORK/bk"); c0=$(docker ps -aq | wc -l)
+if LAYOUT=single WEBTERM_BACKUP_STATE_DIR="$WORK/state-h1" bk $VOL $APP --verify-set --if-due \
+   && grep -q 'nothing to do' "$WORK/last.log" && [ "$(stat -c %u:%g:%a "$WORK/bk")" = "$b0" ] \
+   && [ ! -e "$WORK/state-h1" ] && [ ! -e "$WORK/bk/sets" ] && [ "$(docker ps -aq | wc -l)" = "$c0" ]; then
+  ok "verify timer, layout single → exit 0, no container, no chown, no state"
+else no "verify timer on a single install"; last; fi
+
 echo "── single file vs set (app running, KEEP=2)"
 s0=$(date +%s.%N)
 LAYOUT=single bk $VOL $APP && ok "single-file backup" || { no "single-file backup"; last; }
@@ -162,13 +172,11 @@ for d in 0.3 0.8 1.5 2.5 4; do
   kill -9 -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   # un `docker run` ucis NU opreşte containerul lui: ajutorul (scriitorul) ucis şi el, ca la un crash
   # al maşinii; până dispare, lacătul setului îl ţine (o rulare nouă e refuzată: corect)
+  # doar ajutoarele numite de backup.sh pentru volumul de test (webterm-bk-wtci-bset-vol-…): nimic altceva
   for _ in $(seq 1 20); do
-    left=""
-    for c in $(docker ps -q --filter "ancestor=$IMG"); do
-      [ "$(docker inspect -f '{{.Name}}' "$c")" = "/$APP" ] && continue
-      left=1; docker kill -s KILL "$c" >/dev/null 2>&1
-    done
+    left=$(docker ps -q --filter "name=^webterm-bk-$VOL-")
     [ -z "$left" ] && break
+    printf '%s\n' "$left" | xargs docker kill -s KILL >/dev/null 2>&1
     sleep 1
   done
   if bk $VOL $APP && grep -q 'backup set: committed' "$WORK/last.log"; then ok "killed at ${d}s → the next run commits"

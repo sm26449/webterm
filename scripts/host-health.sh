@@ -68,7 +68,7 @@ if [ "$TEST_MODE" = 1 ]; then
   CF_API="${WEBTERM_CF_API:-$CF_API}"
   STATUS_BASE="${WEBTERM_STATUS_BASE:-}"
 fi
-TIMERS="webterm-backup.timer webterm-cert-check.timer webterm-host-health.timer webterm-docker-cleanup.timer"
+TIMERS="webterm-backup.timer webterm-cert-check.timer webterm-host-health.timer webterm-docker-cleanup.timer webterm-backup-verify.timer"
 
 MODE=run
 REC_ID="" REC_STATUS="" REC_MSG="" REC_DATA=""
@@ -347,7 +347,7 @@ if [ "$MODE" = install ]; then
     exit 0
   fi
   changed=""
-  for unit in webterm-host-health webterm-docker-cleanup; do
+  for unit in webterm-host-health webterm-docker-cleanup webterm-backup-verify; do
     svc="$SYSTEMD_DIR/$unit.service"
     if [ -f "$svc" ] && ! grep -q "^WorkingDirectory=$ROOT\$" "$svc"; then
       other=$(grep -m1 '^WorkingDirectory=' "$svc" | cut -d= -f2- || true)
@@ -370,7 +370,7 @@ if [ "$MODE" = install ]; then
   if [ -n "$changed" ]; then
     "$SYSTEMCTL" daemon-reload || note "systemctl daemon-reload failed — run it by hand"
   fi
-  for unit in webterm-host-health webterm-docker-cleanup; do
+  for unit in webterm-host-health webterm-docker-cleanup webterm-backup-verify; do
     [ -f "$SYSTEMD_DIR/$unit.timer" ] || continue
     grep -q "^WorkingDirectory=$ROOT\$" "$SYSTEMD_DIR/$unit.service" 2>/dev/null || continue
     if [ "$("$SYSTEMCTL" is-enabled "$unit.timer" 2>/dev/null || true)" != enabled ] \

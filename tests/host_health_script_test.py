@@ -164,7 +164,7 @@ def make_tree(base):
     for s in ("host-health.sh", "docker-cleanup.sh"):
         shutil.copy(os.path.join(ROOT, "scripts", s), os.path.join(inst, "scripts", s))
         os.chmod(os.path.join(inst, "scripts", s), 0o755)
-    for u in ("webterm-host-health", "webterm-docker-cleanup"):
+    for u in ("webterm-host-health", "webterm-docker-cleanup", "webterm-backup-verify"):
         for ext in ("service", "timer"):
             shutil.copy(os.path.join(ROOT, "deploy", "%s.%s" % (u, ext)), os.path.join(inst, "deploy"))
     fake = os.path.join(base, "fake")
@@ -374,14 +374,17 @@ def main():
             if os.path.exists(os.path.join(sysd, "webterm-host-health.service")) else ""
         check("--install renders the units for THIS directory", rc == 0 and "WorkingDirectory=%s\n" % inst in rendered
               and "ExecStart=%s/scripts/host-health.sh" % inst in rendered and "/opt/webterm" not in rendered, out[-300:])
-        check("…all four files", sorted(os.listdir(sysd)) == sorted(
+        check("…all six files (3.9.x: + the backup set's restore-test timer)", sorted(os.listdir(sysd)) == sorted(
             ["webterm-host-health.service", "webterm-host-health.timer",
-             "webterm-docker-cleanup.service", "webterm-docker-cleanup.timer"]), os.listdir(sysd))
+             "webterm-docker-cleanup.service", "webterm-docker-cleanup.timer",
+             "webterm-backup-verify.service", "webterm-backup-verify.timer"]), os.listdir(sysd))
         sc = open(os.path.join(fake, "systemctl")).read()
         check("…daemon-reload + enable --now the timers", "daemon-reload" in sc
-              and "enable --now webterm-host-health.timer" in sc and "enable --now webterm-docker-cleanup.timer" in sc, sc)
+              and "enable --now webterm-host-health.timer" in sc and "enable --now webterm-docker-cleanup.timer" in sc
+              and "enable --now webterm-backup-verify.timer" in sc, sc)
         mt = {f: os.stat(os.path.join(sysd, f)).st_mtime_ns for f in os.listdir(sysd)}
-        open(os.path.join(fake, "enabled"), "w").write("webterm-host-health.timer\nwebterm-docker-cleanup.timer\n")
+        open(os.path.join(fake, "enabled"), "w").write(
+            "webterm-host-health.timer\nwebterm-docker-cleanup.timer\nwebterm-backup-verify.timer\n")
         open(os.path.join(fake, "systemctl"), "w").write("")
         rc, out = run(base, inst, fake, "host-health.sh", "--install")
         check("a second --install changes nothing", rc == 0 and mt == {f: os.stat(os.path.join(sysd, f)).st_mtime_ns
