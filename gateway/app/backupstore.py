@@ -1335,7 +1335,9 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
     elif floor is not None:
         missing = set(q for q in range(floor, newest + 1) if q not in names_present)
     else:
-        missing = set()
+        # C: fără podea, ultimul commit din host health care lipsește de pe disc intră totuși în `lost`,
+        # ca pierderea să rămână fixată și în nopțile următoare (după ce commit-ul nou rescrie dovada)
+        missing = set(x[0] for x in (prior, last) if x is not None and x[0] not in names_present)
     known_lost = (missing | lost) - acked
     now_acked = known_lost & set(accept_loss)
     known_lost -= now_acked

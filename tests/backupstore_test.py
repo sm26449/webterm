@@ -1673,8 +1673,34 @@ def b_bounded_seqs():
     check("… și un fișier mai mare decât limita e refuzat ca atare (nu un JSON tăiat)", "too large" in res, res)
 
 
+def c_v1_loss_persists():
+    print("fără podea (evidență v1): pierderea dovedită de host health persistă (round 2, C)")
+    import json
+    c = fresh()
+    for g in ([1], [2], [3]):
+        run(c, g, keep=3)
+    p = ev(c).path
+    with open(p) as f:
+        d = json.load(f)
+    k = list(d)[0]
+    e = d[k]
+    d[k] = [e["seq"], e["run"], e["when"]]          # înapoi la versiunea 1: fără podea
+    with open(p, "w") as f:
+        json.dump(d, f)
+    sd = os.path.join(root_of(c), cur_set(c)[0])
+    for n in indexes(c):
+        os.unlink(os.path.join(sd, n))
+    objs = set(objects_on_disk(c))
+    rs = [run(c, [9 + i], keep=2) for i in range(4)]
+    check("evidență v1, toate indexurile pierdute: 4 nopți îndoială, niciun obiect vechi șters",
+          all(r.result == "committed" and r.doubts and r.gc == "skipped: doubt" for r in rs)
+          and objs <= set(objects_on_disk(c)), [(r.doubts[:1], r.deleted_objects) for r in rs])
+    r = run(c, [13], keep=2, accept_loss=(3,))
+    check("  … --accept-loss 3 → reia", not r.doubts and r.gc == "ok", r.doubts)
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs, n5_window_needs_name, a_floor_monotone, b_bounded_seqs]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs, n5_window_needs_name, a_floor_monotone, b_bounded_seqs, c_v1_loss_persists]
 
 
 def main():
