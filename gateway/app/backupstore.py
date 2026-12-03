@@ -25,7 +25,8 @@ Entry points (all under the set lock, taken here, once per process):
     write_run(root, passphrase, source, keep=…, evidence=…, …)   steps 1–11 of "Order" → Report
     set_gc(root, passphrase, installation=…, evidence=…, accept_loss=…, accept_names=…)
                                                                  no snapshot, no rotation
-    retire_set(root, passphrase, set_id, evidence=…, force=…)    operator-only deletion of a set
+    retire_set(root, passphrase, set_id, evidence=…, force_opens=…, force_recent=…)
+                                                                 operator-only deletion of a set
     SetLock(root_fd, exclusive=…, unlocked_copy=…)               the lock alone (bundle builder)
 
 Fail closed: anything that may reference an object (an unreadable index, a lost newest or middle
@@ -1500,17 +1501,18 @@ def _move_acknowledged(st, sk, report, accept_loss, accept_names):
 RETIRE_RECENT_SECS = 30 * 86400
 
 
-def retire_set(root, passphrase, set_id, *, evidence, force=False, recent_secs=RETIRE_RECENT_SECS, now=None,
-               ops=None):
+def retire_set(root, passphrase, set_id, *, evidence, force_opens=False, force_recent=False,
+               recent_secs=RETIRE_RECENT_SECS, now=None, ops=None):
     """`backup.sh --retire-set <set_id>`: the operator deletes one set that is not the current one
     (inactive, damaged, or an abandoned initialization). The whole set is scanned first; anything
     outside the layout (a symlink, a non-regular file, an unknown name) keeps the set, reported,
     and nothing is deleted. Then: indexes, objects and `.bad`, `.tmp`, SET, the directories.
     M4: only the target's SET is opened (one KDF), never the others, so this works with 17 sets or
-    with two that open; a target that opens with this passphrase is refused unless `force` (with
-    two such sets the store cannot tell which is "current": the operator chooses). L2: a set that
-    host health (`evidence`) records as committed within `recent_secs` (30 days) is refused unless
-    `force`: it was being written recently, so it is probably not the one to throw away."""
+    with two that open; a target that opens with this passphrase is refused unless `force_opens`
+    (with two such sets the store cannot tell which is "current": the operator chooses). L2: a set
+    that host health (`evidence`) records as committed within `recent_secs` (30 days) is refused
+    unless `force_recent`: it was being written recently. With **no** host-health record for the
+    set, nothing proves either way, so both flags are required (re-review L2)."""
     report = Report(result="refused", set_id=set_id)
     st = _Store(root, passphrase, ops)
     try:
@@ -1525,10 +1527,13 @@ def retire_set(root, passphrase, set_id, *, evidence, force=False, recent_secs=R
             t = target[0]
             when = evidence.committed_at(set_id)
             now_ = time.time() if now is None else now
-            if when is not None and now_ - when < recent_secs and not force:
-                raise Refused("%s was committed %.1f days ago (host health): retire it only with --force"
+            if when is None and not (force_opens and force_recent):
+                raise Refused("%s has no record in host health: nothing shows when it was last written or "
+                              "whether it is current; retire it only with --force-opens --force-recent" % name)
+            if when is not None and now_ - when < recent_secs and not force_recent:
+                raise Refused("%s was committed %.1f days ago (host health): retire it only with --force-recent"
                               % (name, max(0.0, now_ - when) / 86400))
-            if t.state == "candidate" and not force:
+            if t.state == "candidate" and not force_opens:
                 try:
                     bs.open_set(t.blob, passphrase)
                     opens = True
@@ -1538,7 +1543,7 @@ def retire_set(root, passphrase, set_id, *, evidence, force=False, recent_secs=R
                     opens = False
                 if opens:
                     raise Refused("%s opens with this passphrase: it is (or may be) the current set; "
-                                  "retire it only with --force" % name)
+                                  "retire it only with --force-opens" % name)
             plan = _retire_plan(st.root_fd, name)
             if plan["unknown"]:
                 report.unknown += plan["unknown"]
