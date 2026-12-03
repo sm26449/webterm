@@ -100,6 +100,8 @@ _bk_status() {
   local rc=$? st=ok msg
   [ -z "${BK_TMP:-}" ] || rm -f "$BK_TMP"      # o arhivă neverificată nu rămâne niciodată
   [ -z "${PASSDIR:-}" ] || rm -rf -- "$PASSDIR"
+  [ -z "${VPRIV:-}" ] || rm -rf -- "$VPRIV"
+  [ -z "${HELPER_PFX:-}" ] || helpers_rm "$HELPER_PFX-$$-"
   [ -x "$BK_SELF_DIR/host-health.sh" ] || return 0
   if [ "$OP" != backup ]; then
     if [ "$OP" = verify-set ] && [ "$rc" != 0 ] && [ "$BK_RECORDED" = 0 ]; then
@@ -156,6 +158,20 @@ lifecycle_lock() {   # lifecycle_lock INSTALL_DIR → returns holding the lock; 
 lifecycle_lock "$(cd "$BK_SELF_DIR/.." && pwd -P)"
 
 VOLUME="${WEBTERM_VOLUME:-webterm_webterm-data}"
+# L2 (review faza 5): fiecare container ajutător are --init și un nume cu volumul și PID-ul acestui
+# script: la ieșire (și la INT/TERM) le scoatem pe ale noastre; la pornire, sub lacătul de lifecycle,
+# orice ajutor rămas pentru volumul ăsta e al unei rulări ucise (kill -9) — scos, ca lacătul setului
+# să nu rămână ținut de un scriitor orfan
+HELPER_PFX="webterm-bk-$(printf '%s' "$VOLUME" | tr -c 'a-zA-Z0-9_.-' '_')"
+helper_name() { printf '%s-%s-%s' "$HELPER_PFX" "$$" "$RANDOM$RANDOM"; }
+helpers_rm() {   # helpers_rm PREFIX: force-remove the helper containers whose name starts with it
+  local ids
+  ids=$(docker ps -aq --filter "name=^$1" 2>/dev/null) || return 0
+  [ -z "$ids" ] || printf '%s\n' "$ids" | xargs docker rm -f >/dev/null 2>&1 || true
+}
+helpers_rm "$HELPER_PFX-"
+trap 'exit 143' TERM
+trap 'exit 130' INT
 OUT="${WEBTERM_BACKUP_DIR:-/var/backups/webterm}"
 KEEP="${WEBTERM_BACKUP_KEEP:-14}"
 # Întreg zecimal fără semn, cel mult 18 cifre (încape în aritmetica pe 64 de biţi a bash-ului)
@@ -227,7 +243,7 @@ docker volume inspect "$VOLUME" >/dev/null 2>&1 || {
 }
 
 BK_REASON="the snapshot of the data volume failed"
-BK_RUN=$(docker run --rm -i --entrypoint python3 \
+BK_RUN=$(docker run --rm -i --init --name "$(helper_name)" --entrypoint python3 \
   -v "$VOLUME":/data -v "$OUT":/out -e STAMP="$STAMP" -e CLASSIFY_ONLY="$([ "$OP" = backup ] || echo 1)" \
   "$IMAGE" - <<'PY'
 import sqlite3, stat, sys, tarfile, os
@@ -392,7 +408,7 @@ hostops() {   # hostops live|ro|rw ARGS…
     return
   fi
   local ro=""; [ "$mode" = ro ] && ro=":ro"
-  docker run --rm -i --network none --user "$OWNER" --entrypoint python3 \
+  docker run --rm -i --init --name "$(helper_name)" --network none --user "$OWNER" --entrypoint python3 \
     -v "$VOLUME:/data$ro" "${KEY_ARGS[@]}" "${PASS_ARGS[@]}" "$APP_IMG" -m app.hostops "$@"
 }
 bk_refuse() {   # bk_refuse REASON MESSAGE…
@@ -416,7 +432,7 @@ ctl_mount() {   # → CTL_ARGS: only DATA_DIR/.ctl, read-only; 1 when it cannot 
 }
 keyless() {   # keyless ro|rw ARGS…: app image, service user, no network, no key, no data volume
   local ro=""; [ "$1" = ro ] && ro=":ro"; shift
-  docker run --rm -i --network none --user "$OWNER" --entrypoint python3 \
+  docker run --rm -i --init --name "$(helper_name)" --network none --user "$OWNER" --entrypoint python3 \
     -v "$SET_ROOT:/backup$ro" -v "$STATE_W:/state" "${KL_EXTRA[@]}" "${PASS_ARGS[@]}" \
     "$APP_IMG" -m app.hostops "$@"
 }
@@ -463,6 +479,9 @@ set_prepare() {   # H2: $OUT and $STATE_DIR stay root's; the gateway uid gets se
   root_dir "$STATE_DIR" || bk_refuse "the state directory is not a root-owned directory" \
     "REFUSING: $STATE_DIR must be a directory owned by root (not a symlink) — nothing was written."
   chmod 700 -- "$OUT" "$STATE_DIR"
+  # L2: directoare .verify-* rămase de la o rulare ucisă (ale root-ului, în $OUT al root-ului; sub
+  # lacătul de lifecycle nicio altă rulare nu le folosește)
+  find "$OUT" -mindepth 1 -maxdepth 1 -type d -name '.verify-*' -exec rm -rf -- {} + 2>/dev/null || true
   owned_child "$OUT" sets || bk_refuse "the set root is not the gateway uid's" \
     "REFUSING: $SET_ROOT must be a directory (not a symlink) owned by the gateway uid $OWNER — nothing was written."
   owned_child "$STATE_DIR" set || bk_refuse "the set state is not the gateway uid's" \
@@ -488,6 +507,7 @@ verify_set() {   # the whole-set restore test, newest index first, serially (§1
     run=$(printf '%s' "$idx" | sed -n 's/^idx-[0-9]*-\([0-9a-f]*\)\.wtbi$/\1/p')
     # directorul privat e al root-ului (în $OUT, al root-ului); constructorul primește doar w/, al lui
     priv=$(mktemp -d "$OUT/.verify-XXXXXXXX") || { res+=("$seq:$run:skipped-space"); continue; }
+    VPRIV="$priv"                   # L2: șters și de trap, dacă rularea moare la mijloc
     owned_child "$priv" w || { res+=("$seq:$run:skipped-space"); rm -rf -- "$priv"; continue; }
     rc=0
     out=$(KL_EXTRA=(-v "$priv/w:/out"); keyless ro set-bundle --root /backup --set "$setname" --index "$idx" --out /out 2>&1) || rc=$?
@@ -580,7 +600,7 @@ set_mode() {   # the set operations; never returns
       "REFUSING: $VOLUME/.ctl cannot be mounted on its own here (not the local volume driver?)."
     rc=0; out=$(KL_EXTRA=("${CTL_ARGS[@]}"); keyless rw set-backup --root /backup --state /state --keep "$KEEP" --live 2>&1) || rc=$?
   else
-    rc=0; out=$(docker run --rm -i --network none --user "$OWNER" --entrypoint python3 \
+    rc=0; out=$(docker run --rm -i --init --name "$(helper_name)" --network none --user "$OWNER" --entrypoint python3 \
       -v "$VOLUME:/data" "${KEY_ARGS[@]}" -v "$SET_ROOT:/backup" -v "$STATE_W:/state" "${PASS_ARGS[@]}" \
       "$APP_IMG" -m app.hostops set-backup --root /backup --state /state --keep "$KEEP" 2>&1) || rc=$?
   fi

@@ -108,6 +108,13 @@ if a[:2] == ["volume", "inspect"]:
 if a[:2] == ["volume", "ls"]:
     print("\n".join(sorted(os.listdir(os.path.join(F, "vol")))))
     sys.exit(0)
+if a[:1] == ["rm"]:
+    sys.exit(0)
+if a[:1] == ["ps"] and any(x.startswith("name=") for x in a):
+    # L2: ajutoarele cu nume (scriptul le caută după prefix); `helpers` = numele „rămase"
+    pfx = [x[len("name=^"):] for x in a if x.startswith("name=^")][0]
+    print("\n".join(n for n in rd("helpers").split() if n.startswith(pfx)))
+    sys.exit(0)
 if a[:1] == ["ps"]:
     if rd("ps_fail"):
         sys.exit(1)
@@ -170,7 +177,7 @@ if a[:1] == ["exec"]:
 if a[:1] != ["run"]:
     print("fake docker: unexpected %%s" %% a, file=sys.stderr)
     sys.exit(9)
-VAL = {"-v", "-e", "--entrypoint", "--env-file", "--volumes-from", "--user", "-u", "--network", "-w"}
+VAL = {"-v", "-e", "--entrypoint", "--env-file", "--volumes-from", "--user", "-u", "--network", "-w", "--name"}
 env = base_env()
 MAP = {"/data": "WT_DATA", "/out": "WT_OUT", "/in": "WT_IN"}
 MOUNTS = {}                 # destinaţia din container → calea pe host (argumentele hostops se traduc)
@@ -2101,6 +2108,55 @@ def test_l1r(e):
         os.unlink(os.path.join(e.scripts, "host-health.sh"))
 
 
+def test_l2r(e):
+    """Review phase 5, L2: helpers run with --init and a name carrying the volume and the script's PID;
+    the script removes its own on exit / TERM and, under the lifecycle lock, those of a killed run;
+    stale .verify-* directories are swept."""
+    print("── review phase 5, L2: named helpers, traps, stale private directories")
+    import signal
+    import time as _t
+    kf = e.key_file("l2r.key")
+    set_volume(e, "l2rv", kf)
+    e.app("l2rv", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+    base = os.path.join(e.base, "l2r")
+    out = os.path.join(base, "out")
+    os.makedirs(os.path.join(out, ".verify-stale1", "w"), 0o700)
+    X = {"WEBTERM_VOLUME": "l2rv", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": out,
+         "WEBTERM_BACKUP_STATE_DIR": os.path.join(base, "state"), "WEBTERM_BACKUP_LAYOUT": "set"}
+    e.put("helpers", "webterm-bk-l2rv-999999-1 webterm-bk-othervol-1-1")
+    try:
+        rc, o = e.run("backup.sh", extra=X)
+    finally:
+        e.put("helpers", None)
+    calls = e.calls().splitlines()
+    runs = [c for c in calls if c.startswith("run ")]
+    check("L2: every helper `docker run` has --init and a --name webterm-bk-<volume>-<pid>-…",
+          runs and all(" --init " in c and " --name webterm-bk-l2rv-" in c for c in runs), runs[:2])
+    check("L2: a leftover helper of this volume (killed run) is removed; another volume's is not",
+          "rm -f webterm-bk-l2rv-999999-1" in calls and not any("othervol" in c for c in calls if c.startswith("rm")),
+          [c for c in calls if c.startswith("rm")])
+    check("L2: a stale .verify-* directory is swept", rc == 0 and not os.path.exists(os.path.join(out, ".verify-stale1")),
+          os.listdir(out))
+    # TERM la mijlocul unei rulări: trap-ul scoate ajutoarele ACESTUI pid
+    e.put("hostops_pre", "import time, sys\nif sys.argv[1:2] == ['set-backup']:\n    time.sleep(30)\n")
+    e.reset_calls()
+    try:
+        p = subprocess.Popen(["bash", os.path.join(e.scripts, "backup.sh")], cwd=e.inst, env=e.env(X),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for _ in range(200):
+            if "set-backup" in e.calls():
+                break
+            _t.sleep(0.1)
+        e.put("helpers", "webterm-bk-l2rv-%d-42" % p.pid)
+        p.send_signal(signal.SIGTERM)
+        o, _ = p.communicate(timeout=60)
+    finally:
+        e.put("hostops_pre", None)
+        e.put("helpers", None)
+    check("L2: SIGTERM mid-run → exit 143 and its own helpers are removed by the trap",
+          p.returncode == 143 and ("rm -f webterm-bk-l2rv-%d-42" % p.pid) in e.calls(), (p.returncode, e.calls()[-300:]))
+
+
 def main():
     global FOREIGN_DB
     FOREIGN_DB = _foreign_db()
@@ -2116,7 +2172,7 @@ def main():
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r):
             if not want or t.__name__ in want:
                 t(e)
     finally:
