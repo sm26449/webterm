@@ -61,7 +61,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import backup, config, ctlsock, txstore, wtbk
+from . import backup, backupstore, config, ctlsock, erasure, txstore, wtbk
+from . import backupset as bs
 from . import keyring as kr
 from . import keys
 from . import snapshot as wts
@@ -185,11 +186,43 @@ class _Pinned:
 
 
 def _open_wtbk2(src):
-    """The WTBK2 layer over `src`: header and passphrase checked before any body byte is read."""
+    """The WTBK2 layer over `src`: header and passphrase checked before any body byte is read.
+    §12.10.2: `verify` and `stage-restore` also accept content 3 (a backup-set restore bundle);
+    the route is chosen by the AUTHENTICATED content byte (after the header MAC)."""
     try:
-        return wtbk.Reader(src, _passphrase())
+        return wtbk.Reader(src, _passphrase(), contents=(wtbk.CONTENT_WTS1, wtbk.CONTENT_BUNDLE))
     except (wtbk.WtbkError, PinMismatch) as e:
         raise Refused("the archive cannot be opened: %s" % _refusal(e)) from None
+
+
+def _bundle_of(r):
+    """Content 3 → (BundleReader, WTS1 substream, budget of the inner WTS1); content 1 → None. The
+    directory is read (exactly, before any WTS1 byte) here."""
+    if r.content != wtbk.CONTENT_BUNDLE:
+        return None
+    try:
+        br = bs.BundleReader(r, set_id=None, max_wts=r.plain_len)
+    except wtbk.WtbkError as e:
+        _say("outcome: structural")
+        raise Refused("the bundle is refused: %s" % _refusal(e)) from None
+    budget = {"max_plaintext": br.directory.wts_len, "max_unpacked": br.index_unpacked_len,
+              "expect_unpacked": br.index_unpacked_len}
+    return br, br.wts(), budget
+
+
+def verify_outcome(e=None, info=None):
+    """§12.10.2 whole-set verification: the outcome of one index's restore check. `structural` = the
+    bundle or its archive fails at the passphrase layer or in its structure; `needs-original-key` =
+    authentic, but its WTS1 is under another MK id (a key rotation); `refused-policy` = a journal,
+    key or target-policy refusal; `ok-quarantine` = accepted, continuity unproven (the restore would
+    quarantine the recordings); `ok`."""
+    if e is None:
+        return "ok-quarantine" if (info or {}).get("erasure") == "unproven" else "ok"
+    if isinstance(e, wts.SnapshotWrongKey):
+        return "needs-original-key"
+    if isinstance(e, (erasure.ErasureConflict, erasure.ErasureUnsupported, keys.BootRefused)):
+        return "refused-policy"
+    return "structural"
 
 
 def _stream_route(inv, legacy_import):
@@ -525,13 +558,25 @@ def cmd_verify(args):
         if kind == "wtbk2":
             route = _stream_route(inv, args.legacy_import)
             r = _open_wtbk2(src)
+            bun = _bundle_of(r)
             try:
                 # M1: aceeaşi acceptare ca staging-ul (politica ţintei, înregistrări, jurnal), nu doar structura
-                info = backup.preflight_wts(r, keys=hk, live_root=live_root,
-                                            budget={"max_plaintext": r.plain_len, "max_unpacked": r.unpacked_len,
-                                                    "expect_unpacked": r.unpacked_len})
+                if bun is None:
+                    info = backup.preflight_wts(r, keys=hk, live_root=live_root,
+                                                budget={"max_plaintext": r.plain_len, "max_unpacked": r.unpacked_len,
+                                                        "expect_unpacked": r.unpacked_len})
+                else:
+                    # §12.10.2 ruta bundle: WTS1 prin substream-ul mărginit, apoi materializarea și
+                    # sfârșitul bundle-ului dovedit (chunk final, EOF, digestul fixat) înainte de return
+                    info = backup.preflight_wts(bun[1], keys=hk, live_root=live_root, budget=bun[2],
+                                                bundle=bun[0])
+                    info["format"] = "WTS1 (backup set %s, run %s)" % (bun[0].directory.set_id.hex(),
+                                                                       bun[0].directory.run_id.hex())
+                    info["bundle"] = True
                 r.finish()
             except Exception as e:              # noqa: BLE001 — orice eroare a cititorului = refuz
+                if bun is not None:
+                    _say("outcome: %s" % verify_outcome(e))
                 raise Refused("the archive is refused: %s" % _refusal(e)) from None
             digest = src.digest
         else:
@@ -553,6 +598,8 @@ def cmd_verify(args):
     print("sha256: %s" % digest)
     print("volume: %s" % inv.kind)
     print("archive: %s" % ("legacy-import" if route == "legacy-import" else info.get("format") or "legacy"))
+    if info.get("bundle"):
+        print("outcome: %s" % verify_outcome(None, info))
     if hk is not None:
         print("master-key: %s (%s) opens this volume's keys.wtk" % (kr.key_id(hk.mk).hex(), resolved.source))
         print("volume-key: %d" % (resolved.source == "volume"))
@@ -578,13 +625,19 @@ def _stage_stream(src, inv, hk, legacy_import, progress):
     at the next boot both hold the declared unpacked size (refused before anything is written)."""
     route = _stream_route(inv, legacy_import)
     r = _open_wtbk2(src)
-    # M2: vârful restore-ului pe volum, pe faze (backup.restore_space_need) + rezerva gateway-ului
+    # M2: vârful restore-ului pe volum, pe faze (backup.restore_space_need) + rezerva gateway-ului;
+    # pentru un bundle unpacked_len al antetului = tar-ul indexului + Σ obiecte (arborele restaurat)
     keep = _need_space(config.DATA_DIR, backup.restore_space_need(r.unpacked_len),
                        "this restore (the staged copy, the copy the next start makes and the safety copy "
                        "of the current data)")
+    bun = _bundle_of(r)
     with backup.write_budget(keep):
-        info = backup.stage_host_stream(r, keys=hk, max_plaintext=r.plain_len, unpacked_len=r.unpacked_len,
-                                        progress=progress)
+        if bun is None:
+            info = backup.stage_host_stream(r, keys=hk, max_plaintext=r.plain_len, unpacked_len=r.unpacked_len,
+                                            progress=progress)
+        else:
+            info = backup.stage_host_stream(bun[1], keys=hk, max_plaintext=bun[2]["max_plaintext"],
+                                            unpacked_len=bun[2]["max_unpacked"], progress=progress, bundle=bun[0])
     r.finish()
     return route, info
 
@@ -663,6 +716,21 @@ def cmd_stage(args):
     return EXIT_OK
 
 
+def cmd_set_bundle(args):
+    """`hostops set-bundle --root DIR --set set-<id> --index idx-… --out DIR [--unlocked-copy]`: the
+    keyless bundle builder (§12.10.2 Restore step 1; passphrase from the environment only). Prints
+    `index <name> run_id <hex> sha256 <hex>`: exactly what was bundled, for `verify --sha256`."""
+    try:
+        res = backupstore.build_bundle(args.root, _passphrase(), args.set, args.index, args.out,
+                                       unlocked_copy=args.unlocked_copy)
+    except (backupstore.Refused, wtbk.WtbkError, OSError, ValueError) as e:
+        _say("outcome: structural")
+        raise Refused("the bundle cannot be built: %s" % _refusal(e)) from None
+    print("index %s run_id %s sha256 %s" % (res["index"], res["run_id"], res["sha256"]))
+    print("bundle: %s" % res["path"])
+    return EXIT_OK
+
+
 def cmd_estimate(args):
     """An upper bound of the backup's size (backup.sh: refuse early when the destination is too
     small). Reads sizes only (lstat), no lock: the app may run."""
@@ -690,9 +758,15 @@ def main(argv=None):
         if name == "verify":
             # restore.sh înainte de oprire: lipsa spaţiului pentru restore = refuz, nu o notă
             s.add_argument("--for-restore", action="store_true")
+    sb = sub.add_parser("set-bundle")
+    sb.add_argument("--root", required=True)
+    sb.add_argument("--set", required=True)
+    sb.add_argument("--index", required=True)
+    sb.add_argument("--out", required=True)
+    sb.add_argument("--unlocked-copy", action="store_true")
     args = p.parse_args(argv)
     fn = {"backup": cmd_backup, "verify": cmd_verify, "stage-restore": cmd_stage,
-          "estimate": cmd_estimate}[args.cmd]
+          "estimate": cmd_estimate, "set-bundle": cmd_set_bundle}[args.cmd]
     try:
         return fn(args)
     except (Refused, PinMismatch) as e:

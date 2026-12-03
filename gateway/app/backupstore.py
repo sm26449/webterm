@@ -32,8 +32,10 @@ Entry points (all under the set lock, taken here, once per process):
 Fail closed: anything that may reference an object (an unreadable index, a lost newest or middle
 index, an fsync that failed after a deletion) is *doubt*, and doubt deletes nothing.
 """
+import contextlib
 import errno
 import fcntl
+import hashlib
 import hmac
 import json
 import os
@@ -1733,3 +1735,150 @@ def _retire_apply(st, name, plan, report):
         os.close(sfd)
     st.ops.rmdir(st.root_fd, name, "retire-dir")
     st.ops.fsync(st.root_fd, "retire-root")
+
+
+# ── constructorul de bundle (§12.10.2 „Restore: one path”, pasul 1; faza 4) ──
+
+class _HashOut:
+    """The bundle's sink: every byte written is hashed (the SHA-256 the builder prints is exactly
+    the file's), and counted."""
+
+    def __init__(self, fd):
+        self.fd, self.h, self.n = fd, hashlib.sha256(), 0
+
+    def write(self, b):
+        mv = memoryview(b)
+        done = 0
+        while done < len(mv):
+            done += os.write(self.fd, mv[done:])
+        self.h.update(mv)
+        self.n += len(mv)
+        return len(mv)
+
+    def fileno(self):
+        return self.fd
+
+
+def bundle_len(directory):
+    """88 + P + 16·⌈P / 2^20⌉ with P = the bundle plaintext (§12.10.2 "Space budget by phase")."""
+    return wtbk.HDR_LEN + wtbk.MAC_LEN + wtbk.body_len(directory.bundle_plain_len())
+
+
+def build_bundle(root, passphrase, set_name, index_name, out_dir, *, unlocked_copy=False, reserve=None, ops=None):
+    """`hostops set-bundle`: one committed index → a restore bundle (WTBK2 content 3) in `out_dir`.
+
+    Shared set lock (or none with `unlocked_copy`, for a copied set on a read-only location), the
+    set dirfd pinned; the `SET` opens with the passphrase. The index and each listed object are
+    opened ONCE by dirfd + name (O_NOFOLLOW | O_NONBLOCK, regular) and every check, hash and copy
+    reads that fd: the index in full (header MAC, every chunk, final, EOF, prefix = name) and each
+    object deep (header = entry, every chunk, final, EOF, plaintext SHA-256 and length). The bundle
+    is written metered, O_EXCL, and removed on any failure. → {path, sha256 (hex, of the file),
+    index, seq, run_id (hex), size}. Any refusal raises (the whole-set pass reports it as
+    `structural`)."""
+    st = _Store(root, passphrase, ops)
+    out_fd = dfd = None
+    name = None
+    ok = False
+    try:
+        st.open()
+        st.lock = SetLock(st.root_fd, exclusive=False, unlocked_copy=unlocked_copy, ops=st.ops)
+        sid = bs.parse_set_dir_name(set_name)
+        seq, run = bs.parse_index_name(index_name)
+        st.set_fd = _open_dir(st.root_fd, set_name)
+        sfd, _ = _open_regular(st.set_fd, SET_FILE)
+        try:
+            blob = os.pread(sfd, bs.SET_LEN + 1, 0)
+        finally:
+            os.close(sfd)
+        sk = bs.open_set(blob, passphrase)
+        if sk.set_id != sid:
+            raise bs.SetError("bad-set-id", "the SET is not the directory's")
+        ifd, ist = _open_regular(st.set_fd, index_name)
+        try:
+            # trecerea 1: indexul întreg din fd-ul lui → directorul și SHA-256 al WTS1
+            r = bs.IndexReader(_FdReader(ifd), passphrase, file_len=ist.st_size, set_id=sid, seq=seq, run_id=run,
+                               max_wts=bs.MAX_LEN - 1)
+            w = r.wts()
+            while w.read(READ_MAX):
+                pass
+            r.finish()
+            d, unpacked, wts_sha = r.directory, r.unpacked_len, r.wts_sha256
+            keep = backup.headroom(str(out_dir)) if reserve is None else reserve
+            dfd = os.open(str(out_dir), _OPEN_DIR)
+            sv = os.fstatvfs(dfd)
+            need = bundle_len(d)
+            if sv.f_bavail * sv.f_frsize - need < keep:
+                raise Refused("not enough space for the bundle: %d MiB needed above the %d MiB reserve"
+                              % (need >> 20, keep >> 20))
+            name = "bundle-%s.wtbk" % run.hex()
+            out_fd = os.open(name, _CREATE, NEW_FILE_MODE, dir_fd=dfd)
+            sink = _HashOut(out_fd)
+            with backup.write_budget(keep):
+                bw = bs.BundleWriter(backup.metered(sink, "the restore bundle"), passphrase, d,
+                                     index_unpacked_len=unpacked, wts_sha256=wts_sha)
+                # trecerea 2: același fd, WTS1 copiat în bundle (hash-ul verificat la granița lui)
+                r2 = bs.IndexReader(_FdReader(ifd), passphrase, file_len=ist.st_size, set_id=sid, seq=seq,
+                                    run_id=run, max_wts=bs.MAX_LEN - 1)
+                w2 = r2.wts()
+                while True:
+                    b = w2.read(READ_MAX)
+                    if not b:
+                        break
+                    bw.write(b)
+                r2.finish()
+                ofd_dir = _open_dir(st.set_fd, OBJ_DIR) if d.count else None
+                try:
+                    for e in d.entries:
+                        shard = _open_dir(ofd_dir, bs.object_shard(e[0]))
+                        try:
+                            ofd, ost = _open_regular(shard, bs.object_name(e[0], e[1]))
+                        finally:
+                            os.close(shard)
+                        try:
+                            orr = bs.ObjectReader(_FdReader(ofd), sk, file_len=ost.st_size, expect=e)
+                            while True:
+                                b = orr.read(READ_MAX)
+                                if not b:
+                                    break
+                                bw.write(b)
+                            orr.finish()
+                        finally:
+                            os.close(ofd)
+                finally:
+                    if ofd_dir is not None:
+                        os.close(ofd_dir)
+                bw.close()
+            os.fsync(out_fd)
+            os.fsync(dfd)
+            ok = True
+            return {"path": os.path.join(str(out_dir), name), "sha256": sink.h.hexdigest(), "index": index_name,
+                    "seq": seq, "run_id": run.hex(), "size": sink.n}
+        finally:
+            os.close(ifd)
+    finally:
+        if out_fd is not None:
+            os.close(out_fd)
+        if not ok and name is not None and dfd is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=dfd)
+        if dfd is not None:
+            os.close(dfd)
+        st.close()
+
+
+def committed_indexes(root, passphrase, *, unlocked_copy=False):
+    """The current set's committed index names, newest first (for the whole-set pass), under the
+    shared lock. → (set_name, [index names]); no set opens → (None, [])."""
+    st = _Store(root, passphrase, None)
+    try:
+        st.open()
+        st.lock = SetLock(st.root_fd, exclusive=False, unlocked_copy=unlocked_copy)
+        sets, _ = _scan_root(st.root_fd, Report())
+        cur, _sk = _choose(sets, passphrase, Report())
+        if cur is None:
+            return None, []
+        st.set_fd = _open_dir(st.root_fd, cur.name)
+        idx = _set_names(st.set_fd, Report(), cur.name)
+        return cur.name, [i.name for i in sorted(idx, key=lambda i: (i.seq, i.run_id), reverse=True)]
+    finally:
+        st.close()

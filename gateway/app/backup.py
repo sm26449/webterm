@@ -2754,7 +2754,7 @@ def verify_host_stream(src, keys=None, *, max_plaintext: int, unpacked_len: int)
     return info
 
 
-def stage_host_stream(src, keys=None, *, max_plaintext: int, unpacked_len: int, progress=None) -> dict:
+def stage_host_stream(src, keys=None, *, max_plaintext: int, unpacked_len: int, progress=None, bundle=None) -> dict:
     """`hostops stage-restore` of a WTBK2: stage_restore's protected route over a stream. The WTS1
     is extracted into the private `.restore-verify-*` directory on the volume as it is read;
     nothing is published before the last byte (WTS1 final frame, WTBK2 last chunk, end of input
@@ -2764,7 +2764,7 @@ def stage_host_stream(src, keys=None, *, max_plaintext: int, unpacked_len: int, 
     restore_route(wts.MAGIC, is_protected(), False)          # RC-M1: un WTS1 doar pe un volum protejat
     return _stage_wts(src, keys, None, "local", progress, None,
                       budget={"max_plaintext": max_plaintext, "max_unpacked": unpacked_len,
-                              "expect_unpacked": unpacked_len})
+                              "expect_unpacked": unpacked_len}, bundle=bundle)
 
 
 def make_portable_bytes(include_transcripts: bool = False, keys=None) -> bytes:
@@ -3312,7 +3312,7 @@ def _stage_publish(td: str, staged_blob: bytes, mk: bytes, progress=None, erasur
 
 
 def _stage_wts(fileobj, keys=None, mk=None, prefer="local", progress=None, erasure_fetch=None,
-               budget=None) -> dict:
+               budget=None, bundle=None) -> dict:
     """Protected restore of a WTS1: everything verified in a private dir BEFORE restore-pending/
     is touched; the staged keys.wtk is the snapshot's keyring re-wrapped under the host MK; the
     verified files are exactly the ones published (no second extraction)."""
@@ -3321,7 +3321,7 @@ def _stage_wts(fileobj, keys=None, mk=None, prefer="local", progress=None, erasu
         _refuse_active_journal()
         td = _private_tmpdir()
         try:
-            info, inner, summary = _preflight_wts(fileobj, hk, td, mk, prefer, budget, erasure_fetch)
+            info, inner, summary = _preflight_wts(fileobj, hk, td, mk, prefer, budget, erasure_fetch, bundle=bundle)
             staged = _manifest_for_host(inner, hk)
             kp = os.path.join(td, KEYS_NAME)
             os.unlink(kp)
@@ -3334,15 +3334,23 @@ def _stage_wts(fileobj, keys=None, mk=None, prefer="local", progress=None, erasu
 
 
 def _preflight_wts(fileobj, hk: HostKeys, td: str, mk=None, prefer="local", budget=None, erasure_fetch=None,
-                   live_root=None, placeholder=None) -> tuple:
+                   live_root=None, placeholder=None, bundle=None) -> tuple:
     """Codex M1: the ONE acceptance of a WTS1 for this volume, shared by the staging and by
     `hostops verify` (preflight_wts): the full check of the container extracted into `td` (strict
     tar, content manifest, signing pair, inner keys.wtk, database), then the erasure / recording
     rules of the TARGET (§12.11.4 at stage: the flag policy, recording membership and every WTX
     generation, the journal against the manifest and the DB, the live head). `live_root`: the
     target's data dir (default config.DATA_DIR). → (info, inner keyring, erasure summary | None)."""
-    info, inner = _verify_wts(fileobj, hk, td, mk, prefer, placeholder=placeholder, **(budget or {}))
+    info, inner = _verify_wts(fileobj, hk, td, mk, prefer, placeholder=placeholder,
+                              content3="bundle" if bundle is not None else None, **(budget or {}))
     content = info.pop("_content", None)
+    if bundle is not None:
+        # §12.10.2 ruta bundle: materializarea, între verificarea containerului și regulile de
+        # ștergere / înregistrări (care rulează apoi neschimbate pe arborele complet)
+        _materialize(td, content, bundle, inner)
+        info["unpacked_len"] += bundle.directory.objects_len
+    elif content is not None and content.get("external") is not None:
+        raise wts.SnapshotError("bad-content-manifest")
     summary = _erasure_stage(td, content, inner, erasure_fetch, live_inst=hk.ring.installation_id,
                              live_root=live_root)
     if summary is not None:
@@ -3362,7 +3370,7 @@ def _preflight_placeholder(name: str) -> bool:
     return not (head == "transcripts" and _TX_GEN.match(base))
 
 
-def preflight_wts(fileobj, keys=None, *, live_root, budget=None) -> dict:
+def preflight_wts(fileobj, keys=None, *, live_root, budget=None, bundle=None) -> dict:
     """`hostops verify` of a WTS1 (a WTBK2 stream, or a WTBK1's inner bytes): exactly the
     staging's acceptance (_preflight_wts) in a private scratch dir of the CURRENT data dir (the
     verify's own scratch: the target volume is only read), without staging anything. Only the
@@ -3372,7 +3380,7 @@ def preflight_wts(fileobj, keys=None, *, live_root, budget=None) -> dict:
     hk, _ = _host(keys)
     with work_dir("preflight-") as td:
         info, inner, summary = _preflight_wts(fileobj, hk, td, budget=budget, live_root=live_root,
-                                              placeholder=_preflight_placeholder)
+                                              placeholder=_preflight_placeholder, bundle=bundle)
         # R-M3: manifestul final (restore.json) construit ca la staging, fără a-l scrie
         _restore_manifest_feasible(td, _manifest_for_host(inner, hk), hk.mk, info.pop("_placeheld", {}), summary)
     return info
@@ -3445,6 +3453,88 @@ def _erasure_stage(td: str, content, inner: kr.Keyring, fetch, live_inst=None, l
             log.warning("restore: the erasure journal at %s is %s (n=%d) — no proof, kept as a gap",
                         r.id[:120], "a fork" if r.error == "conflict" else "unverifiable", r.unverified)
     return dec.summary(content["created"] if content is not None else 0)
+
+
+class BundleRefused(ValueError):
+    """The bundle route refused a restore bundle at materialization (§12.10.2): its directory, the
+    MK-authenticated manifest and the copied database do not agree, or an object's bytes are not
+    the directory's. Nothing was staged."""
+
+
+def _materialize(td: str, content, bundle, inner: kr.Keyring) -> None:
+    """§12.10.2 "Materialization" (the one new step of the bundle route). The bundle's directory
+    must be exactly the authenticated manifest's `external` list, its set / run the manifest's
+    `set`; every external gen resolves to exactly one descriptor of the copied database (unique
+    across the archive), state sealed, the same phys_len, its pair `included`; and every sealed
+    generation of an included pair is external (members and externals partition what
+    `wts-content-2` would list). Each object's plaintext (exactly plain_len bytes) is written to
+    the slot its descriptor names (O_EXCL: never over a member, metered) and hashed = the entry.
+    Then the bundle's end is proven (last part, final chunk, EOF of the pinned source). The
+    restore's recording check (_stage_recordings) then verifies every generation in full."""
+    if content is None or content.get("external") is None:
+        raise BundleRefused("a restore bundle must carry a wts-content-3 manifest — refused")
+    d = bundle.directory
+    want = [(g, sha, n) for g, n, sha in content["external"]]
+    if list(d.entries) != want:
+        raise BundleRefused("the bundle's directory is not the authenticated manifest's external list — refused")
+    st = content["set"]
+    if d.set_id != st["set_id"] or d.run_id != st["run_id"]:
+        raise BundleRefused("the bundle's set / run is not the manifest's — refused")
+    listed = {(r["sid"], r["kind"]): r["state"] for r in content["recordings"]}
+    dbp = os.path.join(td, "webterm.db")
+    try:
+        pairs = txstore.staged_pairs(dbp, inner.kwk, inner.installation_id,
+                                     decode=lambda sid, kind: listed.get((sid, kind)) == "included")
+    except txstore.GenCorrupt as e:
+        raise erasure.ErasureConflict("a recording descriptor of the backup does not authenticate (%s) — "
+                                      "refused" % e.detail[:80]) from None
+    where = {}                                   # gen → (sid, kind, Generation), unic în arhivă
+    for sid, (_rk, gens, _statuses) in pairs.items():
+        for kind, g in gens:
+            if g.gen_id in where:
+                raise BundleRefused("a generation id is named by two descriptors — refused")
+            where[g.gen_id] = (sid, kind, g)
+    ext = {}
+    for g, sha, n in want:
+        hit = where.get(g)
+        if hit is None:
+            raise BundleRefused("an external generation is named by no included descriptor — refused")
+        sid, kind, desc = hit
+        if listed.get((sid, kind)) != "included" or desc.state != txdesc.STATE_SEALED or desc.phys_len != n:
+            raise BundleRefused("an external generation is not a sealed generation of an included recording "
+                                "with that length — refused")
+        ext[g] = (sid, kind)
+    for g, (sid, kind, desc) in where.items():
+        if listed.get((sid, kind)) == "included" and desc.state == txdesc.STATE_SEALED and g not in ext:
+            raise BundleRefused("a sealed generation of an included recording is not external — refused")
+    tdir = os.path.join(td, "transcripts")
+    os.makedirs(tdir, mode=0o700, exist_ok=True)
+    for g, sha, n in want:
+        nxt = bundle.next_object()
+        if nxt is None or nxt[0] != (g, sha, n):
+            raise BundleRefused("the bundle's objects are not in directory order — refused")
+        sid, kind = ext[g]
+        path = os.path.join(tdir, txstore.gen_name(sid, kind, g.hex()))
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        except FileExistsError:
+            raise BundleRefused("an external generation is also a member of the archive — refused") from None
+        h = hashlib.sha256()
+        got = 0
+        with os.fdopen(fd, "wb") as out:
+            mo = metered(out, "materializing the backup set's objects")
+            part = nxt[1]
+            while True:
+                b = part.read(1 << 20)
+                if not b:
+                    break
+                h.update(b)
+                got += len(b)
+                mo.write(b)
+        if got != n or not hmac.compare_digest(h.digest(), sha):
+            raise BundleRefused("an object of the bundle is not its directory entry — refused")
+    # ultimul obiect închis (hash la graniță), apoi chunk-ul final și EOF-ul sursei fixate (_Pinned)
+    bundle.finish()
 
 
 def _staged_generations(td: str) -> list:
