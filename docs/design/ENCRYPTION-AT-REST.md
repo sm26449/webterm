@@ -2210,8 +2210,8 @@ accept_loss, accept_names)`, `retire_set(root, passphrase, set_id, evidence, for
 force_recent)`,
 `SetLock(root_fd, exclusive, unlocked_copy)` for the bundle builder (phase 4). `evidence` = host
 health's per-set record: the last committed `(seq, run_id)` and its time, the **floor** and the
-**lost** / **acknowledged** seqs (below); format version 2 (`{"v": 2, …}` per set), the version-1
-list `[seq, run_id, time]` still read. `Evidence` is a file-backed reference implementation (phase 5
+**lost** / **acknowledged** seqs (below); format version 3 (`{"v": 3, …}` per set, `lost` / `acked`
+as ranges), versions 2 and 1 (`[seq, run_id, time]`) still read. `Evidence` is a file-backed reference implementation (phase 5
 keeps it in host health's state). `verify_state` = the last whole-set pass (`ok`, `when`,
 `known_good`, `structural_newer`); since the re-review only `known_good` changes retention. `damaged_hint` = gen ids the last whole-set report
 named damaged. `reserve` = R (phase 5 passes the volume's when the devices are shared; default the
@@ -2234,7 +2234,24 @@ Points the text left open, resolved strictly:
     recorded lost is a pinned doubt, recorded durably, night after night, until `accept_loss`
     acknowledges it; acknowledgements persist, and both lists drop below the floor when it advances.
     This also detects a lost **oldest** index. Before a floor is recorded (a new set's first
-    rotation, or a version-1 record) only gaps between present indexes are seen, as below.
+    rotation, or a version-1 record) only gaps between readable indexes are seen, as below, plus host
+    health's last committed seq when it is missing, which is recorded as lost too (round 2, C).
+  - **The floor never goes down** (round 2, A): new floor = max(old floor, start of the newest KEEP
+    readable-or-not indexes at or above the old floor, the known-good index left out). Raising KEEP,
+    or keeping an old known-good index, never turns seqs that rotated out legitimately into losses.
+  - **Bounds** (round 2, B). The next seq is 1 + max(host health's record, the newest **readable**
+    index): names above the record are read from the top until one opens, so a planted or damaged
+    name never moves it. "Newest" for the missing range likewise counts readable indexes and host
+    health only. A range wider than 4096 seqs (from the floor, or between readable indexes without
+    one) is a single pinned doubt, "seq range implausible", that no `accept_loss` clears (host
+    health's record or the set must be repaired); nothing is enumerated. `lost` / `acked` are stored as
+    at most 64 `[first, last]` ranges (evidence version 3; versions 2 and 1 still read), and the
+    evidence file never exceeds the 1 MiB its reader accepts: a write that would is refused (an
+    error, hence a doubt or an uncertain commit), a larger file is refused as such.
+  - **Operator behaviour.** A lost seq stays a pinned doubt, night after night, until the operator
+    runs `--accept-loss <seq>` (on `backup.sh` or `--set-gc`); retention and GC hold meanwhile, so
+    space grows by the new objects of each run. The acknowledgement is recorded in host health and
+    survives later nights; it drops out once the floor passes it.
   - *pinned*, cleared only by `accept_loss`: the durable losses above; host health's last committed
     index missing or another run under its seq; the last known-good index missing or with another
     run_id; an unreadable index that retention keeps.
@@ -2335,7 +2352,11 @@ object deleted, then `--accept-loss` (KEEP 1–3); a lost middle or oldest index
 until acknowledged, the acknowledgement durable; version-1 evidence read; the known-good index kept
 over eight nights (recent pass, rotation, overdue, failed) with no doubt; `force_opens` /
 `force_recent`; `set_gc`'s move pass holding no directory; a lock lost after the commit; an
-unreadable index in the window acknowledged only by name.
+unreadable index in the window acknowledged only by name. Round 2: KEEP raised and lowered over six
+nights with a known-good index (no doubt, floor never lower); planted unreadable names at seq 200 000
+and 9·10^11 (seq unchanged, few doubts, small evidence, three normal nights once removed); host health
+at 9·10^11 (one "implausible" doubt); nine lost seqs stored as one range; the evidence size limit; a
+version-1 record with every index lost held for four nights.
 
 #### Review dispositions
 
