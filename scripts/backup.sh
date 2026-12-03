@@ -445,6 +445,16 @@ take_bundle() {   # take_bundle DIR DST: the one bundle the builder left in DIR 
   [ "$n" = 1 ] && [ "$o" = "$OWNER" ]
 }
 set_prepare() {   # H2: $OUT and $STATE_DIR stay root's; the gateway uid gets sets/ and set/ only
+  # M3 (review faza 5): starea nu stă în directorul de backup și nici invers (o copie a lui ar purta
+  # dovezile host health cu ea; un restore le-ar suprascrie); un symlink nu se acceptă
+  local ro rs
+  [ ! -L "$STATE_DIR" ] || bk_refuse "the state directory is a symlink" \
+    "REFUSING: $STATE_DIR is a symlink: set WEBTERM_BACKUP_STATE_DIR to the real directory — nothing was written."
+  ro=$(realpath -m -- "$OUT") rs=$(realpath -m -- "$STATE_DIR")
+  case "$rs/" in "$ro/"*) bk_refuse "the state directory is inside the backup directory" \
+    "REFUSING: WEBTERM_BACKUP_STATE_DIR ($rs) is the backup directory or inside it — keep it apart — nothing was written." ;; esac
+  case "$ro/" in "$rs/"*) bk_refuse "the backup directory is inside the state directory" \
+    "REFUSING: WEBTERM_BACKUP_DIR ($ro) is inside WEBTERM_BACKUP_STATE_DIR ($rs) — keep them apart — nothing was written." ;; esac
   root_dir "$OUT" || bk_refuse "the backup directory is not a root-owned directory" \
     "REFUSING: $OUT must be a directory owned by root (not a symlink): backup sets keep the backup" \
     "          directory root's and give the gateway's uid only $OUT/sets — nothing was written."

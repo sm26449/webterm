@@ -2008,6 +2008,31 @@ def test_m2r(e):
           rc == 0 and _singles(out) == [], o[-300:])
 
 
+def test_m3r(e):
+    """Review phase 5, M3: the state directory is never the backup directory, inside it, around it,
+    or a symlink (compared by real path)."""
+    print("── review phase 5, M3: the state directory apart from the backup directory")
+    kf = e.key_file("m3r.key")
+    set_volume(e, "m3rv", kf)
+    e.app("m3rv", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+    base = os.path.join(e.base, "m3r")
+    out = os.path.join(base, "out")
+    os.makedirs(out, 0o700)
+    os.makedirs(os.path.join(base, "st"), 0o700)
+    os.symlink(os.path.join(base, "st"), os.path.join(base, "st-link"))
+    os.symlink(out, os.path.join(base, "out-alias"))
+    cases = {"the backup dir itself": out, "inside it": os.path.join(out, "state"),
+             "inside it via an alias": os.path.join(base, "out-alias", "state"), "around it": base,
+             "a symlink": os.path.join(base, "st-link")}
+    for what, st in cases.items():
+        rc, o = e.run("backup.sh", extra={"WEBTERM_VOLUME": "m3rv", "WEBTERM_BACKUP_PASSPHRASE": PASS,
+                                          "WEBTERM_BACKUP_DIR": out, "WEBTERM_BACKUP_STATE_DIR": st,
+                                          "WEBTERM_BACKUP_LAYOUT": "set"})
+        check("M3: state directory = %s → refused, nothing written" % what,
+              rc != 0 and "REFUSING" in o and "set-backup" not in e.calls()
+              and not os.path.exists(os.path.join(out, "sets")), o[-300:])
+
+
 def main():
     global FOREIGN_DB
     FOREIGN_DB = _foreign_db()
@@ -2023,7 +2048,7 @@ def main():
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r):
             if not want or t.__name__ in want:
                 t(e)
     finally:
