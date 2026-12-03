@@ -875,6 +875,25 @@ async def g_local(hk, root):
           [(r.result, r.reason[:100], r.objects_new) for r in (r1, r2)])
     ok, why = fx.verify_set(root, PASS, hk)
     check("…every index and object verifies", ok, why)
+    # L3: objects() verifică termenul; read() își validează limitele
+    src = backup.LocalSetSource(keys=hk)
+    info = await asyncio.to_thread(src.start, os.urandom(16), os.urandom(16))
+    bad = []
+    for off, n in ((-1, 10), (0, 0), (0, (1 << 20) + 1), (info["size"] + 1, 1), (info["size"] - 1, 2)):
+        try:
+            src.read(off, n)
+            bad.append((off, n))
+        except ValueError:
+            pass
+    src._snap.hold_secs = 0
+    try:
+        src.objects(None, 5)
+        late = "answered"
+    except ts.BackupBusy:
+        late = "BackupBusy"
+    src.release()
+    check("in process: read() out of bounds → ValueError; objects() past the deadline → BackupBusy",
+          not bad and late == "BackupBusy" and slot_free(), (bad, late))
     # termenul în proces: un snapshot cu bugetul epuizat → refuz, slot liber
     src = backup.LocalSetSource(keys=hk, hold_secs=0.0)
     r = await asyncio.to_thread(bstore.write_run, root, PASS, src, keep=2, evidence=ev, reserve=0)

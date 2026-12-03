@@ -27,6 +27,7 @@ extractor tar strict pentru WTS1 şi importul 3.7 (M1/M3); writer-ul aplică bug
 """
 import contextlib
 import contextvars
+import bisect
 import errno
 import fcntl
 import hashlib
@@ -2523,14 +2524,22 @@ class LocalSetSource:
             raise
 
     def objects(self, after, limit):
-        ents = self._layout.entries()
-        if after is not None:
-            ents = [e for e in ents if e[0] > after]
-        return [(g, sha, n) for g, sha, n in ents[:limit]], len(ents) > limit
+        self._snap.check()                       # L3: termenul, ca pe socket
+        if type(limit) is not int or not 1 <= limit <= 256:
+            raise ValueError("limit 1–256")
+        gens = self._layout.gens
+        i = bisect.bisect_right(gens, after) if after is not None else 0
+        ents = self._layout.entries()[i:i + limit]
+        return list(ents), i + limit < len(gens)
 
     def read(self, offset, length):
+        """L3: the same bounds as `snapshot.read`, strictly: 0 ≤ offset, 1 ≤ length ≤ 1 MiB,
+        offset + length ≤ the core's size."""
+        if (type(offset) is not int or type(length) is not int or offset < 0 or not 1 <= length <= 1 << 20
+                or offset + length > self._size):
+            raise ValueError("read outside the core (%r, %r of %d)" % (offset, length, self._size))
         self._snap.check()
-        return os.pread(self._f.fileno(), min(length, max(0, self._size - offset)), offset)
+        return os.pread(self._f.fileno(), length, offset)
 
     def object(self, gen, offset, length):
         return self._server.read(gen, offset, length)
