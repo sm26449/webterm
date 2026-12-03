@@ -388,6 +388,9 @@ def doubt():
           r.doubts and any("gap" in d for d in r.doubts) and not r.deleted_indexes and objs <= set(objects_on_disk(c))
           and names[0] in indexes(c), r.doubts)
     r = run(c, [5, 6], keep=3)
+    check("KEEP=3: golul încă în intervalul rulării de dinainte → tot îndoială (M1)",
+          any("gap" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
+    r = run(c, [6, 7], keep=3)
     check("golul sub cel mai vechi index păstrat → îndoiala dispare, rotația și GC-ul reiau",
           not r.doubts and r.retention == "ok" and r.gc == "ok" and len(indexes(c)) == 3, (r.doubts, indexes(c)))
     # pierderea celui mai vechi index
@@ -1108,8 +1111,54 @@ def h1_known_good_missing():
           r.doubts)
 
 
+def m1_strict_clearing():
+    print("stingerea îndoielii: strictă (review faza 2, M1)")
+    # toate indexurile pierdute, KEEP=2: dovada host health → îndoială fixată
+    c = fresh()
+    for g in ([1, 2], [2, 3], [3, 4]):
+        run(c, g, keep=3)
+    sd = os.path.join(root_of(c), cur_set(c)[0])
+    for n in indexes(c):
+        os.unlink(os.path.join(sd, n))
+    objs = set(objects_on_disk(c))
+    r = run(c, [9], keep=2)
+    check("toate indexurile pierdute (host health are seq 3) → îndoială, niciun obiect șters",
+          r.doubts and r.deleted_objects == 0 and objs <= set(objects_on_disk(c)), (r.doubts, r.deleted_objects))
+    # KEEP=1, cel mai nou pierdut
+    c = fresh()
+    for g in ([1, 2], [2, 3]):
+        run(c, g, keep=2)
+    sd = os.path.join(root_of(c), cur_set(c)[0])
+    os.unlink(os.path.join(sd, indexes(c)[-1]))
+    r = run(c, [9], keep=1)
+    check("KEEP=1, cel mai nou pierdut → îndoială, nimic șters", r.doubts and not r.deleted_indexes
+          and r.deleted_objects == 0, (r.doubts, r.deleted_indexes))
+    # KEEP=2, cel din mijloc pierdut: îndoială în rularea care îl descoperă
+    c = fresh()
+    for g in ([1, 2], [2, 3], [3, 4]):
+        run(c, g, keep=3)
+    names = indexes(c)
+    sd = os.path.join(root_of(c), cur_set(c)[0])
+    os.unlink(os.path.join(sd, names[1]))
+    r = run(c, [4, 5], keep=2)
+    check("KEEP=2, cel din mijloc pierdut → îndoială în rularea care îl descoperă",
+          any("gap" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
+    r = run(c, [5, 6], keep=2)
+    check("  … stinsă la rularea următoare (ar fi fost rotit de rularea de dinainte) și raportată",
+          not r.doubts and r.retention == "ok" and any("gap" in d for d in r.cleared_doubts), (r.doubts, r.cleared_doubts))
+    # dovada host health nu se stinge singură
+    c = fresh()
+    for g in ([1], [2], [3]):
+        run(c, g, keep=2)
+    n, sk = cur_set(c)
+    ev(c).record(sk.set_id, 1, b"\x09" * 16)
+    r = run(c, [4], keep=2)
+    check("host health: seq 1 (rotit demult) ca ultimul commit, sub fereastră → tot îndoială (doar accept_loss)",
+          any("host health" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing]
 
 
 def main():

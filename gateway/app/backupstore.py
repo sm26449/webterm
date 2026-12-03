@@ -475,14 +475,16 @@ def _read_roots(set_fd, passphrase, sk, idx):
             os.close(fd)
 
 
-def _doubts(idx, lasts, accept_loss, window_from, kept, pinned_extra=()):
-    """Retention step 1's doubt list: (seq, why). `lasts` = host health's last committed (seq,
-    run_id) as read before this run and now (the run's own commit updates it, so the record from
-    before the run is what proves an older loss). A doubt is cleared when the operator
-    acknowledged its seq, or when its seq is below `window_from` (the oldest of the newest KEEP
-    indexes: it would have rotated out anyway) — except an unreadable index retention would keep
-    (the last known-good one): its roots are unknown, so it stays a doubt. `pinned_extra` = doubts
-    that only the operator clears (the known-good index that must be kept is gone, H1)."""
+def _doubts(idx, lasts, accept_loss, clear_below, kept, pinned_extra=()):
+    """Retention step 1 → (doubts, cleared), each a list of (seq, why).
+
+    `lasts` = host health's last committed (seq, run_id) as read before this run and now (the run's
+    own commit updates it, so the record from before the run is what proves an older loss).
+    Pinned doubts are cleared only by the operator (`accept_loss`): host health's record missing or
+    naming another run, an unreadable index retention keeps, and `pinned_extra` (the known-good
+    index is gone, H1). The others (an unreadable index outside the kept ones, two indexes with one
+    seq, a gap) are also cleared when their seq is below `clear_below` (None = never): the run
+    before this one would already have rotated that index out (review phase 2, M1)."""
     out = [(q, w, True) for q, w in pinned_extra]
     present = set(i.seq for i in idx)
     for i in idx:
@@ -499,11 +501,18 @@ def _doubts(idx, lasts, accept_loss, window_from, kept, pinned_extra=()):
         seq, run = last
         same = [i for i in idx if i.seq == seq]
         if not same:
-            out.append((seq, "the last committed index (seq %d, host health) is missing" % seq, False))
+            out.append((seq, "the last committed index (seq %d, host health) is missing" % seq, True))
         elif not any(i.run_id == run for i in same):
-            out.append((seq, "the index with seq %d is not the committed run" % seq, False))
-    return [(q, w) for q, w, pinned in out
-            if q not in accept_loss and (pinned or window_from is None or q >= window_from)]
+            out.append((seq, "the index with seq %d is not the committed run (host health)" % seq, True))
+    doubts, cleared = [], []
+    for q, w, pinned in out:
+        if q in accept_loss:
+            cleared.append((q, w + " — acknowledged"))
+        elif not pinned and clear_below is not None and q < clear_below:
+            cleared.append((q, w + " — below the retained range"))
+        else:
+            doubts.append((q, w))
+    return doubts, cleared
 
 
 def _root_has(dirs, gen, sha):
@@ -1042,7 +1051,9 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
     # ce ar păstra rotația: cele mai noi KEEP (+ ultimul known-good, când trebuie ținut)
     ordered = sorted(idx, key=lambda i: (i.seq, i.run_id))
     kept = ordered[-keep:] if rotate else ordered
-    window_from = kept[0].seq if rotate and kept else None
+    # M1: stinsă doar sub min(fereastra prezentă, seq_nou − KEEP): sub ambele, rotația rulării
+    # dinainte ar fi șters deja indexul acela; indexurile lipsă nu lărgesc fereastra
+    clear_below = min(kept[0].seq if kept else report.seq, report.seq - keep) if rotate else None
     kg, held = _known_good(ordered, verify_state, now) if rotate else (None, False)
     pinned = []
     if held and kg is None:
@@ -1055,8 +1066,9 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
         # pierdut între el și fereastră ar fi fost rotit oricum)
         kept = [kg] + kept
         report.kept_known_good = (kg.seq, kg.run_id)
-    doubts = _doubts(ordered, [prior, last], set(accept_loss), window_from, kept, pinned)
+    doubts, cleared = _doubts(ordered, [prior, last], set(accept_loss), clear_below, kept, pinned)
     report.doubts = [w for _, w in doubts]
+    report.cleared_doubts = [w for _, w in cleared]
     if doubts:
         report.retention = "held: doubt"
         report.gc = "skipped: doubt"
