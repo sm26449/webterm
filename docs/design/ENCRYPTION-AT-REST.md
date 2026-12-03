@@ -2098,6 +2098,13 @@ the next. New suite `tests/backupset_test.py` (`CI_TESTS` + the CONTRIBUTING cou
    lost newest / middle index; a damaged reused object blocking nothing; weekly verify after a key
    rotation; new-script / old-image refusal; `ci-local.sh backup` extended. *Release acceptance:
    both reviews' lists, then the set default.*
+   **Ownership (from the phase-2 re-review, N3):** the backup root and every set in it are owned by
+   the gateway uid (the set writer refuses a set owned by another uid, `set-owner`), and the store
+   rotates only single-file archives owned by its own uid. backup.sh's single-file archives written
+   as root (today's `docker exec` / stopped routes) are therefore never rotated by the store:
+   backup.sh either keeps deleting them itself (its `KEEP` / `KEEP_DAYS` rotation, unchanged in set
+   mode) or chowns each archive to the gateway uid when it publishes it. backup.sh checks (and on
+   first use sets) the root's owner before starting the writer, and says why when it cannot.
 
 **Later:** off-host set mirror (rsync / rclone, delete sequencing), the gateway hash cache, a
 streaming WTX check without scratch, deduplicated whole-set reads, single-file export of an index,
@@ -2194,16 +2201,19 @@ root and as an unprivileged user (umask 022). Revised after the independent revi
   `set-owner` (mixed owners would leave files GC cannot remove); files are 0600, directories 0700.
 
 **Entry points.** `write_run(root, passphrase, source, keep, evidence, verify_state, damaged_hint,
-reserve, accept_loss, ops)` → `Report` (`result` committed / uncertain / refused, `reason`,
+reserve, accept_loss, accept_names, ops)` → `Report` (`result` committed / uncertain / refused, `reason`,
 `repaired`, `objects_new`, `bytes_new`, `objects_reused`, `retention`, `gc`, `doubts`,
 `cleared_doubts`, deletions, `moved_indexes`, inactive / damaged / unknown names, phase times: the
 host-health capture fields). It never raises for a refusal or an uncertain outcome, whatever the
-exception (a missing or symlinked root included). `set_gc(root, passphrase, installation, evidence,
-accept_loss, accept_names)`, `retire_set(root, passphrase, set_id, evidence, force)`,
+exception (a missing or symlinked root included). `set_gc(root, passphrase, keep, installation, evidence,
+accept_loss, accept_names)`, `retire_set(root, passphrase, set_id, evidence, force_opens,
+force_recent)`,
 `SetLock(root_fd, exclusive, unlocked_copy)` for the bundle builder (phase 4). `evidence` = host
-health's per-set last committed `(seq, run_id)` and its time; `Evidence` is a file-backed reference
-implementation (phase 5 keeps it in host health's state). `verify_state` = the last whole-set pass
-(`ok`, `when`, `known_good`, `structural_newer`). `damaged_hint` = gen ids the last whole-set report
+health's per-set record: the last committed `(seq, run_id)` and its time, the **floor** and the
+**lost** / **acknowledged** seqs (below); format version 2 (`{"v": 2, …}` per set), the version-1
+list `[seq, run_id, time]` still read. `Evidence` is a file-backed reference implementation (phase 5
+keeps it in host health's state). `verify_state` = the last whole-set pass (`ok`, `when`,
+`known_good`, `structural_newer`); since the re-review only `known_good` changes retention. `damaged_hint` = gen ids the last whole-set report
 named damaged. `reserve` = R (phase 5 passes the volume's when the devices are shared; default the
 backup root's `backup.headroom`). `ops` is the barrier layer: every link, unlink, rmdir, mkdir,
 create, fsync and the admission `statvfs` go through it by label, which is how the tests crash or fail
@@ -2216,35 +2226,51 @@ Points the text left open, resolved strictly:
 - **Opening set files.** Indexes, objects, `SET`, single files and the lock are opened with
   `O_NOFOLLOW | O_NONBLOCK` and must then be regular files (`fstat`): a FIFO or device planted under a
   set name is refused at once instead of blocking the writer under the lock.
-- **Doubt** (review H1, M1). Host health's record is read **before** the run and again after its
-  commit. Doubts and how each clears:
-  - *pinned*, cleared only by the operator (`accept_loss`): host health's last committed index
-    missing, or another run under its seq; the last known-good index missing or with another run_id
-    while the known-good exception applies; an unreadable index that retention keeps;
-  - *other* (an unreadable index outside the kept ones, two indexes with one seq, a seq gap): also
-    cleared when the seq is below **min(oldest retained index, new seq − KEEP)**, i.e. only an index
-    the previous run would already have rotated out. So with KEEP = 2 a lost middle index holds the
-    run that finds it and clears at the next one. (The review proposed `max(…, new seq − KEEP + 1)`;
-    the stricter bound is used, since a larger bound clears more.)
+- **Doubt** (review H1, M1; re-review N1, N2, N5). Doubts and how each clears:
+  - **Durable loss (N1).** Host health keeps per set a **floor** (the start of the KEEP window,
+    written durably *before* rotation deletes anything, so a crash mid-rotation leaves old indexes
+    below it, never a hole above it) and the seqs found **lost** and **acknowledged**. Every seq
+    missing from `[floor, newest]` (newest = the highest seq on disk or in host health's record) or
+    recorded lost is a pinned doubt, recorded durably, night after night, until `accept_loss`
+    acknowledges it; acknowledgements persist, and both lists drop below the floor when it advances.
+    This also detects a lost **oldest** index. Before a floor is recorded (a new set's first
+    rotation, or a version-1 record) only gaps between present indexes are seen, as below.
+  - *pinned*, cleared only by `accept_loss`: the durable losses above; host health's last committed
+    index missing or another run under its seq; the last known-good index missing or with another
+    run_id; an unreadable index that retention keeps.
+  - *other* (an unreadable index outside the kept ones, two indexes with one seq, a gap without a
+    floor): also cleared when the seq is below **min(oldest retained index, new seq − KEEP)**, i.e.
+    only an index the previous run would already have rotated out. (The review proposed
+    `max(…, new seq − KEEP + 1)`; the stricter bound is used, since a larger bound clears more.)
+  - **N5:** an unreadable index **inside the KEEP window** (the newest KEEP names) is acknowledged
+    only with its exact name in `accept_names` as well as its seq in `accept_loss`, in `write_run` and
+    in `set_gc` alike: these are the backups the operator expects to restore from, and a seq alone is
+    one mistyped number away from another index.
   - Every cleared doubt is listed in `Report.cleared_doubts` with its reason.
-  - The known-good exception keeps an index outside the window without lowering the bound. A recent
-    successful pass does not hold the known-good index, so its absence then is no doubt.
+  - **Known-good (N2).** The last known-good index is **always** kept outside the window (one extra
+    index), whatever the last pass's outcome or age. Holding it only while the pass failed or was
+    overdue let it rotate out after a good pass, and the next overdue night found it "missing": a
+    self-feeding doubt. Kept always, its absence is a real loss (pinned). It never lowers the floor
+    or the clearing bound.
 - **Rotation never unlinks an unreadable index** (a symlink, a non-regular or damaged file), even
   after its doubt cleared: it is reported and left; GC proceeds from the readable retained roots.
   `set_gc` can move it out of the set's namespace (review L3): an unreadable index whose seq the
-  operator acknowledged (`accept_loss`, never the newest readable one) and any unknown `idx-*` name
+  operator acknowledged (`accept_loss`, never the newest readable one; inside the KEEP window only with
+  its name in `accept_names`, N5) and any unknown `idx-*` name
   listed in `accept_names` is linked to `objects/.bad/<name>.<random hex32>` and unlinked. Such
   entries are kept by GC, accepted by `retire_set`, and are never an index for anyone: **phase 4 (the
   bundle builder, `--verify-set`) reads only `idx-*` names in the set directory, never `.bad`.**
 - **Retention memory** (review L4): the kept indexes are chosen from the names before reading; the
-  others are read and checked in full, then their directory is dropped.
+  others are read and checked in full, then their directory is dropped. `set_gc`'s move pass keeps
+  no directory at all (re-review L4).
 - **Durability before the commit** (review M2): before the index link the writer fsyncs every reused
   object file, every shard that holds an entry, `objects/`, the set directory and the root, so an
   object published by a run that died before its shard fsync is durable before an index names it.
 - **Lock re-verification** (review L5): after acquisition and before each destructive phase (step 5's
   cleanup and repair, rotation, GC, `set_gc`'s moves, `retire_set`'s deletions) the lock path must
-  still name the inode held; otherwise the run stops (`LockLost`): refused before the index link,
-  uncertain after the commit, nothing further deleted.
+  still name the inode held; otherwise the run stops (`LockLost`): refused before the index link;
+  after the commit the result stays **committed** (the index is linked and durable) with retention and
+  GC reported `skipped: lock lost`, nothing deleted (re-review N4).
 - **Rotation and GC errors.** A failed unlink or fsync while rotating stops rotation and skips GC (the
   deletion may not be durable); a GC error stops GC. Neither changes a committed result.
 - **Single files** (review M3) are rotated only when the run has no doubt and rotation succeeded,
@@ -2274,8 +2300,10 @@ Points the text left open, resolved strictly:
   module guard enforces one acquisition per process. A lock that is not a regular file, or whose
   name no longer points at the locked inode, is refused.
 - **`retire_set`** (review M4, L2) opens only the target's `SET` (one KDF; it works with 17 sets or two
-  that open). It refuses, unless `force`, a target that opens with this passphrase (with two such sets
-  the operator chooses) and a set host health records as committed in the last 30 days. It scans the
+  that open). It refuses a target that opens with this passphrase unless `force_opens` (with two such
+  sets the operator chooses), and a set host health records as committed in the last 30 days unless
+  `force_recent`; with no host-health record for the set nothing shows either way, so both flags are
+  required (re-review L2). It scans the
   whole set first (any name outside the layout or non-regular file keeps it, nothing deleted), then
   deletes indexes, objects and `.bad`, `.tmp`, `SET`, the directories, fsyncing each directory.
 - **After a refusal** objects already published stay until a successful GC; the next run reuses them
@@ -2302,7 +2330,12 @@ or FIFO lock, a lock replaced during the run), a read-only root without a lock f
 17 sets, two that open, unknown names); `set_gc` (moves of acknowledged indexes); single files
 (readable count, planted names, foreign owner); a source raising any exception, bad `deadline_ms`, the
 writer's deadline, a set owned by another uid; a missing or symlinked root; memory with 8 × 60 000
-entries.
+entries. Multi-night (re-review): every index lost, then four more nights with the doubt held and no
+object deleted, then `--accept-loss` (KEEP 1–3); a lost middle or oldest index held across nights
+until acknowledged, the acknowledgement durable; version-1 evidence read; the known-good index kept
+over eight nights (recent pass, rotation, overdue, failed) with no doubt; `force_opens` /
+`force_recent`; `set_gc`'s move pass holding no directory; a lock lost after the commit; an
+unreadable index in the window acknowledged only by name.
 
 #### Review dispositions
 
