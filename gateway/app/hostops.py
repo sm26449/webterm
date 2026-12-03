@@ -900,6 +900,9 @@ def cmd_capabilities(args):
     before choosing a layout; an image without it predates backup sets)."""
     print("set: %d" % SET_CAPABILITY)
     print("outcome-contract: 1")
+    # M-1 (verificarea fazei 5): parola citită din WEBTERM_BACKUP_PASSPHRASE_FILE — scripturile host
+    # noi nu mai dau parola prin `docker run -e`; o imagine fără asta e refuzată de ele, clar
+    print("passphrase-file: 1")
     return EXIT_OK
 
 

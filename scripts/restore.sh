@@ -294,13 +294,24 @@ if app_running; then VMODE=live; else
   app_run_args || refuse "REFUSING: $APP_ERR — nothing was changed."
   VMODE=ro
 fi
+# M-1 (verificarea fazei 5): ce știe imaginea app-ului, întrebat o dată. Staging-ul rulează mereu în
+# `docker run`, unde parola ajunge doar ca fișier (M4): o imagine fără `passphrase-file` (≤ 3.9.2, de
+# pildă după rollback.sh) e refuzată ÎNAINTE de orice oprire sau staging — niciodată înapoi la `-e`
+CAPS=""; rc=0
+CAPS=$(hostops "$VMODE" capabilities </dev/null 2>&1) || rc=$?   # `exec -i` nu înghite răspunsul y/N
+[ "$rc" = 0 ] || CAPS=""
+has_cap() { printf '%s\n' "$CAPS" | grep -qx "$1: 1"; }
+if [ "${#PASS_ARGS[@]}" -gt 0 ] && ! has_cap passphrase-file; then
+  refuse "REFUSING: this app image is older than these host scripts: it cannot read the backup passphrase" \
+         "          from a file (no 'passphrase-file' in 'hostops capabilities'), and these scripts never pass" \
+         "          it in the container environment. Run the restore.sh that came with that image" \
+         "          (scripts/restore.sh.bak after upgrade.sh), or upgrade the image first — nothing was changed."
+fi
 
 # ── 1 (set). bundle-ul: constructorul fără chei, rădăcina backup-urilor read-only ───────────────
 if [ "$SET_ROUTE" = 1 ]; then
   : "${WEBTERM_BACKUP_PASSPHRASE:?a backup set — set WEBTERM_BACKUP_PASSPHRASE}"
-  rc=0
-  CAP=$(hostops "$VMODE" capabilities </dev/null 2>&1) || rc=$?   # `exec -i` nu înghite răspunsul y/N
-  if [ "$rc" != 0 ] || ! printf '%s\n' "$CAP" | grep -qx 'set: 1'; then
+  if ! has_cap set; then
     refuse "REFUSING: this app image cannot restore a backup set (it has no 'hostops capabilities');" \
            "          restore with an image of the version that wrote the set, or newer — nothing was changed."
   fi

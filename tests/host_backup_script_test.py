@@ -1739,18 +1739,22 @@ def test_sets(e):
     rc, out = run("--accept-loss", "3")
     check("sets: --accept-loss outside --set-gc → usage error", rc == 2, out[-200:])
     # imagine veche: fără `capabilities`
-    e.put("hostops_pre", OLD_IMAGE)
     n_idx = len(_indexes(e.out))
+    # app pornit (rularea în app, prin exec): o imagine fără seturi → un singur fișier, cu motivul
+    e.app("bset", app_env, running=True)          # (app() golește hostops_pre: întâi app, apoi imaginea)
+    e.put("hostops_pre", OLD_IMAGE)
     rc, out = run(WEBTERM_BACKUP_LAYOUT="set")
-    check("sets: an app image without backup sets → this run is a single file, with the reason",
+    check("sets: an app image without backup sets (app running) → this run is a single file, with the reason",
           rc == 0 and "cannot write backup sets" in out and len(_singles(e.out)) == 2
           and len(_indexes(e.out)) == n_idx, out[-500:])
     rc, out = run("--verify-set")
     check("sets: …--verify-set on that image → refused, clearly", rc != 0 and "no backup-set commands" in out,
           out[-300:])
+    e.app("bset", app_env, running=False)
+    e.put("hostops_pre", OLD_IMAGE)
     rc, out = restore(e, idx, "bset", PE, args=("--verify",))
     check("sets: …restore.sh of a set index on that image → refused before anything",
-          rc != 0 and "cannot restore a backup set" in out and "set-bundle" not in e.calls(), out[-400:])
+          rc != 0 and "older than these host scripts" in out and "set-bundle" not in e.calls(), out[-400:])
     e.put("hostops_pre", None)
     # destinaţie off-host → single
     rc, out = run(WEBTERM_BACKUP_LAYOUT="set", WEBTERM_BACKUP_REMOTE="nowhere:x")
@@ -2213,10 +2217,48 @@ def test_l4r(e):
         os.unlink(os.path.join(e.scripts, "host-health.sh"))
 
 
+NO_PASSFILE = ("import sys\nif sys.argv[1:2] == ['capabilities']:\n"
+               "    print('set: 1'); print('outcome-contract: 1'); sys.exit(0)\n")
+
+
+def test_m1v(e):
+    """Verification of phase 5, M-1: an app image that cannot read the passphrase from a file (no
+    `passphrase-file`, or no `capabilities` at all: ≤ 3.9.2, e.g. after rollback.sh) gets a clear refusal
+    naming the cause and the remedy, before anything is stopped, staged or written; never `-e`."""
+    print("── phase-5 verification, M-1: old images and the passphrase file")
+    kf = e.key_file("m1v.key")
+    protected_volume(e, "m1v", kf)
+    good = os.path.join(e.base, "m1v.wtbk")
+    e.app("m1v", ["WEBTERM_MASTER_KEY_FILE=" + kf], running=False)
+    rc, out = backup_run(e, "m1v", PE)
+    shutil.copy(newest(e), good)
+    calls = e.calls()
+    check("M-1: a new image → the stopped route gets the passphrase as a file, capabilities asked once",
+          rc == 0 and "WEBTERM_BACKUP_PASSPHRASE_FILE=" in calls and calls.count("app.hostops capabilities") == 1,
+          (out[-300:], calls.count("app.hostops capabilities")))
+    for label, pre in (("no 'capabilities' at all", OLD_IMAGE), ("no 'passphrase-file'", NO_PASSFILE)):
+        e.put("hostops_pre", pre)
+        try:
+            rc, out = backup_run(e, "m1v", PE)
+            calls = e.calls()
+            check("M-1: backup.sh, app stopped, image with %s → refused, names the cause and the remedy, "
+                  "nothing written" % label,
+                  rc != 0 and "passphrase from a file" in out and "backup.sh.bak" in out
+                  and "app.hostops backup" not in calls and "-e WEBTERM_BACKUP_PASSPHRASE " not in calls
+                  and _singles(e.out) == [], (out[-400:], calls[-300:]))
+            rc, out = restore(e, good, "m1v", PE)
+            calls = e.calls()
+            check("M-1: restore.sh, image with %s → refused before the app is stopped or anything staged" % label,
+                  rc != 0 and "older than these host scripts" in out and "restore.sh.bak" in out
+                  and "stop " not in calls and "stage-restore" not in calls, (out[-400:], calls[-300:]))
+        finally:
+            e.put("hostops_pre", None)
+
+
 # suita trecuse de 420 s (termenul per-suită din run-tests.sh) după testele de seturi: partea de
 # seturi rulează din host_backup_sets_test.py, cu acelaşi Env şi aceleaşi ajutoare
 SET_TESTS = ("test_sets", "test_h1", "test_h2", "test_m1r", "test_m2r", "test_m3r", "test_m4r",
-             "test_l1r", "test_l2r", "test_l4r")
+             "test_l1r", "test_l2r", "test_l4r", "test_m1v")
 
 
 def main(only_sets=False):
@@ -2234,7 +2276,7 @@ def main(only_sets=False):
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v):
             if (t.__name__ in SET_TESTS) != only_sets:
                 continue
             if not want or t.__name__ in want:

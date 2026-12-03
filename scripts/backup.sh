@@ -429,6 +429,13 @@ bk_refuse() {   # bk_refuse REASON MESSAGE…
 # read-only (socket-ul de control al gateway-ului). Niciodată volumul, niciodată cheia master. Cu
 # app-ul oprit: un container ca ruta single-file oprită (volumul, calea cheii, lacătul de boot).
 SET_ROOT="$OUT/sets" STATE_W="$STATE_DIR/set"
+CAPS=""
+caps_probe() {   # caps_probe: `hostops capabilities` of the app image, once per run (CAPS; "" = none)
+  local rc=0
+  CAPS=$(hostops "$VMODE" capabilities </dev/null 2>&1) || rc=$?
+  [ "$rc" = 0 ] || CAPS=""
+}
+has_cap() { printf '%s\n' "$CAPS" | grep -qx "$1: 1"; }
 CTL_ARGS=()
 ctl_mount() {   # → CTL_ARGS: only DATA_DIR/.ctl, read-only; 1 when it cannot be mounted alone
   local mp
@@ -577,9 +584,7 @@ set_mode() {   # the set operations; never returns
       "REFUSING: cannot inspect the app container $APP_CID."
   fi
   if [ "$OP" != backup ]; then   # comenzile de set pe o imagine veche: refuz clar, nu o eroare argparse
-    local cap crc=0
-    cap=$(hostops "$VMODE" capabilities </dev/null 2>&1) || crc=$?
-    if [ "$crc" != 0 ] || ! printf '%s\n' "$cap" | grep -qx 'set: 1'; then
+    if ! has_cap set || ! has_cap passphrase-file; then
       bk_refuse "the app image cannot work with backup sets" \
         "REFUSING: this app image has no backup-set commands ('hostops capabilities') — upgrade the app first."
     fi
@@ -674,9 +679,7 @@ layout_choice() {   # → LAYOUT (single|set) and LAYOUT_WHY
     LAYOUT_WHY="an off-host destination is configured: backup sets are local only, so this run is a single file"
     return 0
   fi
-  local cap rc=0
-  cap=$(hostops "$VMODE" capabilities </dev/null 2>&1) || rc=$?
-  if [ "$rc" != 0 ] || ! printf '%s\n' "$cap" | grep -qx 'set: 1'; then
+  if ! has_cap set || ! has_cap passphrase-file; then
     LAYOUT_WHY="the app image cannot write backup sets (no 'hostops capabilities'): a single file"
     return 0
   fi
@@ -723,6 +726,18 @@ case "$VOLKIND" in
       *) app_run_args || bk_refuse "the key setup cannot be reproduced" "REFUSING: $APP_ERR."
          MODE=rw; VMODE=ro; LIVE=() ;;
     esac
+    # M-1 (verificarea fazei 5): ce știe imaginea app-ului, întrebat O dată pe rulare. Containerele
+    # `docker run` primesc parola doar ca fișier (M4): o imagine fără `passphrase-file` (≤ 3.9.2, de
+    # pildă după rollback.sh) e refuzată clar — niciodată înapoi la `-e`
+    caps_probe
+    if [ "$VMODE" = ro ] && ! has_cap passphrase-file; then
+      bk_refuse "the app image cannot read the backup passphrase from a file" \
+        "REFUSING: the app is stopped and its image is older than these host scripts: it cannot read" \
+        "          the backup passphrase from a file (no 'passphrase-file' in 'hostops capabilities')," \
+        "          and these scripts never pass it in the container environment. Start the app (the" \
+        "          backup then runs inside it), run the scripts that came with that image" \
+        "          (scripts/backup.sh.bak after upgrade.sh), or upgrade the image — nothing was written."
+    fi
     layout_choice
     if [ "$LAYOUT" = set ]; then set_mode; fi
     if [ -n "$LAYOUT_WHY" ]; then echo "note: $LAYOUT_WHY"; BK_NOTE="$LAYOUT_WHY"; fi
