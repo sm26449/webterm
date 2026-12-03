@@ -824,6 +824,65 @@ def g_commands(src):
     check("a missing state directory → refused", rc == hostops.EXIT_REFUSED and "state directory" in out, out[-200:])
 
 
+def g_ctl_checks():
+    """Review phase 5, L3 (defence in depth): the live writer checks what reached /data/.ctl — a real
+    directory of its own uid — and that the socket's server runs as its own uid."""
+    print("== phase 5 review L3: the live writer checks .ctl and the socket's peer ==")
+    import socket as _so
+    import types
+    d = tempfile.mkdtemp(prefix="wt-l3-", dir=BASE)
+    old = config.DATA_DIR
+    config.DATA_DIR = Path(d)
+    try:
+        args = types.SimpleNamespace(live=True)
+        os.symlink(tempfile.mkdtemp(dir=BASE), os.path.join(d, ".ctl"))
+        try:
+            hostops._set_source(args)
+            res = "accepted"
+        except hostops.Refused as e:
+            res = str(e)
+        check("L3: .ctl is a symlink → refused before connecting", "not the gateway uid's own" in res, res)
+        os.unlink(os.path.join(d, ".ctl"))
+        os.makedirs(os.path.join(d, ".ctl"), 0o700)
+        if os.geteuid() == 0:
+            os.chown(os.path.join(d, ".ctl"), 12345, 12345)
+            try:
+                hostops._set_source(args)
+                res = "accepted"
+            except hostops.Refused as e:
+                res = str(e)
+            check("L3: .ctl owned by another uid → refused", "not the gateway uid's own" in res, res)
+            os.chown(os.path.join(d, ".ctl"), 0, 0)
+            # un server pe uid străin: copilul ascultă după setuid(12345)
+            path = os.path.join(d, ".ctl", "backup.sock")
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    srv = _so.socket(_so.AF_UNIX, _so.SOCK_STREAM)
+                    srv.bind(path)
+                    os.chmod(path, 0o777)
+                    os.setuid(12345)
+                    srv.listen(1)
+                    c, _ = srv.accept()
+                    time.sleep(2)
+                finally:
+                    os._exit(0)
+            for _ in range(100):
+                if os.path.exists(path):
+                    break
+                time.sleep(0.05)
+            time.sleep(0.2)
+            try:
+                hostops._set_source(args)
+                res = "accepted"
+            except hostops.Refused as e:
+                res = str(e)
+            os.waitpid(pid, 0)
+            check("L3: the socket is served by another uid → refused", "served by uid 12345" in res, res)
+    finally:
+        config.DATA_DIR = old
+
+
 def g_multichunk():
     print("== multi-chunk bundles (> 1 MiB): the same refusals at chunk boundaries ==")
     big = asyncio.run(build_big())
@@ -876,6 +935,7 @@ def main():
     g_multichunk()
     g_guards(src)
     g_commands(src)
+    g_ctl_checks()
 
 
 try:

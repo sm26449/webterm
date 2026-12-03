@@ -478,6 +478,11 @@ async def _audit(peer, op, status, det=""):
                            ("pid=%d %s" % (peer[0], det)).strip())
 
 
+def peer_uid(sock) -> int:
+    """SO_PEERCRED uid of the other end of a connected AF_UNIX socket (OSError when unreadable)."""
+    return _PEERCRED.unpack(sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEERCRED.size))[1]
+
+
 def peer_ok(uid) -> bool:
     """SO_PEERCRED uid, as this namespace sees it: root or the gateway's own uid (fail closed)."""
     return uid in (0, _s.uid)

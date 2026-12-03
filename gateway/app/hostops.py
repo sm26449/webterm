@@ -908,15 +908,43 @@ def cmd_installation(args):
     return EXIT_OK
 
 
+def _check_ctl_dir(d):
+    """L3 (review faza 5), apărare în adâncime: backup.sh montează <mountpoint>/.ctl după cale; în
+    scriitor verificăm ce a ajuns acolo — un director (nu symlink) al uid-ului nostru (= al gateway-ului)."""
+    try:
+        st = os.lstat(d)
+    except OSError as e:
+        raise Refused("the control socket directory is not there (%s) — refused" % e.strerror) from None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise Refused("the control socket directory is not the gateway uid's own directory — refused")
+
+
+def _check_ctl_peer(sock):
+    """…și capătul celălalt: SO_PEERCRED al serverului = uid-ul gateway-ului (al nostru)."""
+    try:
+        uid = ctlsock.peer_uid(sock)
+    except OSError as e:
+        raise Refused("cannot read the control socket's peer (%s) — refused" % e.strerror) from None
+    if uid != os.getuid():
+        raise Refused("the control socket is served by uid %d, not the gateway uid — refused" % uid)
+
+
 def _set_source(args):
     """Live: the gateway's control socket (only `.ctl` is mounted: never the volume, never a key).
     Stopped: in process (the volume, the key and the boot lock, as the stopped single-file route)."""
     if args.live:
+        path = ctlsock.socket_path()
+        _check_ctl_dir(os.path.dirname(path))
         try:
-            client = ctlsock.Client(ctlsock.socket_path())
+            client = ctlsock.Client(path)
         except (ctlsock.ClientError, OSError) as e:
             raise Refused("the running gateway did not answer on its backup control socket (%s) — refused" % e) \
                 from None
+        try:
+            _check_ctl_peer(client.sock)
+        except BaseException:
+            client.sock.close()
+            raise
         return ctlsock.SetSource(client), None
     data = str(config.DATA_DIR)
     _point_at(data)
