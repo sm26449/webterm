@@ -2072,6 +2072,35 @@ def test_m4r(e):
           and not any(os.path.exists(x) for x in srcs), srcs)
 
 
+GC_FAILS = ("from app import backupstore\n"
+            "def _bad(*a, **k):\n    raise OSError(5, 'injected EIO')\n"
+            "backupstore._gc = _bad\n")
+
+
+def test_l1r(e):
+    """Review phase 5, L1: a set GC that did not run (OSError) is a warning, not a silent ok."""
+    print("── review phase 5, L1: a failed set GC warns")
+    log = _health_log(e)
+    try:
+        kf = e.key_file("l1r.key")
+        set_volume(e, "l1rv", kf)
+        e.app("l1rv", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+        base = os.path.join(e.base, "l1r")
+        X = {"WEBTERM_VOLUME": "l1rv", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": os.path.join(base, "out"),
+             "WEBTERM_BACKUP_STATE_DIR": os.path.join(base, "state"), "WEBTERM_BACKUP_LAYOUT": "set"}
+        e.run("backup.sh", extra=X)
+        e.put("hostops_pre", GC_FAILS)
+        try:
+            rc, o = e.run("backup.sh", extra=X)
+        finally:
+            e.put("hostops_pre", None)
+        rec = [r for r in _records(log) if r[0] == "backup"][-1]
+        check("L1: the set GC raised OSError → committed, but the nightly record is a warning naming it",
+              rc == 0 and "set GC did not run" in o and rec[1] == "warn" and "GC" in rec[2], (o[-300:], rec))
+    finally:
+        os.unlink(os.path.join(e.scripts, "host-health.sh"))
+
+
 def main():
     global FOREIGN_DB
     FOREIGN_DB = _foreign_db()
@@ -2087,7 +2116,7 @@ def main():
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r):
             if not want or t.__name__ in want:
                 t(e)
     finally:

@@ -539,7 +539,7 @@ rotate_singles() {   # N3: backup.sh deletes its own (root-owned) single files o
   for f in "${BK_OLD[@]}"; do rm -f -- "$f"; done
 }
 set_mode() {   # the set operations; never returns
-  local rc out res inst
+  local rc out res inst gc
   BK_LAYOUT="set"
   if [ -z "${APP_IMG:-}" ]; then
     APP_IMG=$(docker inspect --format '{{.Image}}' "$APP_CID") || bk_refuse "cannot inspect the app container" \
@@ -597,6 +597,11 @@ set_mode() {   # the set operations; never returns
   : >"$STATE_DIR/no-progress" 2>/dev/null || true
   BK_ARCHIVE="set index $(printf '%s\n' "$out" | sed -n 's/^objects-new: //p') new objects"
   BK_ENCRYPTED=true
+  gc=$(printf '%s\n' "$out" | sed -n 's/^gc: //p' | tail -n1)
+  if [ "$(printf '%s\n' "$out" | sed -n 's/^retention: //p')" = ok ] && [ "$gc" != ok ]; then
+    # L1 (review faza 5): rotația a mers, dar spațiul nu s-a recuperat (OSError, lacăt pierdut) — se vede
+    BK_WARN="set GC did not run (${gc:-?}): old objects still take space — see the journal"
+  fi
   if [ "$(printf '%s\n' "$out" | sed -n 's/^retention: //p')" != ok ]; then
     BK_WARN="retention held ($(printf '%s\n' "$out" | sed -n 's/^retention: //p' | cut -c1-60)): nothing old was deleted — check the doubts (docs/INSTALL.md, backup sets)"
   elif [ "$VS_FAILED" = 0 ] && [ "$(printf '%s\n' "$out" | sed -n 's/^verify-ok: //p')" = 1 ] \
