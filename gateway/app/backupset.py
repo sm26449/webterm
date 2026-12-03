@@ -312,12 +312,91 @@ class ObjectReader(wtbk.ChunkReader):
 
 # ── director (WTBM1) ──
 
+class Entries:
+    """The directory's entries as one read-only buffer of 56-byte records (M1: never a Python tuple
+    per entry; ≤ 56 MiB at the 2^20 cap). A sequence of (gen_id, sha256, plain_len); `find` is a
+    binary search on the sorted gen ids (GC roots, phase 2)."""
+
+    __slots__ = ("_raw", "_n")
+
+    def __init__(self, raw):
+        self._raw = raw
+        self._n = len(raw) // ENTRY_LEN
+
+    def __len__(self):
+        return self._n
+
+    def __getitem__(self, i):
+        if type(i) is not int:
+            raise TypeError("entry index")
+        if i < 0:
+            i += self._n
+        if not 0 <= i < self._n:
+            raise IndexError(i)
+        return _ENT.unpack_from(self._raw, i * ENTRY_LEN)
+
+    def __iter__(self):
+        return _ENT.iter_unpack(self._raw)
+
+    def __eq__(self, other):
+        return isinstance(other, Entries) and bytes(self._raw) == bytes(other._raw)
+
+    __hash__ = None
+
+    def gen_at(self, i):
+        o = i * ENTRY_LEN
+        return bytes(self._raw[o:o + 16])
+
+    def find(self, gen_id):
+        """→ the entry for `gen_id`, or None."""
+        lo, hi = 0, self._n
+        while lo < hi:
+            mid = (lo + hi) // 2
+            g = self.gen_at(mid)
+            if g < gen_id:
+                lo = mid + 1
+            elif g > gen_id:
+                hi = mid
+            else:
+                return self[mid]
+        return None
+
+    @property
+    def raw(self):
+        return self._raw
+
+
+class _EntryScan:
+    """Streaming check of entries as they arrive (writer or reader): the cap per plain_len, strictly
+    increasing gen ids (so unique), the entry count and Σ plain_len under the caps."""
+
+    __slots__ = ("count", "total", "_last")
+
+    def __init__(self):
+        self.count, self.total, self._last = 0, 0, None
+
+    def feed(self, raw):
+        for g, _s, n in _ENT.iter_unpack(raw):
+            if n >= MAX_LEN:
+                raise SetError("too-large")
+            if self._last is not None and not self._last < g:
+                raise SetError("unsorted-directory" if self._last > g else "duplicate-gen")
+            self._last = g
+            self.count += 1
+            self.total += n
+            if self.count > MAX_ENTRIES:
+                raise SetError("too-many-entries")
+            if self.total >= MAX_LEN:
+                raise SetError("too-large")
+
+
 class Directory:
-    """The WTBM1 prefix: identity of the run plus the sorted, unique (gen_id, sha256, plain_len)."""
+    """The WTBM1 prefix: identity of the run plus the sorted, unique (gen_id, sha256, plain_len),
+    held as one raw buffer (`entries` is a read-only view over it, `Entries`)."""
 
-    __slots__ = ("set_id", "run_id", "seq", "created", "wts_len", "entries")
+    __slots__ = ("set_id", "run_id", "seq", "created", "wts_len", "entries", "objects_len")
 
-    def __init__(self, *, set_id, run_id, seq, created, wts_len, entries):
+    def __init__(self, *, set_id, run_id, seq, created, wts_len, entries=None, raw=None):
         self.set_id = _id16(set_id, "set-id")
         self.run_id = _id16(run_id, "run-id")
         if type(seq) is not int or not 1 <= seq < MAX_SEQ:
@@ -325,21 +404,43 @@ class Directory:
         self.seq = seq
         self.created = _u64(created, "created")
         self.wts_len = _u64(wts_len, "wts-len", MAX_LEN)
-        ents = [(_id16(g, "gen-id"), _sha(s), _u64(n, "plain-len", MAX_LEN)) for g, s, n in entries]
-        _check_entries(ents)
-        self.entries = tuple(ents)
+        if (entries is None) == (raw is None):
+            raise SetError("bad-directory")
+        scan = _EntryScan()
+        if raw is None:
+            buf = bytearray()
+            for g, s, n in entries:
+                rec = _ENT.pack(_id16(g, "gen-id"), _sha(s), _u64(n, "plain-len", MAX_LEN))
+                scan.feed(rec)
+                buf += rec
+            raw = bytes(buf)
+            del buf
+        else:
+            if len(raw) % ENTRY_LEN:
+                raise SetError("truncated-directory")
+            scan.feed(raw)
+        self.entries = Entries(raw)
+        self.objects_len = scan.total
+
+    @classmethod
+    def _checked(cls, h, raw, total):
+        """From read_directory: `raw` already went through _EntryScan while it was read."""
+        d = cls.__new__(cls)
+        d.set_id, d.run_id, d.seq, d.created, d.wts_len = h["set_id"], h["run_id"], h["seq"], h["created"], h["wts_len"]
+        d.entries = Entries(raw)
+        d.objects_len = total
+        return d
 
     @property
     def count(self):
         return len(self.entries)
 
-    @property
-    def objects_len(self):
-        return sum(e[2] for e in self.entries)
+    def head(self):
+        return _DIR.pack(DIR_MAGIC, VERSION, b"\x00\x00", self.set_id, self.run_id, self.seq, self.created,
+                         self.wts_len, len(self.entries))
 
     def encode(self):
-        return _DIR.pack(DIR_MAGIC, VERSION, b"\x00\x00", self.set_id, self.run_id, self.seq, self.created,
-                         self.wts_len, len(self.entries)) + b"".join(_ENT.pack(*e) for e in self.entries)
+        return self.head() + bytes(self.entries.raw)
 
     def __len__(self):
         return DIR_HEAD_LEN + ENTRY_LEN * len(self.entries)
@@ -355,20 +456,8 @@ class Directory:
     def digest(self):
         """`external_digest` (§12.10.2 socket answer): SHA-256 of count u32 ‖ the entries."""
         h = hashlib.sha256(struct.pack("<I", len(self.entries)))
-        for e in self.entries:
-            h.update(_ENT.pack(*e))
+        h.update(self.entries.raw)
         return h.digest()
-
-
-def _check_entries(ents):
-    # sortate strict crescător după gen_id ⇒ și unice; o intrare dublată ar face un obiect citit de două ori
-    if len(ents) > MAX_ENTRIES:
-        raise SetError("too-many-entries")
-    for a, b in zip(ents, ents[1:]):
-        if not a[0] < b[0]:
-            raise SetError("unsorted-directory" if a[0] > b[0] else "duplicate-gen")
-    if sum(e[2] for e in ents) >= MAX_LEN:
-        raise SetError("too-large")
 
 
 def parse_dir_head(head):
@@ -392,11 +481,16 @@ def parse_dir_head(head):
             "count": count}
 
 
+_DIR_BATCH = (1 << 20) // ENTRY_LEN     # intrări citite și verificate deodată
+
+
 def read_directory(r, content, *, set_id=None, seq=None, run_id=None):
     """The WTBM1 prefix from the authenticated WTBK2 reader `r` (content 2 or 3), read exactly
     (68 B, then 56·count B: only the chunks the directory occupies are decrypted), before any byte
     of the WTS1: structure, caps, sorted unique gens, set_id = the SET's, seq / run_id = the file
-    name's (each when given) and the plain_len formula for `content` against the header."""
+    name's (each when given) and the plain_len formula for `content` against the header.
+    M1: the entries are read in ≤ 1 MiB batches, checked as they arrive and kept only as one raw
+    buffer (no object per entry)."""
     if r.content != content or content not in (CONTENT_INDEX, CONTENT_BUNDLE):
         raise SetError("bad-content-type")
     h = parse_dir_head(r.read_exact(DIR_HEAD_LEN, "truncated-directory"))
@@ -404,14 +498,16 @@ def read_directory(r, content, *, set_id=None, seq=None, run_id=None):
     # înainte să decriptăm 56·count octeți
     if DIR_HEAD_LEN + ENTRY_LEN * h["count"] + h["wts_len"] > r.plain_len:
         raise SetError("bad-plain-len")
-    raw = r.read_exact(ENTRY_LEN * h["count"], "truncated-directory")
-    ents = [_ENT.unpack_from(raw, i * ENTRY_LEN) for i in range(h["count"])]
-    for e in ents:
-        if e[2] >= MAX_LEN:
-            raise SetError("too-large")
-    _check_entries(ents)
-    d = Directory(set_id=h["set_id"], run_id=h["run_id"], seq=h["seq"], created=h["created"],
-                  wts_len=h["wts_len"], entries=ents)
+    raw = bytearray(ENTRY_LEN * h["count"])
+    scan = _EntryScan()
+    done = 0
+    while done < h["count"]:
+        k = min(_DIR_BATCH, h["count"] - done)
+        part = r.read_exact(ENTRY_LEN * k, "truncated-directory")
+        scan.feed(part)
+        raw[done * ENTRY_LEN:(done + k) * ENTRY_LEN] = part
+        done += k
+    d = Directory._checked(h, memoryview(raw).toreadonly(), scan.total)
     want = d.index_plain_len() if content == CONTENT_INDEX else d.bundle_plain_len()
     if r.plain_len != want:
         raise SetError("bad-plain-len", "%d, the directory says %d" % (r.plain_len, want))
@@ -467,7 +563,8 @@ class IndexWriter:
         self._h = hashlib.sha256()
         self._w = wtbk.Writer(out, passphrase, plain_len=directory.index_plain_len(), unpacked_len=unpacked_len,
                               log2n=log2n, r=r, p=p, content=CONTENT_INDEX)
-        self._w.write(directory.encode())
+        self._w.write(directory.head())
+        self._w.write(directory.entries.raw)
 
     def _check(self):
         if not hmac.compare_digest(self._h.digest(), self._want):
@@ -556,27 +653,36 @@ class BundleWriter:
         unpacked = index_unpacked_len + directory.objects_len
         if unpacked >= 1 << 64:
             raise SetError("too-large")
-        # fiecare parte: (lungime, sha256 așteptat); WTS1 întâi, apoi obiectele în ordinea directorului
-        self._parts = [(directory.wts_len, _sha(wts_sha256))] + [(e[2], e[1]) for e in directory.entries]
-        self._i, self._left, self._h, self._broken = 0, self._parts[0][0], hashlib.sha256(), False
+        # părțile: 0 = WTS1 (wts_len, wts_sha256), apoi intrarea i - 1 a directorului (fără o listă
+        # proprie: M1, directorul rămâne un singur tampon)
+        self._dir, self._wts_sha = directory, _sha(wts_sha256)
+        self._nparts = 1 + directory.count
+        self._i, self._left, self._h, self._broken = 0, directory.wts_len, hashlib.sha256(), False
         self._w = wtbk.Writer(out, passphrase, plain_len=directory.bundle_plain_len(), unpacked_len=unpacked,
                               log2n=log2n, r=r, p=p, content=CONTENT_BUNDLE)
-        self._w.write(directory.encode())
+        self._w.write(directory.head())
+        self._w.write(directory.entries.raw)
         self._advance()
+
+    def _part(self, i):
+        if i == 0:
+            return self._dir.wts_len, self._wts_sha
+        e = self._dir.entries[i - 1]
+        return e[2], e[1]
 
     def _advance(self):
         # închide părțile terminate (inclusiv cele de lungime 0) și le compară hash-ul
-        while self._i < len(self._parts) and self._left == 0:
-            if not hmac.compare_digest(self._h.digest(), self._parts[self._i][1]):
+        while self._i < self._nparts and self._left == 0:
+            if not hmac.compare_digest(self._h.digest(), self._part(self._i)[1]):
                 self._broken = True
                 raise SetError("wts-digest" if self._i == 0 else "object-digest", str(self._i - 1))
             self._i += 1
             self._h = hashlib.sha256()
-            if self._i < len(self._parts):
-                self._left = self._parts[self._i][0]
+            if self._i < self._nparts:
+                self._left = self._part(self._i)[0]
 
     def _check(self):
-        if self._broken or self._i != len(self._parts):
+        if self._broken or self._i != self._nparts:
             raise SetError("bundle-incomplete")
 
     def write(self, data):

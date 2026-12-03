@@ -747,8 +747,47 @@ def source_hygiene():
         check("%s: nicio funcție / clasă definită de două ori" % mod, not dup, dup)
 
 
+class _Null:
+    def write(self, b):
+        return len(b)
+
+
+def memory():
+    print("memoria directorului (review M1): un tampon brut, nu un obiect Python per intrare")
+    import tracemalloc
+    n = 100000
+    raw_len = 56 * n
+    sha = hashlib.sha256(b"").digest()
+    d = the_dir(entries=((i.to_bytes(16, "big"), sha, 0) for i in range(n)), wts_len=5)
+    out = io.BytesIO()
+    w = bs.IndexWriter(out, PASS, d, unpacked_len=0, wts_sha256=hashlib.sha256(b"hello").digest(), **FAST)
+    w.write(b"hello")
+    w.close()
+    blob = out.getvalue()
+    del out, w
+    tracemalloc.start()
+    r = bs.IndexReader(io.BytesIO(blob), PASS, file_len=len(blob), set_id=SET_ID, seq=SEQ, run_id=RUN_ID,
+                       max_wts=1 << 30)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    check("IndexReader: %d intrări (%d MiB brut) → vârf < brut + 8 MiB" % (n, raw_len >> 20),
+          peak < raw_len + (8 << 20), "%d MiB" % (peak >> 20))
+    e = r.directory.entries
+    check("intrările: secvență peste tamponul brut, find() binar",
+          len(e) == n and e[5] == ((5).to_bytes(16, "big"), sha, 0) and e[-1][0] == (n - 1).to_bytes(16, "big")
+          and e.find((777).to_bytes(16, "big")) == e[777] and e.find(b"\xff" * 16) is None
+          and r.directory.encode() == d.encode() and r.directory.digest() == d.digest())
+    tracemalloc.start()
+    bs.BundleWriter(_Null(), PASS, d, index_unpacked_len=0, wts_sha256=hashlib.sha256(b"hello").digest(), **FAST)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    check("BundleWriter: nicio listă de părți per intrare → vârf < 6 MiB pentru %d intrări" % n,
+          peak < (6 << 20), "%d MiB" % (peak >> 20))
+
+
 def main():
     source_hygiene()
+    memory()
     sk, obj, idx, bundle = vectors()
     negatives(sk, obj, idx, bundle)
     tamper(sk, obj, idx, bundle)
