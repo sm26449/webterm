@@ -60,12 +60,29 @@ if [ "${#ACCEPT[@]}" -gt 0 ] && [ "$OP" != set-gc ]; then
 fi
 # H1 (review faza 5): timerul restore test-ului e instalat pe ORICE instalare; fără modul set sau fără
 # vreun set pe disc iese aici — înaintea oricărui container, lacăt, chown sau înregistrare host health
+# H2 (review faza 5): $OUT rămâne al root-ului; scriitorul (uid-ul gateway-ului) primește doar
+# $OUT/sets (rădăcina seturilor). Starea: $STATE_DIR al root-ului (last-ok, no-progress), cu copilul
+# $STATE_DIR/set al uid-ului gateway-ului (evidence.json, verify.json). Root nu scrie, nu face chown /
+# chmod și nu deschide după cale nimic în interiorul unui arbore al uid-ului gateway-ului.
+STATE_DIR="${WEBTERM_BACKUP_STATE_DIR:-/var/lib/webterm/backup-state}"
+DEEP_DAYS="${WEBTERM_BACKUP_DEEP_DAYS:-7}"
+case "$DEEP_DAYS" in ''|*[!0-9]*) echo "✗ WEBTERM_BACKUP_DEEP_DAYS must be a whole number of days" >&2; exit 2 ;; esac
+verify_due() {   # 0 when the last passing whole-set test is older than DEEP_DAYS (or unknown); root's file
+  local f="$STATE_DIR/last-ok" last
+  { [ -f "$f" ] && [ ! -L "$f" ]; } || return 0
+  last=$(head -c 32 -- "$f" | tr -cd '0-9')
+  [ -n "$last" ] || return 0
+  [ $(( $(date +%s) - last )) -ge $((DEEP_DAYS * 86400)) ]
+}
 if [ "$OP" = verify-set ] && [ "$IF_DUE" = 1 ]; then
   if [ "${WEBTERM_BACKUP_LAYOUT:-single}" != set ]; then
     echo "verify-set: WEBTERM_BACKUP_LAYOUT is not 'set' — nothing to do"; exit 0
   fi
-  if ! compgen -G "${WEBTERM_BACKUP_DIR:-/var/backups/webterm}/set-*" >/dev/null; then
+  if ! compgen -G "${WEBTERM_BACKUP_DIR:-/var/backups/webterm}/sets/set-*" >/dev/null; then
     echo "verify-set: no backup set exists yet — nothing to do"; exit 0
+  fi
+  if ! verify_due; then
+    echo "verify-set: not due (the last passing test is under $DEEP_DAYS days old)"; exit 0
   fi
 fi
 
@@ -164,6 +181,12 @@ if [ -z "${WEBTERM_TOOL_IMAGE:-}" ] && [ -n "${WEBTERM_IMAGE:-}" ]; then
 fi
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
+if { [ "$OP" != backup ] || [ "${WEBTERM_BACKUP_LAYOUT:-single}" = set ]; } && [ -L "$OUT" ]; then
+  # H2: în modul set $OUT e rădăcina al cărei proprietar contează — un symlink nu se urmează (nici chmod)
+  BK_REASON="the backup directory is a symlink"
+  echo "REFUSING: $OUT is a symlink: backup sets need the real directory in WEBTERM_BACKUP_DIR — nothing was written." >&2
+  exit 1
+fi
 mkdir -p "$OUT"
 chmod 700 "$OUT" 2>/dev/null || true      # arhivele conțin cheia seifului: dir privat
 
@@ -381,9 +404,7 @@ bk_refuse() {   # bk_refuse REASON MESSAGE…
 # backup-urilor (rw), directorul de stare (în afara ei) şi — cu app-ul pornit — DOAR `DATA/.ctl`
 # read-only (socket-ul de control al gateway-ului). Niciodată volumul, niciodată cheia master. Cu
 # app-ul oprit: un container ca ruta single-file oprită (volumul, calea cheii, lacătul de boot).
-STATE_DIR="${WEBTERM_BACKUP_STATE_DIR:-/var/lib/webterm/backup-state}"
-DEEP_DAYS="${WEBTERM_BACKUP_DEEP_DAYS:-7}"
-is_uint "$DEEP_DAYS" || { echo "✗ WEBTERM_BACKUP_DEEP_DAYS must be a whole number of days" >&2; exit 2; }
+SET_ROOT="$OUT/sets" STATE_W="$STATE_DIR/set"
 CTL_ARGS=()
 ctl_mount() {   # → CTL_ARGS: only DATA_DIR/.ctl, read-only; 1 when it cannot be mounted alone
   local mp
@@ -394,27 +415,46 @@ ctl_mount() {   # → CTL_ARGS: only DATA_DIR/.ctl, read-only; 1 when it cannot 
 keyless() {   # keyless ro|rw ARGS…: app image, service user, no network, no key, no data volume
   local ro=""; [ "$1" = ro ] && ro=":ro"; shift
   docker run --rm -i --network none --user "$OWNER" --entrypoint python3 \
-    -v "$OUT:/backup$ro" -v "$STATE_DIR:/state" "${KL_EXTRA[@]}" -e WEBTERM_BACKUP_PASSPHRASE \
+    -v "$SET_ROOT:/backup$ro" -v "$STATE_W:/state" "${KL_EXTRA[@]}" -e WEBTERM_BACKUP_PASSPHRASE \
     "$APP_IMG" -m app.hostops "$@"
 }
 KL_EXTRA=()
-set_prepare() {   # N3: the backup root and the state directory belong to the gateway uid, 0700
-  mkdir -p "$STATE_DIR" || bk_refuse "cannot create $STATE_DIR" "REFUSING: cannot create the state directory $STATE_DIR."
-  chown "$OWNER" "$OUT" "$STATE_DIR" 2>/dev/null || true
-  chmod 700 "$OUT" "$STATE_DIR" 2>/dev/null || true
-  local o
-  o=$(stat -c '%u:%g' -- "$OUT" 2>/dev/null || true)
-  [ "$o" = "$OWNER" ] || bk_refuse "the backup directory is not owned by the gateway uid" \
-    "REFUSING: $OUT is owned by ${o:-?}, not by the gateway uid $OWNER: backup sets are written by the" \
-    "          gateway's uid (run this script as root so it can set the owner) — nothing was written."
+root_dir() {   # root_dir PATH: a directory of ours (root), not a symlink; created 0700 when absent
+  [ -L "$1" ] && return 1
+  [ -d "$1" ] || mkdir -p -m 700 -- "$1" || return 1
+  [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]
 }
-verify_due() {   # 0 when the last successful whole-set pass is older than DEEP_DAYS (or unknown)
-  local f="$STATE_DIR/verify.json" last now
-  [ -f "$f" ] || return 0
-  last=$(sed -n 's/.*"last_ok": \([0-9][0-9]*\).*/\1/p' "$f" | head -n1)
-  [ -n "$last" ] || return 0
-  now=$(date +%s)
-  [ $((now - last)) -ge $((DEEP_DAYS * 86400)) ]
+owned_child() {   # owned_child PARENT NAME: a 0700 directory of the gateway uid, directly under a root-only parent
+  local p="$1/$2" o
+  if [ ! -e "$p" ] && [ ! -L "$p" ]; then
+    # părintele e al root-ului, 0700: între mkdir și chown nimeni altcineva nu poate atinge numele
+    mkdir -m 700 -- "$p" && chown -- "$OWNER" "$p" || return 1
+  fi
+  { [ -d "$p" ] && [ ! -L "$p" ]; } || return 1
+  o=$(stat -c '%u:%g' -- "$p") && [ "$o" = "$OWNER" ]
+}
+take_bundle() {   # take_bundle DIR DST: the one bundle the builder left in DIR (gateway uid) → DST (root-only dir)
+  local name n o
+  name=$(find "$1" -mindepth 1 -maxdepth 1 -name 'bundle-*.wtbk' -printf '%f\n' 2>/dev/null | head -n1)
+  [ -n "$name" ] || return 1
+  # rename-ul mută intrarea (un symlink ar rămâne symlink, nu ar fi urmat); după el, DST e într-un
+  # director al root-ului: verificat ca fișier obișnuit, o singură legătură, al uid-ului gateway-ului
+  mv -T -- "$1/$name" "$2" || return 1
+  { [ -f "$2" ] && [ ! -L "$2" ]; } || return 1
+  read -r n o < <(stat -c '%h %u:%g' -- "$2") || return 1
+  [ "$n" = 1 ] && [ "$o" = "$OWNER" ]
+}
+set_prepare() {   # H2: $OUT and $STATE_DIR stay root's; the gateway uid gets sets/ and set/ only
+  root_dir "$OUT" || bk_refuse "the backup directory is not a root-owned directory" \
+    "REFUSING: $OUT must be a directory owned by root (not a symlink): backup sets keep the backup" \
+    "          directory root's and give the gateway's uid only $OUT/sets — nothing was written."
+  root_dir "$STATE_DIR" || bk_refuse "the state directory is not a root-owned directory" \
+    "REFUSING: $STATE_DIR must be a directory owned by root (not a symlink) — nothing was written."
+  chmod 700 -- "$OUT" "$STATE_DIR"
+  owned_child "$OUT" sets || bk_refuse "the set root is not the gateway uid's" \
+    "REFUSING: $SET_ROOT must be a directory (not a symlink) owned by the gateway uid $OWNER — nothing was written."
+  owned_child "$STATE_DIR" set || bk_refuse "the set state is not the gateway uid's" \
+    "REFUSING: $STATE_W must be a directory (not a symlink) owned by the gateway uid $OWNER — nothing was written."
 }
 VS_FAILED=0
 verify_set() {   # the whole-set restore test, newest index first, serially (§12.10.2); read-only
@@ -434,11 +474,11 @@ verify_set() {   # the whole-set restore test, newest index first, serially (§1
   for idx in $(printf '%s\n' "$list" | sed -n 's/^index //p'); do
     seq=$(printf '%s' "$idx" | sed -n 's/^idx-0*\([0-9][0-9]*\)-.*/\1/p')
     run=$(printf '%s' "$idx" | sed -n 's/^idx-[0-9]*-\([0-9a-f]*\)\.wtbi$/\1/p')
+    # directorul privat e al root-ului (în $OUT, al root-ului); constructorul primește doar w/, al lui
     priv=$(mktemp -d "$OUT/.verify-XXXXXXXX") || { res+=("$seq:$run:skipped-space"); continue; }
-    chown "$OWNER" "$priv" 2>/dev/null || true
-    chmod 700 "$priv"
+    owned_child "$priv" w || { res+=("$seq:$run:skipped-space"); rm -rf -- "$priv"; continue; }
     rc=0
-    out=$(KL_EXTRA=(-v "$priv:/out"); keyless ro set-bundle --root /backup --set "$setname" --index "$idx" --out /out 2>&1) || rc=$?
+    out=$(KL_EXTRA=(-v "$priv/w:/out"); keyless ro set-bundle --root /backup --set "$setname" --index "$idx" --out /out 2>&1) || rc=$?
     if [ "$rc" != 0 ]; then
       outcome=$(printf '%s\n' "$out" | sed -n 's/^outcome: //p' | tail -n1)
       res+=("$seq:$run:${outcome:-structural}")
@@ -447,7 +487,10 @@ verify_set() {   # the whole-set restore test, newest index first, serially (§1
     fi
     line=$(printf '%s\n' "$out" | grep '^index ' | tail -n1)
     sha=$(printf '%s' "$line" | awk '{print $6}')
-    bundle=$(find "$priv" -maxdepth 1 -type f -name 'bundle-*.wtbk' | head -n1)
+    bundle="$priv/bundle"
+    if ! take_bundle "$priv/w" "$bundle"; then
+      res+=("$seq:$run:structural"); rm -rf -- "$priv"; continue
+    fi
     rc=0
     out=$(hostops "$VMODE" verify --sha256 "$sha" <"$bundle" 2>&1) || rc=$?
     outcome=$(printf '%s\n' "$out" | sed -n 's/^outcome: //p' | tail -n1)
@@ -458,6 +501,8 @@ verify_set() {   # the whole-set restore test, newest index first, serially (§1
   out=$(KL_EXTRA=(); keyless rw set-verify-record --state /state "${res[@]}" 2>&1) || rc=$?
   echo "verify-set: ${res[*]}"
   if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q '^verify: ok'; then
+    # momentul ultimei treceri reușite: în starea root-ului (scadența se citește de aici, nu din verify.json)
+    date +%s >"$STATE_DIR/last-ok.tmp" && mv -f -- "$STATE_DIR/last-ok.tmp" "$STATE_DIR/last-ok"
     vf_record ok "whole-set restore test passed (${#res[@]} indexes of $setname)" "{\"indexes\":${#res[@]},\"last_ok\":$(date +%s)}"
     return 0
   fi
@@ -499,10 +544,6 @@ set_mode() {   # the set operations; never returns
   set_prepare
   case "$OP" in
     verify-set)
-      if [ "$IF_DUE" = 1 ] && ! verify_due; then
-        echo "verify-set: not due (the last successful pass is under $DEEP_DAYS days old)"
-        BK_ARCHIVE="restore test (not due)"; BK_ENCRYPTED=true; exit 0
-      fi
       verify_set && { BK_ARCHIVE="restore test"; BK_ENCRYPTED=true; exit 0; }
       BK_REASON="the whole-set restore test did not pass"; exit 1 ;;
     retire-set)
@@ -528,7 +569,7 @@ set_mode() {   # the set operations; never returns
     rc=0; out=$(KL_EXTRA=("${CTL_ARGS[@]}"); keyless rw set-backup --root /backup --state /state --keep "$KEEP" --live 2>&1) || rc=$?
   else
     rc=0; out=$(docker run --rm -i --network none --user "$OWNER" --entrypoint python3 \
-      -v "$VOLUME:/data" "${KEY_ARGS[@]}" -v "$OUT:/backup" -v "$STATE_DIR:/state" -e WEBTERM_BACKUP_PASSPHRASE \
+      -v "$VOLUME:/data" "${KEY_ARGS[@]}" -v "$SET_ROOT:/backup" -v "$STATE_W:/state" -e WEBTERM_BACKUP_PASSPHRASE \
       "$APP_IMG" -m app.hostops set-backup --root /backup --state /state --keep "$KEEP" 2>&1) || rc=$?
   fi
   printf '%s\n' "$out" | grep -v '^report: ' || true

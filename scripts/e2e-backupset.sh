@@ -74,7 +74,7 @@ rs() {   # rs VOLUME APP [args] FILE — restore.sh, answering y
   echo y | WEBTERM_VOLUME="$v" WEBTERM_APP_CONTAINER="$a" "$RS" "$@" >"$WORK/last.log" 2>&1
 }
 last() { tail -n "${1:-4}" "$WORK/last.log" | sed 's/^/      | /'; }
-setdir() { find "$WORK/bk" -maxdepth 1 -type d -name 'set-*' | sort | tail -n1; }
+setdir() { find "$WORK/bk/sets" -maxdepth 1 -type d -name 'set-*' 2>/dev/null | sort | tail -n1; }
 idxs() { find "$(setdir)" -maxdepth 1 -name 'idx-*.wtbi' -printf '%f\n' 2>/dev/null | sort; }
 in_vol() {   # in_vol VOLUME PYTHON… — read-only python on a stopped volume (counts)
   local v="$1"; shift
@@ -148,7 +148,9 @@ done
 [ "$(idxs | wc -l)" -ge 2 ] && ok "KEEP=2 → $(idxs | wc -l) indexes kept" || no "indexes: $(idxs | tr '\n' ' ')"
 [ -z "$(find "$WORK/bk" -maxdepth 1 -name 'webterm-*.wtbk')" ] && ok "the single file was rotated once the set held KEEP indexes" \
   || no "single files left: $(find "$WORK/bk" -maxdepth 1 -name 'webterm-*.wtbk' | wc -l)"
-[ "$(stat -c %u "$WORK/bk")" = 10001 ] && [ "$(stat -c %a "$WORK/bk")" = 700 ] && ok "backup root: gateway uid, 0700" || no "backup root owner/mode"
+# H2: $OUT rămâne al root-ului; doar sets/ e al uid-ului gateway-ului
+[ "$(stat -c %u:%a "$WORK/bk")" = 0:700 ] && [ "$(stat -c %u:%a "$WORK/bk/sets")" = 10001:700 ] \
+  && ok "backup dir root 0700, sets/ gateway uid 0700" || no "owners: $(stat -c %u:%a "$WORK/bk" "$WORK/bk/sets" | tr '\n' ' ')"
 echo "      set on disk: $(du -sb "$(setdir)" | cut -f1) bytes, objects $(find "$(setdir)/objects" -name '*.wtbo' | wc -l)"
 
 # ── 3. kill -9 la fiecare pas (scriitorul ucis la momente diferite), apoi o rulare normală ────────

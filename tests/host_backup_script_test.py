@@ -1630,7 +1630,9 @@ def set_volume(e, name, kf):
 
 
 def _sets(out):
-    return sorted(n for n in os.listdir(out) if n.startswith("set-")) if os.path.isdir(out) else []
+    """H2: the sets live in <backup dir>/sets (the gateway uid's), the backup dir stays root's."""
+    d = os.path.join(out, "sets")
+    return sorted(n for n in os.listdir(d) if n.startswith("set-")) if os.path.isdir(d) else []
 
 
 def _singles(out):
@@ -1640,7 +1642,7 @@ def _singles(out):
 
 def _indexes(out):
     s = _sets(out)
-    return sorted(n for n in os.listdir(os.path.join(out, s[0])) if n.endswith(".wtbi")) if s else []
+    return sorted(n for n in os.listdir(os.path.join(out, "sets", s[0])) if n.endswith(".wtbi")) if s else []
 
 
 OLD_IMAGE = ("import sys\nif sys.argv[1:2] == ['capabilities']:\n"
@@ -1677,9 +1679,9 @@ def test_sets(e):
           and len(_singles(e.out)) == 1, out[-700:])
     check("sets: …the whole-set restore test was due (never ran): asked first, found no set yet, recorded nothing",
           "set-list" in calls and calls.index("set-list") < calls.index("set-backup") and "set-bundle" not in calls
-          and not os.path.exists(os.path.join(state, "verify.json")), calls[-1500:])
+          and not os.path.exists(os.path.join(state, "set", "verify.json")), calls[-1500:])
     check("sets: …the evidence lives in the state directory, outside the backup root",
-          os.path.isfile(os.path.join(state, "evidence.json"))
+          os.path.isfile(os.path.join(state, "set", "evidence.json"))
           and not os.path.exists(os.path.join(e.out, "evidence.json")))
     check("sets: …the backup root and the state directory are 0700",
           stat.S_IMODE(os.stat(e.out).st_mode) == 0o700 and stat.S_IMODE(os.stat(state).st_mode) == 0o700)
@@ -1690,7 +1692,7 @@ def test_sets(e):
           and "set index 0 new objects" in out and _singles(e.out) == [], out[-700:] + str(os.listdir(e.out)))
     check("sets: …still due (never passed): the index was tested BEFORE the writer, and passed",
           "set-bundle" in calls and calls.index("set-bundle") < calls.index("set-backup")
-          and json.load(open(os.path.join(state, "verify.json")))["ok"] is True, calls[-1500:])
+          and json.load(open(os.path.join(state, "set", "verify.json")))["ok"] is True, calls[-1500:])
     rc, out = run(WEBTERM_BACKUP_LAYOUT="set")
     check("sets: third run → the restore test is not due (it passed under DEEP_DAYS ago): not run again",
           rc == 0 and "set-list" not in e.calls(), e.calls()[-800:])
@@ -1701,18 +1703,18 @@ def test_sets(e):
     rc, out = run("--verify-set")
     check("sets: --verify-set → every index tested, ok", rc == 0 and out.count(":ok") == len(_indexes(e.out)) >= 2,
           out[-600:])
-    vj = json.load(open(os.path.join(state, "verify.json")))
+    vj = json.load(open(os.path.join(state, "set", "verify.json")))
     check("sets: …verify.json: ok, a known-good index, last_ok set", vj["ok"] is True and vj["known_good"]
           and vj["last_ok"], vj)
-    rc, out = run("--verify-set", "--if-due")
+    rc, out = run("--verify-set", "--if-due", WEBTERM_BACKUP_LAYOUT="set")
     check("sets: --verify-set --if-due right after a pass → not due, nothing run",
           rc == 0 and "not due" in out and "set-bundle" not in e.calls(), out[-300:])
     # restore.sh pe un index
-    idx = os.path.join(e.out, _sets(e.out)[0], _indexes(e.out)[-1])
+    idx = os.path.join(e.out, "sets", _sets(e.out)[0], _indexes(e.out)[-1])
     rc, out = restore(e, idx, "bset", PE, args=("--verify",))
     check("sets: restore.sh --verify <set>/idx-….wtbi → bundle built keyless, restore test OK",
           rc == 0 and "bundle of" in out and "restore test OK" in out, out[-700:])
-    rc, out = restore(e, os.path.join(e.out, _sets(e.out)[0], _indexes(e.out)[0]), "bset", PE, args=("--verify",))
+    rc, out = restore(e, os.path.join(e.out, "sets", _sets(e.out)[0], _indexes(e.out)[0]), "bset", PE, args=("--verify",))
     check("sets: …the oldest index too", rc == 0 and "restore test OK" in out, out[-500:])
     # GC şi retragere
     rc, out = run("--set-gc")
@@ -1850,6 +1852,96 @@ def test_h1(e):
         os.unlink(os.path.join(e.scripts, "host-health.sh"))
 
 
+EVIL_BUNDLE = r"""
+import os, sys
+if sys.argv[1:2] == ["set-bundle"]:
+    out = sys.argv[sys.argv.index("--out") + 1]
+    name = os.path.join(out, "bundle-" + "ab" * 16 + ".wtbk")
+    if os.environ.get("EVIL") == "link":
+        os.symlink(os.environ["EVIL_TARGET"], name)
+    else:
+        os.link(os.environ["EVIL_TARGET"], name)
+    print("index idx-x run_id %s sha256 %s" % ("ab" * 16, "0" * 64))
+    sys.exit(0)
+"""
+
+
+def test_h2(e):
+    """Review phase 5, H2: root never follows a path inside a tree the gateway uid owns. $OUT and the
+    state directory stay root's; the writer gets $OUT/sets and $STATE_DIR/set; the builder's bundle is
+    renamed into a root-only directory and checked (regular, one link, the gateway uid's) before use."""
+    print("── review phase 5, H2: no root path operation inside the gateway uid's trees")
+    kf = e.key_file("h2.key")
+    set_volume(e, "h2v", kf)
+    e.app("h2v", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+    base = os.path.join(e.base, "h2")
+    os.makedirs(base)
+    out, state = os.path.join(base, "out"), os.path.join(base, "state")
+    X = {"WEBTERM_VOLUME": "h2v", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": out,
+         "WEBTERM_BACKUP_STATE_DIR": state, "WEBTERM_BACKUP_LAYOUT": "set"}
+    elsewhere = os.path.join(base, "elsewhere")
+    os.makedirs(elsewhere)
+
+    def run(*a, **kw):
+        return e.run("backup.sh", *a, extra=dict(X, **kw))
+
+    # $OUT / sets / state / state/set plantate ca symlink → refuz, ţinta neatinsă
+    for what in ("out", "sets", "state", "state/set"):
+        for d in (out, state):
+            shutil.rmtree(d, ignore_errors=True)
+            if os.path.islink(d):
+                os.unlink(d)
+        os.makedirs(out, 0o700)
+        os.makedirs(state, 0o700)
+        p = {"out": out, "sets": os.path.join(out, "sets"), "state": state,
+             "state/set": os.path.join(state, "set")}[what]
+        if os.path.isdir(p):
+            os.rmdir(p)
+        os.symlink(elsewhere, p)
+        before = sorted(os.listdir(elsewhere)), os.stat(elsewhere).st_mode
+        rc, o = run()
+        check("H2: %s planted as a symlink → refused, its target untouched" % what,
+              rc != 0 and "REFUSING" in o and (sorted(os.listdir(elsewhere)), os.stat(elsewhere).st_mode) == before
+              and "set-backup" not in e.calls(), o[-300:])
+        os.unlink(p)
+    shutil.rmtree(out, ignore_errors=True)
+    shutil.rmtree(state, ignore_errors=True)
+    if os.geteuid() == 0:
+        os.makedirs(out, 0o700)
+        os.chown(out, 12345, 12345)
+        rc, o = run()
+        check("H2: a backup directory not owned by root → refused (never chowned)",
+              rc != 0 and os.stat(out).st_uid == 12345 and "set-backup" not in e.calls(), o[-300:])
+        shutil.rmtree(out)
+    rc, o = run()
+    rc2, o2 = run()
+    st_out = os.stat(out)
+    check("H2: two set runs → $OUT stays root's (this uid) 0700; sets/ and state/set are the gateway uid's",
+          rc == 0 and rc2 == 0 and st_out.st_uid == os.geteuid() and stat.S_IMODE(st_out.st_mode) == 0o700
+          and os.path.isdir(os.path.join(out, "sets")) and os.path.isfile(os.path.join(state, "set", "evidence.json"))
+          and os.path.isfile(os.path.join(state, "last-ok")), (o[-300:], o2[-300:]))
+    check("…no .verify-* directory left behind", not [n for n in os.listdir(out) if n.startswith(".verify-")],
+          os.listdir(out))
+    # constructorul (al uid-ului gateway-ului) lasă un symlink / un hard link în locul bundle-ului
+    secret = os.path.join(base, "root-secret")
+    with open(secret, "w") as f:
+        f.write("root only")
+    os.chmod(secret, 0o600)
+    e.put("hostops_pre", EVIL_BUNDLE)
+    try:
+        for kind in ("link", "hard"):
+            rc, o = e.run("backup.sh", "--verify-set", extra=dict(X, EVIL=kind, EVIL_TARGET=secret))
+            calls = e.calls()
+            check("H2: the builder leaves a %s instead of a bundle → structural, root never streams it"
+                  % ("symlink" if kind == "link" else "hard link"),
+                  rc != 0 and "structural" in o and "app.hostops verify" not in calls
+                  and open(secret).read() == "root only", (o[-400:], calls[-400:]))
+    finally:
+        e.put("hostops_pre", None)
+    check("…and nothing of it is left in the backup directory",
+          not [n for n in os.listdir(out) if n.startswith(".verify-")], os.listdir(out))
+
+
 def main():
     global FOREIGN_DB
     FOREIGN_DB = _foreign_db()
@@ -1865,7 +1957,7 @@ def main():
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1):
+                  test_rm3, test_sets, test_h1, test_h2):
             if not want or t.__name__ in want:
                 t(e)
     finally:
