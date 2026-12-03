@@ -1348,8 +1348,54 @@ def l4_memory():
           (r.result, r.reason, r.doubts, peak >> 20))
 
 
+def _replace_lock(root):
+    lock = os.path.join(root, st.LOCK_NAME)
+    os.rename(lock, lock + ".old")
+    with open(lock, "wb"):
+        pass
+
+
+def l5_lock_recheck():
+    print("lacătul reverificat înaintea fazelor distructive (review faza 2, L5)")
+
+    class Swap(st.Ops):
+        def __init__(self, root, at):
+            self.root, self.at, self.done = root, at, False
+
+        def point(self, label):
+            if label == self.at and not self.done:
+                self.done = True
+                _replace_lock(self.root)
+    c = fresh()
+    for g in ([1], [2], [3]):
+        run(c, g, keep=2)
+    before = indexes(c)
+    objs = set(objects_on_disk(c))
+    r = run(c, [4], keep=2, ops=Swap(root_of(c), "fsync:index-dir"))
+    check("lacăt înlocuit după commit → incert, nicio rotație, niciun GC",
+          r.result == "uncertain" and not r.deleted_indexes and r.deleted_objects == 0
+          and set(before) <= set(indexes(c)) and objs <= set(objects_on_disk(c)), (r.result, r.reason, r.deleted_indexes))
+    os.unlink(os.path.join(root_of(c), st.LOCK_NAME + ".old"))
+
+    class SwapAtStart(Source):
+        def start(self, set_id, run_id):
+            _replace_lock(self.root)
+            return super().start(set_id, run_id)
+    c = fresh()
+    run(c, [1])
+    sd = os.path.join(root_of(c), cur_set(c)[0])
+    with open(os.path.join(sd, ".tmp", "left.tmp"), "wb") as f:
+        f.write(b"x")
+    src = SwapAtStart([1, 2])
+    src.root = root_of(c)
+    r = run(c, [1, 2], source=src)
+    check("lacăt înlocuit înaintea curățeniei → refuzat, nimic șters",
+          r.result == "refused" and "lock" in r.reason and os.path.exists(os.path.join(sd, ".tmp", "left.tmp")),
+          (r.result, r.reason))
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck]
 
 
 def main():

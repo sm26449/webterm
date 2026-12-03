@@ -82,6 +82,11 @@ class Uncertain(Exception):
     """A failure at or after the index link: the next run re-inspects (exit 4)."""
 
 
+class LockLost(Refused):
+    """The lock file's name no longer points at the inode we hold (L5): another process may hold
+    the 'same' lock. Before the index link a refusal; after it, uncertain; nothing more is deleted."""
+
+
 # ── punctele de barieră (injecție de erori în teste) ──
 
 class Ops:
@@ -268,7 +273,20 @@ class SetLock:
                 os.close(fd)
             raise
         self.fd = fd
+        self.root_fd = root_fd
+        self.ident = (st.st_dev, st.st_ino)
         _HELD.append(self)
+
+    def verify(self):
+        """L5: before every destructive phase, the lock path must still name the inode we hold."""
+        if self.unlocked:
+            return
+        try:
+            cur = os.stat(LOCK_NAME, dir_fd=self.root_fd, follow_symlinks=False)
+        except OSError as e:
+            raise LockLost("the backup set lock vanished (%s)" % errno.errorcode.get(e.errno, e)) from None
+        if (cur.st_dev, cur.st_ino) != self.ident:
+            raise LockLost("the backup set lock was replaced while held: stopped")
 
     def release(self):
         if self in _HELD:
@@ -733,6 +751,13 @@ def write_run(root, passphrase, source, *, keep, evidence, verify_state=None, da
             _write_steps(st, source, release, report, keep=keep, evidence=evidence,
                          verify_state=verify_state or VerifyState(), damaged_hint=set(damaged_hint),
                          reserve=reserve, single_files=single_files, now=now, accept_loss=accept_loss)
+        except LockLost as e:
+            # înainte de link: refuz; după commit: incert (altcineva poate ține „același” lacăt)
+            if report.result in ("committed", "linking"):
+                report.result = "uncertain"
+            else:
+                report.result = "refused"
+            report.reason = str(e)
         except Refused as e:
             report.result, report.reason = "refused", str(e)
         except Uncertain as e:
@@ -796,6 +821,7 @@ def _write_steps(st, source, release, report, *, keep, evidence, verify_state, d
     _check_installation(sets, info["installation"], cur)
     # 5. curățenie și reparare (doar citiri și unlink-uri până la admitere)
     t = time.monotonic()
+    st.lock.verify()
     for s in sets:
         if s.state == "abandoned":
             st.remove_abandoned(s, report)
@@ -1164,6 +1190,7 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
         report.gc = "skipped: doubt"
         return
     # 2. rotația, cel mai vechi întâi; un fsync eșuat = ștergerea nu e durabilă → fără GC
+    _verify_lock(st, report)
     try:
         if rotate:
             for i in ordered:
@@ -1187,11 +1214,22 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
     roots = [i.directory for i in kept if i.ok]
     st.readable_indexes = len(roots)
     # 3. GC
+    _verify_lock(st, report)
     try:
         report.deleted_objects = _gc(st, roots, report)
         report.gc = "ok"
     except OSError as e:
         report.gc = "skipped: %s" % e
+
+
+def _verify_lock(st, report):
+    try:
+        if st.lock is not None:
+            st.lock.verify()
+    except LockLost:
+        report.retention = report.retention if report.retention == "ok" else "held: lock replaced"
+        report.gc = "skipped: lock replaced"
+        raise
 
 
 def _reopen_set(st):
@@ -1309,6 +1347,7 @@ def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), accept_n
                 return report
             report.set_id = cur.set_id
             st.set_fd = _open_dir(st.root_fd, cur.name)
+            st.lock.verify()
             st.clean_tmp(st.set_fd, report, cur.name)
             _move_acknowledged(st, sk, report, set(accept_loss), set(accept_names))
             _set_names(st.set_fd, report, cur.name)
@@ -1404,6 +1443,7 @@ def retire_set(root, passphrase, set_id, *, evidence, force=False, recent_secs=R
             if plan["unknown"]:
                 report.unknown += plan["unknown"]
                 raise Refused("%s holds names outside the layout: kept" % name)
+            st.lock.verify()
             _retire_apply(st, name, plan, report)
             report.result = "ok"
         except Refused as e:
