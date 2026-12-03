@@ -777,8 +777,15 @@ case "$VOLKIND" in
       || bk_refuse "cannot inspect the app container" "REFUSING: cannot inspect the app container $APP_CID."
     case "$STATE" in
       "true|healthy"|"true|") MODE=live; VMODE=live; LIVE=(--live) ;;
-      true*) bk_refuse "the app is not healthy" \
-               "REFUSING: the app is running but not healthy (${STATE#*|}): back up once it is healthy." ;;
+      true*)
+        if [ "$OP" = verify-set ]; then
+          # L-e: un app nesănătos în timpul timerului e trecător — sărit (warn), nu o eroare critică
+          vf_record warn "whole-set restore test skipped: the app is not healthy (${STATE#*|})"
+          echo "verify-set: the app is not healthy (${STATE#*|}) — skipped"
+          exit "$([ "$IF_DUE" = 1 ] && echo 0 || echo 1)"
+        fi
+        bk_refuse "the app is not healthy" \
+          "REFUSING: the app is running but not healthy (${STATE#*|}): back up once it is healthy." ;;
       *) app_run_args || bk_refuse "the key setup cannot be reproduced" "REFUSING: $APP_ERR."
          MODE=rw; VMODE=ro; LIVE=() ;;
     esac

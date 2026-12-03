@@ -402,6 +402,12 @@ async def test_checks(owner_uid):
     syshealth._host_snapshot()
     check("backup-verify absent (single layout) → not applicable", await syshealth.c_host_backup_verify() is None)
     write_status(hs, "backup-verify", status_doc("backup-verify", status="error", message="structural idx 3"))
+    # L-e: un backup-verify rămas după întoarcerea la `single` (ultimul nightly spune single) e ignorat
+    write_status(hs, "backup", status_doc("backup", data={"layout": "single"}))
+    syshealth._host_snapshot()
+    check("L-e: a stale backup-verify error while the nightly says layout single → not applicable",
+          await syshealth.c_host_backup_verify() is None)
+    write_status(hs, "backup", status_doc("backup", data={"layout": "set"}))
     r = await run_check("host.backup_verify")
     check("backup-verify error → critical, message shown", r["severity"] == "critical"
           and r["message_key"] == "backup_verify_failed" and "structural" in str(r["params"]), r)
@@ -416,6 +422,7 @@ async def test_checks(owner_uid):
     r = await run_check("host.backup_verify")
     check("backup-verify ok, fresh → ok", r["severity"] == "ok", r)
     os.remove(os.path.join(hs, "backup-verify.json"))
+    os.remove(os.path.join(hs, "backup.json"))
     write_status(hs, "restore-verify", status_doc("restore-verify", status="error", message="wrong key"))
     syshealth._host_snapshot()
     r = await syshealth.c_backup_restore()

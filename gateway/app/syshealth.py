@@ -554,6 +554,12 @@ async def c_host_backup_verify() -> Optional[Result]:
     st = _HOST.get("backup-verify") or hoststatus.read("backup-verify")
     if st.get("state") != "ok":
         return None
+    # L-e (verificarea fazei 5): autoritatea asupra modului e ultima înregistrare a backup-ului nocturn;
+    # după întoarcerea la `single`, o înregistrare backup-verify rămasă nu mai înseamnă nimic. Timerul nu
+    # scrie nimic în modul single (H1), deci nu o „curăță" el — o ignorăm aici.
+    bk = _HOST.get("backup") or hoststatus.read("backup")
+    if ((bk.get("data") or {}).get("layout")) != "set":
+        return None
     unit = "webterm-backup-verify.service"
     if st["status"] in ("error", "warn"):
         return Result("critical" if st["status"] == "error" else "warning", "backup_verify_failed",

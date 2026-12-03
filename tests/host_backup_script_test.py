@@ -2377,10 +2377,33 @@ def test_ld(e):
     os.unlink(run_dir)
 
 
+def test_le(e):
+    """Verification of phase 5, L-e: the app unhealthy while the verify timer runs is a skip (warn),
+    not an error, and the timer still never writes the nightly record."""
+    print("── phase-5 verification, L-e: an unhealthy app during the verify timer")
+    log = _health_log(e)
+    try:
+        kf = e.key_file("le.key")
+        set_volume(e, "lev", kf)
+        e.app("lev", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+        base = os.path.join(e.base, "le")
+        X = {"WEBTERM_VOLUME": "lev", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": os.path.join(base, "out"),
+             "WEBTERM_BACKUP_STATE_DIR": os.path.join(base, "state"), "WEBTERM_BACKUP_LAYOUT": "set"}
+        e.run("backup.sh", extra=X)
+        e.app("lev", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=True, health="starting")
+        n = len(_records(log))
+        rc, o = e.run("backup.sh", "--verify-set", "--if-due", extra=X)
+        recs = _records(log)[n:]
+        check("L-e: app not healthy during the timer → exit 0, `backup-verify` warn (skipped), no `backup` record",
+              rc == 0 and [r[:2] for r in recs] == [["backup-verify", "warn"]] and "skipped" in recs[0][2], (o[-300:], recs))
+    finally:
+        os.unlink(os.path.join(e.scripts, "host-health.sh"))
+
+
 # suita trecuse de 420 s (termenul per-suită din run-tests.sh) după testele de seturi: partea de
 # seturi rulează din host_backup_sets_test.py, cu acelaşi Env şi aceleaşi ajutoare
 SET_TESTS = ("test_sets", "test_h1", "test_h2", "test_m1r", "test_m2r", "test_m3r", "test_m4r",
-             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_ld")
+             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_ld", "test_le")
 
 
 def main(only_sets=False):
@@ -2398,7 +2421,7 @@ def main(only_sets=False):
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_ld):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_ld, test_le):
             if (t.__name__ in SET_TESTS) != only_sets:
                 continue
             if not want or t.__name__ in want:
