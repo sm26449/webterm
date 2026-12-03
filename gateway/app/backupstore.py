@@ -137,18 +137,29 @@ class Evidence:
             raise ValueError("evidence: not an object")
         return doc
 
-    def last(self, set_id):
+    def _entry(self, set_id):
         v = self._load().get(set_id.hex())
         if v is None:
             return None
-        seq, run = v
-        if type(seq) is not int or not 1 <= seq < bs.MAX_SEQ:
-            raise ValueError("evidence: bad seq")
-        return seq, bytes.fromhex(run)
+        if type(v) is not list or len(v) != 3:
+            raise ValueError("evidence: bad record")
+        seq, run, when = v
+        if type(seq) is not int or not 1 <= seq < bs.MAX_SEQ or type(when) not in (int, float):
+            raise ValueError("evidence: bad record")
+        return seq, bytes.fromhex(run), float(when)
+
+    def last(self, set_id):
+        e = self._entry(set_id)
+        return None if e is None else e[:2]
+
+    def committed_at(self, set_id):
+        """UTC epoch seconds of the set's last recorded commit, or None (L2: retire_set)."""
+        e = self._entry(set_id)
+        return None if e is None else e[2]
 
     def record(self, set_id, seq, run_id):
         doc = self._load()
-        doc[set_id.hex()] = [seq, run_id.hex()]
+        doc[set_id.hex()] = [seq, run_id.hex(), time.time()]
         d = os.path.dirname(os.path.abspath(self.path))
         tmp = self.path + ".tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -1295,14 +1306,20 @@ def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), ops=None
 
 # ── --retire-set ──
 
-def retire_set(root, passphrase, set_id, *, force=False, ops=None):
+RETIRE_RECENT_SECS = 30 * 86400
+
+
+def retire_set(root, passphrase, set_id, *, evidence, force=False, recent_secs=RETIRE_RECENT_SECS, now=None,
+               ops=None):
     """`backup.sh --retire-set <set_id>`: the operator deletes one set that is not the current one
     (inactive, damaged, or an abandoned initialization). The whole set is scanned first; anything
     outside the layout (a symlink, a non-regular file, an unknown name) keeps the set, reported,
     and nothing is deleted. Then: indexes, objects and `.bad`, `.tmp`, SET, the directories.
     M4: only the target's SET is opened (one KDF), never the others, so this works with 17 sets or
     with two that open; a target that opens with this passphrase is refused unless `force` (with
-    two such sets the store cannot tell which is "current": the operator chooses)."""
+    two such sets the store cannot tell which is "current": the operator chooses). L2: a set that
+    host health (`evidence`) records as committed within `recent_secs` (30 days) is refused unless
+    `force`: it was being written recently, so it is probably not the one to throw away."""
     report = Report(result="refused", set_id=set_id)
     st = _Store(root, passphrase, ops)
     try:
@@ -1315,6 +1332,11 @@ def retire_set(root, passphrase, set_id, *, force=False, ops=None):
             if not target:
                 raise Refused("no backup set %s" % name)
             t = target[0]
+            when = evidence.committed_at(set_id)
+            now_ = time.time() if now is None else now
+            if when is not None and now_ - when < recent_secs and not force:
+                raise Refused("%s was committed %.1f days ago (host health): retire it only with --force"
+                              % (name, max(0.0, now_ - when) / 86400))
             if t.state == "candidate" and not force:
                 try:
                     bs.open_set(t.blob, passphrase)

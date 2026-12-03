@@ -891,21 +891,25 @@ def retire():
     run(c, [1, 2], passphrase=OTHER, evidence=st.Evidence(os.path.join(c, "health", "o.json")))
     old = set_dirs(c)[0]
     run(c, [1, 2])
-    r = st.retire_set(root_of(c), PASS, cur_set(c)[1].set_id)
-    check("setul curent nu se retrage", r.result == "refused" and "current set" in r.reason, r.reason)
+    r = st.retire_set(root_of(c), PASS, cur_set(c)[1].set_id, evidence=ev(c))
+    check("setul curent nu se retrage (commit recent și se deschide cu parola)", r.result == "refused"
+          and ("current set" in r.reason or "committed" in r.reason), r.reason)
+    r = st.retire_set(root_of(c), PASS, cur_set(c)[1].set_id, evidence=st.Evidence(os.path.join(c, "health", "x.json")))
+    check("… și fără înregistrare în host health: tot refuzat (se deschide cu parola)",
+          r.result == "refused" and "opens with this passphrase" in r.reason, r.reason)
     with open(os.path.join(root_of(c), old, "objects", "stray"), "wb") as f:
         f.write(b"?")
     tree = snapshot_tree(os.path.join(root_of(c), old))
-    r = st.retire_set(root_of(c), PASS, bs.parse_set_dir_name(old))
+    r = st.retire_set(root_of(c), PASS, bs.parse_set_dir_name(old), evidence=ev(c))
     check("un nume necunoscut în set → păstrat, raportat, nimic șters",
           r.result == "refused" and snapshot_tree(os.path.join(root_of(c), old)) == tree and r.unknown, r)
     os.unlink(os.path.join(root_of(c), old, "objects", "stray"))
-    r = st.retire_set(root_of(c), PASS, bs.parse_set_dir_name(old))
+    r = st.retire_set(root_of(c), PASS, bs.parse_set_dir_name(old), evidence=ev(c))
     check("setul inactiv retras: indexuri, obiecte, SET, directoare", r.result == "ok"
           and not os.path.exists(os.path.join(root_of(c), old)) and r.deleted_indexes, r)
     complete, problems, _ = audit(c)
     check("setul curent neatins de retragere", complete and not problems, problems)
-    r = st.retire_set(root_of(c), PASS, b"\x55" * 16)
+    r = st.retire_set(root_of(c), PASS, b"\x55" * 16, evidence=ev(c))
     check("un set inexistent → refuzat", r.result == "refused", r.reason)
 
 
@@ -1237,7 +1241,7 @@ def m4_retire_many():
     with open(os.path.join(d, "SET"), "wb") as f:
         f.write(blob)
     KDF_CALLS[0] = 0
-    r = st.retire_set(root_of(c), PASS, b"\x30" * 16)
+    r = st.retire_set(root_of(c), PASS, b"\x30" * 16, evidence=ev(c))
     check("17 seturi → retire_set merge (un singur KDF: doar SET-ul țintei)",
           r.result == "ok" and len(set_dirs(c)) == 16 and KDF_CALLS[0] == 1, (r.reason, KDF_CALLS[0]))
     # două seturi care se deschid cu aceeași parolă
@@ -1247,16 +1251,40 @@ def m4_retire_many():
     os.rename(os.path.join(root_of(c), a), os.path.join(root_of(c), "x"))
     run(c, [1], evidence=st.Evidence(os.path.join(c, "health", "e2.json")))
     os.rename(os.path.join(root_of(c), "x"), os.path.join(root_of(c), a))
-    r = st.retire_set(root_of(c), PASS, bs.parse_set_dir_name(a))
+    r = st.retire_set(root_of(c), PASS, bs.parse_set_dir_name(a), evidence=st.Evidence(os.path.join(c, "health",
+                                                                                                    "none.json")))
     check("două seturi care se deschid: fără force → refuzat (ținta se deschide cu parola)",
           r.result == "refused" and "opens with this passphrase" in r.reason, r.reason)
-    r = st.retire_set(root_of(c), PASS, bs.parse_set_dir_name(a), force=True)
+    r = st.retire_set(root_of(c), PASS, bs.parse_set_dir_name(a), evidence=ev(c), force=True)
     check("… cu force → retras; scriitorul merge din nou", r.result == "ok" and run(c, [1, 2]).result == "committed",
           r.reason)
 
 
+def l2_retire_recent():
+    print("retire_set: un set cu commit recent în host health cere force (review faza 2, L2)")
+    now = time.time()
+    c = fresh()
+    other_ev = st.Evidence(os.path.join(c, "health", "o.json"))
+    run(c, [1], passphrase=OTHER, evidence=other_ev)
+    old = set_dirs(c)[0]
+    sid = bs.parse_set_dir_name(old)
+    run(c, [1])
+    r = st.retire_set(root_of(c), PASS, sid, evidence=other_ev, now=now)
+    check("set inactiv cu commit acum 0 zile în host health → refuzat fără force",
+          r.result == "refused" and "committed" in r.reason and os.path.exists(os.path.join(root_of(c), old)), r.reason)
+    r = st.retire_set(root_of(c), PASS, sid, evidence=other_ev, now=now + 31 * 86400)
+    check("… același commit acum 31 de zile → retras", r.result == "ok" and not os.path.exists(os.path.join(root_of(c), old)),
+          r.reason)
+    try:
+        st.retire_set(root_of(c), PASS, sid)
+        res = "no error"
+    except TypeError:
+        res = "TypeError"
+    check("evidence e un argument obligatoriu", res == "TypeError", res)
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent]
 
 
 def main():
