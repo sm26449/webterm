@@ -2402,10 +2402,40 @@ def test_le(e):
         os.unlink(os.path.join(e.scripts, "host-health.sh"))
 
 
+def test_lg(e):
+    """Phase-5 re-verification, L-g: a set install whose nightly falls back to a single file records
+    the configured layout too, so System health keeps showing the set's restore test."""
+    print("── phase-5 re-verification, L-g: configured_layout in the nightly record")
+    hh = os.path.join(e.scripts, "host-health.sh")
+    log = os.path.join(e.base, "health-lg.log")
+    with open(hh, "w") as f:
+        f.write('#!/bin/sh\nprintf "%%s|%%s|%%s\\n" "$2" "$3" "$5" >> %s\n' % log)
+    os.chmod(hh, 0o755)
+    try:
+        kf = e.key_file("lg.key")
+        set_volume(e, "lgv", kf)
+        e.app("lgv", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+        base = os.path.join(e.base, "lg")
+        X = {"WEBTERM_VOLUME": "lgv", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": os.path.join(base, "out"),
+             "WEBTERM_BACKUP_STATE_DIR": os.path.join(base, "state"), "WEBTERM_BACKUP_LAYOUT": "set",
+             "WEBTERM_BACKUP_REMOTE": "nowhere:x"}
+        e.run("backup.sh", extra=X)
+        rec = [x.split("|", 2) for x in open(log).read().splitlines() if x.startswith("backup|")][-1]
+        data = json.loads(rec[2])
+        check("L-g: LAYOUT=set falling back to single (off-host) → layout single, configured_layout set",
+              data.get("layout") == "single" and data.get("configured_layout") == "set", rec)
+        e.run("backup.sh", extra=dict(X, WEBTERM_BACKUP_LAYOUT="single"))
+        rec = [x.split("|", 2) for x in open(log).read().splitlines() if x.startswith("backup|")][-1]
+        check("L-g: a plain single install → configured_layout single", json.loads(rec[2]).get("configured_layout") == "single",
+              rec)
+    finally:
+        os.unlink(hh)
+
+
 # suita trecuse de 420 s (termenul per-suită din run-tests.sh) după testele de seturi: partea de
 # seturi rulează din host_backup_sets_test.py, cu acelaşi Env şi aceleaşi ajutoare
 SET_TESTS = ("test_sets", "test_h1", "test_h2", "test_m1r", "test_m2r", "test_m3r", "test_m4r",
-             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_ld", "test_le")
+             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_ld", "test_le", "test_lg")
 
 
 def main(only_sets=False):
@@ -2423,7 +2453,7 @@ def main(only_sets=False):
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_ld, test_le):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_ld, test_le, test_lg):
             if (t.__name__ in SET_TESTS) != only_sets:
                 continue
             if not want or t.__name__ in want:

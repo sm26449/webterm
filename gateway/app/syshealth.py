@@ -558,7 +558,9 @@ async def c_host_backup_verify() -> Optional[Result]:
     # după întoarcerea la `single`, o înregistrare backup-verify rămasă nu mai înseamnă nimic. Timerul nu
     # scrie nimic în modul single (H1), deci nu o „curăță" el — o ignorăm aici.
     bk = _HOST.get("backup") or hoststatus.read("backup")
-    if ((bk.get("data") or {}).get("layout")) != "set":
+    bd = bk.get("data") or {}
+    # L-g: și când nightly-ul a căzut pe single (off-host, imagine veche, .ctl) dar modul cerut e `set`
+    if "set" not in (bd.get("layout"), bd.get("configured_layout")):
         return None
     unit = "webterm-backup-verify.service"
     if st["status"] in ("error", "warn"):

@@ -110,6 +110,7 @@ def _data(sid: str, raw) -> dict:
             out["encrypted"] = raw["encrypted"]
         put("offhost", _enum(raw.get("offhost"), ("none", "ok", "failed")))
         put("layout", _enum(raw.get("layout"), ("single", "set")))
+        put("configured_layout", _enum(raw.get("configured_layout"), ("single", "set")))
     elif sid == "cert-check":
         put("days_left", _int(raw.get("days_left"), -100000, 100000))
     elif sid == "host-health":

@@ -100,6 +100,9 @@ BK_REASON="" BK_ARCHIVE="" BK_ENCRYPTED=false BK_OFFHOST=none BK_TMP="" BK_LAYOU
 # H1: doar rularea de backup scrie înregistrarea `backup`; restore test-ul setului are `backup-verify`
 # (scris de verify_set; aici doar refuzurile lui de dinainte); --set-gc / --retire-set nu scriu nimic
 BK_RECORDED=0
+# L-g: modul cerut (WEBTERM_BACKUP_LAYOUT), separat de cel al rulării: un fallback la single nu ascunde
+# restore test-ul setului care există
+BK_CONF_LAYOUT=single; [ "${WEBTERM_BACKUP_LAYOUT:-single}" = set ] && BK_CONF_LAYOUT=set
 PASSDIR="" PASS_ARGS=()
 # L-d (verificarea fazei 5): fișierul parolei stă sub /run/webterm-backup (tmpfs: nu ajunge pe disc),
 # director al root-ului, 0700, creat dacă lipsește, refuzat dacă e symlink sau al altcuiva; intrările
@@ -145,7 +148,7 @@ _bk_status() {
     [ -z "$BK_NOTE" ] || msg="$msg; $BK_NOTE"
   fi
   "$BK_SELF_DIR/host-health.sh" --record backup "$st" "$msg" \
-    "{\"archive\":\"${BK_ARCHIVE}\",\"encrypted\":$BK_ENCRYPTED,\"offhost\":\"$BK_OFFHOST\",\"layout\":\"$BK_LAYOUT\"}" \
+    "{\"archive\":\"${BK_ARCHIVE}\",\"encrypted\":$BK_ENCRYPTED,\"offhost\":\"$BK_OFFHOST\",\"layout\":\"$BK_LAYOUT\",\"configured_layout\":\"$BK_CONF_LAYOUT\"}" \
     >/dev/null 2>&1 || true
 }
 trap _bk_status EXIT

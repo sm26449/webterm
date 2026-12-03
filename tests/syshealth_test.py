@@ -407,6 +407,11 @@ async def test_checks(owner_uid):
     syshealth._host_snapshot()
     check("L-e: a stale backup-verify error while the nightly says layout single → not applicable",
           await syshealth.c_host_backup_verify() is None)
+    # L-g: modul cerut e set, rularea a căzut pe single → un backup-verify eșuat se vede
+    write_status(hs, "backup", status_doc("backup", data={"layout": "single", "configured_layout": "set"}))
+    r = await run_check("host.backup_verify")
+    check("L-g: configured set, the nightly fell back to single, backup-verify failing → shown (critical)",
+          r["severity"] == "critical" and r["message_key"] == "backup_verify_failed", r)
     write_status(hs, "backup", status_doc("backup", data={"layout": "set"}))
     r = await run_check("host.backup_verify")
     check("backup-verify error → critical, message shown", r["severity"] == "critical"
