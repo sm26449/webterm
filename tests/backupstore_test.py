@@ -1623,6 +1623,32 @@ def a_floor_kg_in_window():
           all(x[1] == "committed" and not x[2] and x[3] == "ok" for x in res) and res[-1][4] == left[0], (res, left))
 
 
+def p5_fd_bounded():
+    print("descriptorii nu cresc cu numărul de obiecte noi (faza 5, e2e real: EMFILE la 602 obiecte)")
+    import resource
+    c = fresh()
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    used = len(os.listdir("/proc/self/fd"))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (used + 48, hard))
+    out = os.path.join(c, "bundle-out")
+    os.makedirs(out)
+    try:
+        r = run(c, list(range(1, 301)), keep=2)
+        r2 = run(c, list(range(1, 302)), keep=1)
+        sn, names = st.committed_indexes(root_of(c), PASS)
+        b = st.build_bundle(root_of(c), PASS, sn, names[0], out, reserve=0)
+        g = st.set_gc(root_of(c), PASS, keep=1, installation=INST, evidence=ev(c))
+    except OSError as e:
+        r = r2 = b = g = e
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    check("300 de obiecte noi cu ~48 de descriptori liberi → commit", getattr(r, "result", None) == "committed"
+          and r.objects_new == 300, getattr(r, "reason", r))
+    check("… a doua rulare (300 reutilizate, rotație, GC) și bundle-ul, cu aceeași limită",
+          getattr(r2, "result", None) == "committed" and r2.objects_reused == 300 and r2.gc == "ok"
+          and isinstance(b, dict) and getattr(g, "gc", None) == "ok", (getattr(r2, "reason", r2), b, getattr(g, "reason", g)))
+
+
 def b_bounded_seqs():
     print("intervalul de seq mărginit; un nume ilizibil nu mută seq-ul (round 2, B)")
     for q in (200000, 900000000000):
@@ -1714,7 +1740,7 @@ def c_v1_loss_persists():
 
 
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs, n5_window_needs_name, a_floor_monotone, a_floor_kg_in_window, b_bounded_seqs, c_v1_loss_persists]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs, n5_window_needs_name, a_floor_monotone, a_floor_kg_in_window, p5_fd_bounded, b_bounded_seqs, c_v1_loss_persists]
 
 
 def main():

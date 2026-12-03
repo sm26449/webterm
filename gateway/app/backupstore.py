@@ -1040,6 +1040,11 @@ def _reuse_check(st, sk, directory, damaged_hint, run_id, report):
             gen, sha, plen = e
             sh = bs.object_shard(gen)
             if sh not in shards:
+                # ordinea gen → shard-urile pe rând: unul deschis odată (faza 5, EMFILE)
+                for x in shards.values():
+                    if x is not None:
+                        os.close(x)
+                shards.clear()
                 try:
                     shards[sh] = _open_dir(ofd, sh)
                 except FileNotFoundError:
@@ -1154,11 +1159,15 @@ def _publish(st, source, release, report, cur, sk, info, directory, new, evidenc
             gen, sha, plen = e
             sh = bs.object_shard(gen)
             if sh not in shards:
+                # în ordinea gen, shard-urile vin pe rând: un singur fd de shard deschis odată (EMFILE)
+                for x in shards.values():
+                    os.close(x)
+                shards.clear()
                 shards[sh] = st.subdir(ofd, sh, "shard", True)
             oname = bs.object_name(gen, sha)
             tname = oname + ".tmp"
             fd = st.ops.create(tfd, tname, "object-tmp")
-            held.append(fd)
+            held.append(fd)                 # închis de `finally`-ul de jos dacă scrierea eșuează
             ow = bs.ObjectWriter(backup.metered(_FdWriter(fd), "backup set object"), sk, gen_id=gen, sha256=sha,
                                  plain_len=plen)
             o = 0
@@ -1169,14 +1178,22 @@ def _publish(st, source, release, report, cur, sk, info, directory, new, evidenc
                 ow.write(b)
                 o += len(b)
             ow.close()
-            st.ops.fsync(fd, "object")
             try:
-                st.ops.link(tfd, tname, shards[sh], oname, "object")
-            except FileExistsError:
-                raise Refused("objects/%s/%s appeared during the run" % (sh, oname)) from None
+                st.ops.fsync(fd, "object")
+                # faza 5 (e2e real, 602 obiecte → EMFILE): nu ținem câte un fd per obiect până la
+                # verificare; identitatea (dev, ino, mărime) se reverifică la redeschiderea după nume,
+                # iar conținutul îl dovedește oricum MAC-ul + SHA-256 așteptat (_verify_object)
+                ident = _ident(os.fstat(fd))
+                try:
+                    st.ops.link(tfd, tname, shards[sh], oname, "object")
+                except FileExistsError:
+                    raise Refused("objects/%s/%s appeared during the run" % (sh, oname)) from None
+            finally:
+                held.remove(fd)
+                os.close(fd)
             st.ops.unlink(tfd, tname, "object-tmp")
             st.ops.fsync(shards[sh], "object-shard")
-            published.append((shards[sh], oname, fd, e))
+            published.append((sh, oname, ident, e))
             report.objects_new += 1
             report.bytes_new += bs.object_file_len(plen)
         ph["objects"] = round(time.monotonic() - t, 3)
@@ -1184,8 +1201,19 @@ def _publish(st, source, release, report, cur, sk, info, directory, new, evidenc
         release()
         t = time.monotonic()
         _verify_index(st, tfd, iname, ifd, directory, info)
-        for sfd, oname, fd, e in published:
-            _verify_object(st, sfd, oname, fd, sk, e)
+        for x in shards.values():
+            os.close(x)
+        shards.clear()
+        for sh, oname, ident, e in published:
+            if sh not in shards:
+                for x in shards.values():
+                    os.close(x)
+                shards.clear()
+                sfd = st.subdir(ofd, sh, "shard", False)
+                if sfd is None:
+                    raise Refused("objects/%s vanished before it was verified" % sh)
+                shards[sh] = sfd
+            _verify_object(st, shards[sh], oname, ident, sk, e)
         ph["verify"] = round(time.monotonic() - t, 3)
         # M2: înaintea commit-ului, tot ce referă indexul e durabil, nu doar ce a scris rularea asta:
         # un obiect reutilizat (publicat de o rulare care a murit înaintea fsync-ului shard-ului), shard-urile,
@@ -1221,24 +1249,35 @@ def _publish(st, source, release, report, cur, sk, info, directory, new, evidenc
 
 def _make_durable(st, ofd, directory, new_gens):
     if directory.count:
-        shard_of = {}
+        # intrările sunt în ordinea gen → shard-urile vin pe rând: unul deschis odată (faza 5, EMFILE
+        # cu sute de shard-uri); fiecare e fsync-uit înainte de a trece la următorul
+        cur = [None, None]
+
+        def done():
+            if cur[1] is not None:
+                fd, cur[0], cur[1] = cur[1], None, None
+                try:
+                    st.ops.fsync(fd, "shard-durable")
+                finally:
+                    os.close(fd)
         try:
             for gen, sha, _n in directory.entries:
                 sh = bs.object_shard(gen)
-                if sh not in shard_of:
-                    shard_of[sh] = _open_dir(ofd, sh)
+                if sh != cur[0]:
+                    done()
+                    cur[1] = _open_dir(ofd, sh)
+                    cur[0] = sh
                 if gen in new_gens:
                     continue                    # scris și fsync-uit chiar de rularea asta
-                fd, _ = _open_regular(shard_of[sh], bs.object_name(gen, sha))
+                fd, _ = _open_regular(cur[1], bs.object_name(gen, sha))
                 try:
                     st.ops.fsync(fd, "reused")
                 finally:
                     os.close(fd)
-            for fd in shard_of.values():
-                st.ops.fsync(fd, "shard-durable")
+            done()
         finally:
-            for fd in shard_of.values():
-                os.close(fd)
+            if cur[1] is not None:
+                os.close(cur[1])
         st.ops.fsync(ofd, "objects-durable")
     st.ops.fsync(st.set_fd, "set-durable")
     st.ops.fsync(st.root_fd, "root-durable")
@@ -1253,10 +1292,15 @@ def _write_file(st, dir_fd, name, data, label):
         os.close(fd)
 
 
+def _ident(st_):
+    return (st_.st_dev, st_.st_ino, st_.st_size)
+
+
 def _same_file(dir_fd, name, fd):
-    a = os.fstat(fd)
+    """`fd` = the descriptor written, or its _ident() when it is no longer held (objects)."""
+    a = fd if isinstance(fd, tuple) else _ident(os.fstat(fd))
     rfd, b = _open_regular(dir_fd, name)
-    if (a.st_dev, a.st_ino, a.st_size) != (b.st_dev, b.st_ino, b.st_size):
+    if a != _ident(b):
         os.close(rfd)
         raise Refused("%s changed on disk before it was verified" % name)
     return rfd, b
@@ -1283,8 +1327,8 @@ def _verify_index(st, tfd, iname, ifd, directory, info):
         os.close(rfd)
 
 
-def _verify_object(st, sfd, oname, fd, sk, e):
-    rfd, fst = _same_file(sfd, oname, fd)
+def _verify_object(st, sfd, oname, ident, sk, e):
+    rfd, fst = _same_file(sfd, oname, ident)
     try:
         r = bs.ObjectReader(_FdReader(rfd), sk, file_len=fst.st_size, expect=e)
         n = 0
