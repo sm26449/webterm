@@ -1133,6 +1133,76 @@ for s in steps:
     ok &= (opens[0][0] == MK2) == (s in ("keys.wtk:renamed", "keys.wtk:published"))
 check(f"rotation: crash at each of {len(steps)} steps → exactly one of old/new opens, same stable keys", ok)
 
+# ── nume care dispar între listdir și stat (fișierele temporare ale SQLite) ─────
+print("names vanishing between listdir and stat")
+
+
+class Vanishing:
+    """os.listdir întoarce și un nume care nu (mai) există: exact fereastra dintre listdir și stat
+    a unui `-wal` / `-shm` / `-journal` pe care SQLite îl șterge, sau a unei generații retrase."""
+
+    def __init__(self, extra):
+        self.extra, self.real = extra, os.listdir
+
+    def __enter__(self):
+        real, extra = self.real, self.extra
+
+        def listdir(p=None):
+            names = real(p) if p is not None else real()
+            return list(names) + [n for n in extra if n not in names]
+        K.os.listdir = listdir
+        return self
+
+    def __exit__(self, *a):
+        K.os.listdir = self.real
+
+
+d = fresh()
+put(os.path.join(d, "keys.wtk"), b"anything")
+put(os.path.join(d, "webterm.db"), b"x")
+with Vanishing(["webterm.db-journal", "webterm.db-wal"]):
+    try:
+        k = with_lock(d, K.classify).kind
+    except OSError as e:
+        k = "OSError %s" % e
+check("protected volume: a -journal / -wal gone between listdir and stat → still protected", k == "protected")
+d = legacy_dir()
+os.makedirs(os.path.join(d, "transcripts", "arhiva"), exist_ok=True)
+with Vanishing(["webterm.db-shm", "gone-subdir"]):
+    try:
+        k = with_lock(d, K.classify).kind
+    except OSError as e:
+        k = "OSError %s" % e
+check("legacy volume: names gone in the top level and under transcripts/ → still legacy (no 'unreadable' marker)",
+      k == "legacy")
+d = fresh()
+put(os.path.join(d, "keys.wtk"), b"anything")
+real_stat = os.stat
+
+
+def eacces(name, *a, **kw):
+    if name == "webterm.db":
+        raise PermissionError(13, "denied")
+    return real_stat(name, *a, **kw)
+put(os.path.join(d, "webterm.db"), b"x")
+K.os.stat = eacces
+try:
+    try:
+        with_lock(d, K.classify)
+        res = "no error"
+    except PermissionError:
+        res = "PermissionError"
+finally:
+    K.os.stat = real_stat
+check("any other stat error still fails (EACCES is not tolerated)", res == "PermissionError")
+d = fresh()
+with Vanishing(["webterm.db-journal"]):
+    try:
+        k = with_lock(d, K.classify).kind
+    except Exception as e:  # noqa: BLE001
+        k = "%s %s" % (type(e).__name__, e)
+check("empty volume: a vanished name is not an entry (still empty, no KeyError)", k == "empty")
+
 shutil.rmtree(ROOT, ignore_errors=True)
 failed = [n for n, ok in results if not ok]
 print(f"\n{len(results) - len(failed)}/{len(results)} passed")

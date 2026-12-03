@@ -569,6 +569,21 @@ def is_reserved_name(name, where="top"):
     return name.endswith(TRANSCRIPT_MARKER_EXT) or bool(_WT_FAMILY.search(name))
 
 
+def _lstat_or_none(name, dir_fd):
+    """os.stat without following, or None when the name vanished between listdir and stat (a
+    SQLite `-wal` / `-shm` / `-journal`, a retired generation). Only ENOENT is tolerated: any other
+    error still propagates (an unreadable entry proves nothing)."""
+    try:
+        return os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _is_dir_now(name, dir_fd):
+    s = _lstat_or_none(name, dir_fd)
+    return s is not None and stat.S_ISDIR(s.st_mode)
+
+
 def _scan_reserved(parent_fd, name, rel, depth):
     """Primul nume rezervat sub `name` (până la `depth` niveluri de subdirectoare în plus).
     Un director care nu se poate deschide/lista nu dovedește absența → întors ca marker."""
@@ -582,7 +597,7 @@ def _scan_reserved(parent_fd, name, rel, depth):
         for n in sorted(os.listdir(fd)):
             if is_reserved_name(n, "transcripts"):
                 return f"{rel}/{n}"
-            if depth > 0 and stat.S_ISDIR(os.stat(n, dir_fd=fd, follow_symlinks=False).st_mode):
+            if depth > 0 and _is_dir_now(n, fd):
                 hit = _scan_reserved(fd, n, f"{rel}/{n}", depth - 1)
                 if hit:
                     return hit
@@ -630,7 +645,7 @@ def find_reserved_through_link(dir_fd):
         for n in sorted(os.listdir(tfd)):
             if is_reserved_name(n, "transcripts"):
                 return f"{RESERVED_DIR}/{n}"
-            if RESERVED_SCAN_DEPTH > 0 and stat.S_ISDIR(os.stat(n, dir_fd=tfd, follow_symlinks=False).st_mode):
+            if RESERVED_SCAN_DEPTH > 0 and _is_dir_now(n, tfd):
                 hit = _scan_reserved(tfd, n, f"{RESERVED_DIR}/{n}", RESERVED_SCAN_DEPTH - 1)
                 if hit:
                     return hit
@@ -647,7 +662,13 @@ def classify(lock):
     artefact of the new format at all (the supported 3.7 layout) is scanned through the link and
     stays `legacy` (`transcripts_link=True`). Read-only."""
     names = sorted(os.listdir(lock.dir_fd))
-    st = {n: os.stat(n, dir_fd=lock.dir_fd, follow_symlinks=False) for n in names}
+    # un nume care a dispărut între listdir și stat (temporarele SQLite) nu e în inventar; orice
+    # altă eroare de stat se propagă (refuz)
+    st = {}
+    for n in names:
+        s_ = _lstat_or_none(n, lock.dir_fd)
+        if s_ is not None:
+            st[n] = s_
 
     for n in KEY_ARTEFACTS:
         if n in st and not stat.S_ISREG(st[n].st_mode):
@@ -707,7 +728,7 @@ def classify(lock):
             return stat.S_ISDIR(mode) and _transcripts_untouched(lock)
         return n in BOOTSTRAP_LEFTOVERS
 
-    other = [n for n in names if not tolerated(n)]
+    other = [n for n in names if n in st and not tolerated(n)]
     if not other:
         return Inventory("empty", in_volume=in_volume, leftovers=leftovers)
     return Inventory("ambiguous", staged_restore=staged, reason=f"{other[0]} without a key")
