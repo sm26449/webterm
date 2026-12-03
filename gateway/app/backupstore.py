@@ -56,12 +56,12 @@ PAGE = 256                              # snapshot.objects: limit 1–256
 META_BYTES = 1 << 20                    # admiterea: 1 MiB de metadate peste fișiere
 DIR_BYTES = 4096                        # un director nou (SET-ul și directoarele unui set nou)
 INODE_SLACK = 16
-HOLD_MS = 600 * 1000
+HOLD_MS = 600 * 1000                    # BACKUP_HOLD_SECS al gateway-ului: plafonul lui deadline_ms
 # B: plafoane pentru ce vine din nume de fișiere sau din host health — nimic nu enumeră sau stochează
 # un interval de seq nemărginit
 SEQ_SPAN_MAX = 4096                     # [podea, cel mai nou] mai lat = „implausible”, o singură îndoială
 EVIDENCE_MAX = 1 << 20                  # Evidence nu scrie niciodată mai mult decât citește
-MAX_LOST_RANGES = 64                    # `lost` / `acked` ca intervale, numărul lor mărginit                    # BACKUP_HOLD_SECS al gateway-ului: plafonul lui deadline_ms                # trecerea întregului set: > 8 zile = întârziată
+MAX_LOST_RANGES = 64                    # `lost` / `acked` ca intervale, numărul lor mărginit
 NEW_FILE_MODE = 0o600
 NEW_DIR_MODE = 0o700
 
@@ -1346,7 +1346,8 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
             evidence.set_state(report.set_id, floor=floor, lost=known_lost, acked=acked | now_acked)
         except Exception as e:  # noqa: BLE001
             pinned.append((0, "cannot record the lost seqs in host health (%s)" % e))
-    pinned += [(q, "index seq %d is missing (host health: kept from seq %s on)" % (q, floor)) for q in sorted(known_lost)]
+    where = ("host health keeps from seq %d on" % floor) if floor is not None else "recorded lost in host health"
+    pinned += [(q, "index seq %d is missing (%s)" % (q, where)) for q in sorted(known_lost)]
     report.cleared_doubts += ["index seq %d missing — acknowledged" % q for q in sorted(now_acked)]
     doubts, cleared = _doubts(ordered, [prior, last], set(accept_loss), clear_below, kept, pinned,
                               floor_known=floor is not None, window=ordered[-keep:],
