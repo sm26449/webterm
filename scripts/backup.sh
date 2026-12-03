@@ -439,7 +439,7 @@ keyless() {   # keyless ro|rw ARGS…: app image, service user, no network, no k
 KL_EXTRA=()
 root_dir() {   # root_dir PATH: a directory of ours (root), not a symlink; created 0700 when absent
   [ -L "$1" ] && return 1
-  [ -d "$1" ] || mkdir -p -m 700 -- "$1" || return 1
+  [ -d "$1" ] || { mkdir -p -- "$1" && chmod 700 -- "$1"; } || return 1
   [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]
 }
 owned_child() {   # owned_child PARENT NAME: a 0700 directory of the gateway uid, directly under a root-only parent
