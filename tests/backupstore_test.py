@@ -1318,8 +1318,38 @@ def l3_set_gc_moves_indexes():
     check("retire_set acceptă indexurile din .bad (parte din layout)", r.result == "ok", (r.reason, r.unknown))
 
 
+def l4_memory():
+    print("retenția ține doar directoarele indexurilor păstrate (review faza 2, L4)")
+    import tracemalloc
+    c = fresh()
+    run(c, [1], keep=1)
+    n, sk = cur_set(c)
+    sd = os.path.join(root_of(c), n)
+    for x in indexes(c):
+        os.unlink(os.path.join(sd, x))
+    ev_path = ev(c).path
+    os.unlink(ev_path)
+    count = 60000
+    sha = hashlib.sha256(b"").digest()
+    for seq in range(1, 9):
+        d = bs.Directory(set_id=sk.set_id, run_id=bytes([seq]) * 16, seq=seq, created=0, wts_len=3,
+                         entries=((i.to_bytes(16, "big"), sha, 0) for i in range(count)))
+        with open(os.path.join(sd, bs.index_name(seq, bytes([seq]) * 16)), "wb") as f:
+            w = bs.IndexWriter(f, PASS, d, unpacked_len=0, wts_sha256=hashlib.sha256(b"abc").digest())
+            w.write(b"abc")
+            w.close()
+    raw = 56 * count
+    tracemalloc.start()
+    r = run(c, [1], keep=1)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    check("8 indexuri × %d intrări, KEEP=1: vârf < 3 directoare + 6 MiB (%d MiB)" % (count, peak >> 20),
+          r.result == "committed" and len(r.deleted_indexes) == 8 and peak < 3 * raw + (6 << 20),
+          (r.result, r.reason, r.doubts, peak >> 20))
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory]
 
 
 def main():

@@ -478,7 +478,8 @@ class _Idx:
     name: str
     seq: int
     run_id: bytes
-    directory: object = None        # None = ilizibil (îndoială)
+    directory: object = None        # doar pentru indexurile păstrate (L4: memoria)
+    ok: bool = False                # citit și verificat (False = ilizibil: îndoială)
     why: str = ""
 
 
@@ -499,9 +500,11 @@ def _set_names(set_fd, report, set_name):
     return idx
 
 
-def _read_roots(set_fd, passphrase, sk, idx):
+def _read_roots(set_fd, passphrase, sk, idx, keep_dirs=None):
     """Retention step 1: the header MAC, the length formula and the prefix chunks of every index.
-    A failure leaves `directory` None (doubt). OSError other than structure → doubt too."""
+    A failure leaves `ok` False (doubt); OSError other than structure → doubt too. Only the indexes
+    in `keep_dirs` (None = all) keep their parsed directory (L4: the others are checked, then
+    dropped, so the peak is the kept roots plus one)."""
     for i in idx:
         try:
             fd, st = _open_regular(set_fd, i.name)
@@ -514,7 +517,10 @@ def _read_roots(set_fd, passphrase, sk, idx):
         try:
             r = bs.IndexReader(_FdReader(fd), passphrase, file_len=st.st_size, set_id=sk.set_id, seq=i.seq,
                                run_id=i.run_id, max_wts=bs.MAX_LEN - 1)
-            i.directory = r.directory
+            i.ok = True
+            if keep_dirs is None or any(i is k for k in keep_dirs):
+                i.directory = r.directory
+            del r
         except (wtbk.WtbkError, OSError) as e:
             i.why = getattr(e, "reason", None) or str(e)
         finally:
@@ -534,7 +540,7 @@ def _doubts(idx, lasts, accept_loss, clear_below, kept, pinned_extra=()):
     out = [(q, w, True) for q, w in pinned_extra]
     present = set(i.seq for i in idx)
     for i in idx:
-        if i.directory is None:
+        if not i.ok:
             out.append((i.seq, "index %s unreadable (%s)" % (i.name, i.why), any(i is k for k in kept)))
     seqs = [i.seq for i in idx]
     out += [(q, "two indexes with seq %d" % q, False) for q in sorted({q for q in seqs if seqs.count(q) > 1})]
@@ -661,7 +667,8 @@ def _now_ms():
 
 def _fetch_directory(source, info, set_id, run_id, seq):
     """snapshot.objects, every page: strictly increasing gens, digest = the answer's."""
-    ents = []
+    raw = bytearray()               # L4: un singur tampon, fără un tuplu per intrare
+    count = 0
     after = None
     while True:
         items, more = source.objects(after, PAGE)
@@ -670,13 +677,15 @@ def _fetch_directory(source, info, set_id, run_id, seq):
         for g, s, n in items:
             if after is not None and not g > after:
                 raise Refused("the source's object list is not in gen order")
-            ents.append((g, s, n))
+            raw += bs._ENT.pack(bs._id16(g, "gen-id"), bs._sha(s), bs._u64(n, "plain-len", bs.MAX_LEN))
             after = g
-            if len(ents) > bs.MAX_ENTRIES:
+            count += 1
+            if count > bs.MAX_ENTRIES:
                 raise Refused("too many external generations")
         if not more:
             break
-    d = bs.Directory(set_id=set_id, run_id=run_id, seq=seq, created=_now_ms(), wts_len=info["size"], entries=ents)
+    d = bs.Directory(set_id=set_id, run_id=run_id, seq=seq, created=_now_ms(), wts_len=info["size"], raw=bytes(raw))
+    del raw
     if d.count != info["external"] or d.objects_len != info["external_bytes"]:
         raise Refused("the source's object list does not match its count / bytes")
     if not hmac.compare_digest(d.digest(), info["external_digest"]):
@@ -1126,9 +1135,9 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
     """Read the roots, rotate (only `rotate` and no doubt), then GC (no doubt, rotation durable)."""
     idx = _set_names(st.set_fd, Report(), "")      # numele necunoscute sunt deja raportate
     sk = _reopen_set(st)
-    _read_roots(st.set_fd, st.passphrase, sk, idx)
     last = evidence.last(report.set_id)
-    # ce ar păstra rotația: cele mai noi KEEP (+ ultimul known-good, când trebuie ținut)
+    # ce ar păstra rotația: cele mai noi KEEP (+ ultimul known-good, când trebuie ținut), din nume,
+    # înainte de citire: doar directoarele lor rămân în memorie (L4)
     ordered = sorted(idx, key=lambda i: (i.seq, i.run_id))
     kept = ordered[-keep:] if rotate else ordered
     # M1: stinsă doar sub min(fereastra prezentă, seq_nou − KEEP): sub ambele, rotația rulării
@@ -1146,6 +1155,7 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
         # pierdut între el și fereastră ar fi fost rotit oricum)
         kept = [kg] + kept
         report.kept_known_good = (kg.seq, kg.run_id)
+    _read_roots(st.set_fd, st.passphrase, sk, idx, keep_dirs=kept)
     doubts, cleared = _doubts(ordered, [prior, last], set(accept_loss), clear_below, kept, pinned)
     report.doubts = [w for _, w in doubts]
     report.cleared_doubts = [w for _, w in cleared]
@@ -1159,7 +1169,7 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
             for i in ordered:
                 if any(i is k for k in kept):
                     continue
-                if i.directory is None:
+                if not i.ok:
                     # ilizibil (symlink, fișier stricat) sub fereastră: îndoiala lui s-a stins, dar un
                     # nume pe care nu l-am putut citi nu se șterge niciodată automat
                     report.unknown.append("%s (unreadable index, kept)" % i.name)
@@ -1174,7 +1184,7 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
         return
     # un index ilizibil rămas fără îndoială a fost recunoscut de operator (--accept-loss) sau e sub
     # fereastra păstrată: rădăcinile lui sunt pierdute oricum
-    roots = [i.directory for i in kept if i.directory is not None]
+    roots = [i.directory for i in kept if i.ok]
     st.readable_indexes = len(roots)
     # 3. GC
     try:
@@ -1317,9 +1327,9 @@ def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), accept_n
 def _move_acknowledged(st, sk, report, accept_loss, accept_names):
     idx = _set_names(st.set_fd, Report(), "")
     _read_roots(st.set_fd, st.passphrase, sk, idx)
-    readable = [i.seq for i in idx if i.directory is not None]
+    readable = [i.seq for i in idx if i.ok]
     top = max(readable) if readable else None
-    names = [i.name for i in idx if i.directory is None and i.seq in accept_loss and top is not None
+    names = [i.name for i in idx if not i.ok and i.seq in accept_loss and top is not None
              and i.seq < top]
     for n in sorted(accept_names):
         if n in names or not n.startswith("idx-") or any(i.name == n for i in idx):
