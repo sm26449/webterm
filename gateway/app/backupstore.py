@@ -62,7 +62,9 @@ _BAD_NAME = re.compile(r"([0-9a-f]{32}\.[0-9a-f]{64}\.wtbo)\.([0-9a-f]{32})")
 _SINGLE = re.compile(r"webterm-([0-9]{8}-[0-9]{6})\.(wtbk|tar\.gz\.enc|tar\.gz)")
 _SINGLE_TMP = re.compile(r"\.webterm-[0-9]{8}-[0-9]{6}\.[A-Za-z0-9]+\.wtbk\.tmp")
 _OPEN_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-_OPEN_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+# M5: O_NONBLOCK — un FIFO (sau alt fișier special) plantat sub un nume al setului se deschide imediat
+# și e refuzat de fstat (S_ISREG), în loc să blocheze open() până scrie cineva în el
+_OPEN_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 _CREATE = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 
 # exact o achiziție a lacătului de set per proces (§12.10.2 "Locks"): un părinte nu-l ține pentru copil
@@ -218,7 +220,7 @@ class SetLock:
         fd = None
         try:
             try:
-                fd = os.open(LOCK_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root_fd)
+                fd = os.open(LOCK_NAME, _OPEN_FILE, dir_fd=root_fd)
             except FileNotFoundError:
                 if not exclusive:
                     if not unlocked_copy:
@@ -1081,7 +1083,7 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
 
 
 def _reopen_set(st):
-    fd = os.open(SET_FILE, _OPEN_FILE, dir_fd=st.set_fd)
+    fd, _ = _open_regular(st.set_fd, SET_FILE)
     try:
         blob = os.pread(fd, bs.SET_LEN + 1, 0)
     finally:

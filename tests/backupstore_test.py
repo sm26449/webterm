@@ -1019,8 +1019,59 @@ def l1_any_exception():
         check("rădăcina %s → refuzat (nu o excepție)" % what, res == "refused", res)
 
 
+class Hang(BaseException):
+    pass
+
+
+def _alarm(sec):
+    import signal
+
+    def h(*a):
+        raise Hang()
+    signal.signal(signal.SIGALRM, h)
+    signal.alarm(sec)
+
+
+def m5_fifo():
+    print("FIFO în loc de index / SET / lacăt / obiect: refuzat imediat (review faza 2, M5)")
+    import signal
+    cases = []
+    c = fresh()
+    run(c, [1])
+    sd = os.path.join(root_of(c), cur_set(c)[0])
+    os.mkfifo(os.path.join(sd, bs.index_name(5, b"\xab" * 16)))
+    cases.append(("index", c, lambda r: r.result == "committed" and r.doubts and not r.deleted_indexes))
+    c = fresh()
+    run(c, [1])
+    os.unlink(os.path.join(root_of(c), st.LOCK_NAME))
+    os.mkfifo(os.path.join(root_of(c), st.LOCK_NAME))
+    cases.append(("lacăt", c, lambda r: r.result == "refused"))
+    c = fresh()
+    run(c, [1])
+    os.unlink(os.path.join(root_of(c), set_dirs(c)[0], "SET"))
+    os.mkfifo(os.path.join(root_of(c), set_dirs(c)[0], "SET"))
+    cases.append(("SET", c, lambda r: r.result == "committed" and r.damaged and r.new_set))
+    c = fresh()
+    run(c, [1])
+    sd = os.path.join(root_of(c), cur_set(c)[0])
+    p = os.path.join(sd, "objects", bs.object_shard(gen(1)), bs.object_name(gen(1), hashlib.sha256(gen_bytes(1)).digest()))
+    os.unlink(p)
+    os.mkfifo(p)
+    cases.append(("obiect", c, lambda r: r.result == "refused"))
+    for what, c, good in cases:
+        _alarm(10)
+        try:
+            r = run(c, [1, 2])
+            res = good(r), (r.result, r.reason, r.doubts)
+        except Hang:
+            res = False, "hung on open()"
+        finally:
+            signal.alarm(0)
+        check("FIFO ca %s → fără blocare, %s" % (what, res[1]), res[0], res[1])
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo]
 
 
 def main():
