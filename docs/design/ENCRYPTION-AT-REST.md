@@ -2163,54 +2163,99 @@ open, resolved strictly:
 
 `gateway/app/backupstore.py`: the writer's steps 1–11, retention and GC, `set_gc` (`--set-gc`),
 `retire_set` (`--retire-set`) and the set lock, against a **source** with the four socket calls. It
-holds the passphrase only and imports nothing that opens keys. `tests/backupstore_test.py` runs it
-against a fake source (a fast KDF stands in for scrypt there; the formats are proved by
-`backupset_test`), as root and as an unprivileged user (umask 022).
+holds the passphrase only and calls nothing that opens keys (no master key, keys.wtk or data file is
+read; it imports the codec and `backup`'s space helpers). `tests/backupstore_test.py` runs it against
+a fake source (a fast KDF stands in for scrypt there; the formats are proved by `backupset_test`), as
+root and as an unprivileged user (umask 022). Revised after the independent review of phase 2
+(H1, M1–M5, L1–L7); the rules below are the revised ones.
 
 **Interface for phase 3** (the socket client and the in-process source implement exactly this):
 
 | Call | Returns | Writer's use |
 |---|---|---|
-| `start(set_id, run_id)` | dict: `size`, `sha256` (32 B), `unpacked`, `installation` (16 B), `external`, `external_bytes`, `external_digest` (32 B), `deadline_ms` | checked for type and length; `size` < 2^52 |
-| `objects(after, limit)` | `(items, more)`, items = `[(gen 16 B, sha256 32 B, len)]` in gen order; `after` None for the first page | pages of 256; strictly increasing across pages; count, Σ and the digest recomputed and compared |
+| `start(set_id, run_id)` | dict: `size`, `sha256` (32 B), `unpacked`, `installation` (16 B), `external`, `external_bytes`, `external_digest` (32 B), `deadline_ms` | checked for type and length; `size` < 2^52; `deadline_ms` an int in 1–600 000 (the gateway's `BACKUP_HOLD_SECS`), else refused |
+| `objects(after, limit)` | `(items, more)`, items = `[(gen 16 B, sha256 32 B, len)]` in gen order | pages of 256; strictly increasing across pages; packed into one raw buffer; count, Σ and the digest recomputed and compared |
 | `read(offset, length)` | core (WTS1) bytes, length ≤ 1 MiB | sequential from 0 to `size`; an empty answer before the end → refused |
 | `object(gen, offset, length)` | generation bytes | only the **new** entries, gen order, each once, offsets sequential from 0 |
 | `release()` | — | called once, after the last object and before the disk verification (step 9), and on every exit path |
 
-Any exception from the source (a `changed` generation, the deadline, a closed socket) before the
-index link is a refusal; the deadline itself is the source's (phase 3).
+- **`after` mapping.** The store passes `after = None` for the first page and the last gen as 16
+  raw bytes after it; gens and digests are `bytes` throughout. The socket protocol carries `after` as
+  `""` / hex32 and gens / digests as hex: the phase-3 client converts both ways and refuses anything
+  that is not exactly that (case, length).
+- **Deadline.** The gateway enforces its own immutable deadline. The writer, independently, takes
+  `deadline_ms` from `start` as the remaining budget and checks it before and after every `objects`,
+  `read` and `object` call; past it the run is refused, nothing published. `start` itself is bounded
+  by the client's own timeout (phase 3).
+- **Errors.** Any exception from the source (a `changed` generation, the deadline, a closed socket,
+  a protocol error of any type) before the index link is a refusal.
+- **UID.** A set is written by one uid: the gateway's, on the live path (`--user <gateway uid>`) and
+  on the stopped-app path alike. A current set whose directory belongs to another uid is refused with
+  `set-owner` (mixed owners would leave files GC cannot remove); files are 0600, directories 0700.
 
 **Entry points.** `write_run(root, passphrase, source, keep, evidence, verify_state, damaged_hint,
-reserve, ops)` → `Report` (`result` committed / uncertain / refused, `reason`, `repaired`,
-`objects_new`, `bytes_new`, `objects_reused`, `retention`, `gc`, `doubts`, deletions, inactive /
-damaged / unknown names, phase times: the host-health capture fields). It never raises for a
-refusal or an uncertain outcome. `set_gc(root, passphrase, installation, evidence, accept_loss)`,
-`retire_set(root, passphrase, set_id)`, `SetLock(root_fd, exclusive, unlocked_copy)` for the bundle
-builder (phase 4). `evidence` = host health's per-set last committed `(seq, run_id)`; `Evidence` is a
-file-backed reference implementation (phase 5 keeps it in host health's state). `verify_state` =
-the last whole-set pass (`ok`, `when`, `known_good`, `structural_newer`). `damaged_hint` = gen ids the
-last whole-set report named damaged. `reserve` = R (phase 5 passes the volume's when the devices are
-shared; default the backup root's `backup.headroom`). `ops` is the barrier layer: every link, unlink,
-rmdir, mkdir, create, fsync and the admission `statvfs` go through it by label, which is how the tests
-crash or fail each barrier.
+reserve, accept_loss, ops)` → `Report` (`result` committed / uncertain / refused, `reason`,
+`repaired`, `objects_new`, `bytes_new`, `objects_reused`, `retention`, `gc`, `doubts`,
+`cleared_doubts`, deletions, `moved_indexes`, inactive / damaged / unknown names, phase times: the
+host-health capture fields). It never raises for a refusal or an uncertain outcome, whatever the
+exception (a missing or symlinked root included). `set_gc(root, passphrase, installation, evidence,
+accept_loss, accept_names)`, `retire_set(root, passphrase, set_id, evidence, force)`,
+`SetLock(root_fd, exclusive, unlocked_copy)` for the bundle builder (phase 4). `evidence` = host
+health's per-set last committed `(seq, run_id)` and its time; `Evidence` is a file-backed reference
+implementation (phase 5 keeps it in host health's state). `verify_state` = the last whole-set pass
+(`ok`, `when`, `known_good`, `structural_newer`). `damaged_hint` = gen ids the last whole-set report
+named damaged. `reserve` = R (phase 5 passes the volume's when the devices are shared; default the
+backup root's `backup.headroom`). `ops` is the barrier layer: every link, unlink, rmdir, mkdir,
+create, fsync and the admission `statvfs` go through it by label, which is how the tests crash or fail
+each barrier.
 
 Points the text left open, resolved strictly:
 
 - **Abandoned initialization** also covers an **empty** `set-*` directory (the `mkdir` reached the
   disk, `.tmp/` did not). A `.tmp/` holding anything but regular files keeps the set (reported).
-- **Doubt.** Host health's record is read **before** the run and again after its commit; a loss
-  proven by the record from before (the newest index gone) stays a doubt after this run's commit
-  replaces the record, as a gap. A doubt clears when its seq is acknowledged (`accept_loss`) or below
-  the oldest of the newest KEEP indexes; the known-good exception keeps an index outside that window
-  without lowering it. An **unreadable index that retention keeps** (the known-good one) is always a
-  doubt: its roots are unknown. Two indexes with one seq are a doubt.
+- **Opening set files.** Indexes, objects, `SET`, single files and the lock are opened with
+  `O_NOFOLLOW | O_NONBLOCK` and must then be regular files (`fstat`): a FIFO or device planted under a
+  set name is refused at once instead of blocking the writer under the lock.
+- **Doubt** (review H1, M1). Host health's record is read **before** the run and again after its
+  commit. Doubts and how each clears:
+  - *pinned*, cleared only by the operator (`accept_loss`): host health's last committed index
+    missing, or another run under its seq; the last known-good index missing or with another run_id
+    while the known-good exception applies; an unreadable index that retention keeps;
+  - *other* (an unreadable index outside the kept ones, two indexes with one seq, a seq gap): also
+    cleared when the seq is below **min(oldest retained index, new seq − KEEP)**, i.e. only an index
+    the previous run would already have rotated out. So with KEEP = 2 a lost middle index holds the
+    run that finds it and clears at the next one. (The review proposed `max(…, new seq − KEEP + 1)`;
+    the stricter bound is used, since a larger bound clears more.)
+  - Every cleared doubt is listed in `Report.cleared_doubts` with its reason.
+  - The known-good exception keeps an index outside the window without lowering the bound. A recent
+    successful pass does not hold the known-good index, so its absence then is no doubt.
 - **Rotation never unlinks an unreadable index** (a symlink, a non-regular or damaged file), even
   after its doubt cleared: it is reported and left; GC proceeds from the readable retained roots.
+  `set_gc` can move it out of the set's namespace (review L3): an unreadable index whose seq the
+  operator acknowledged (`accept_loss`, never the newest readable one) and any unknown `idx-*` name
+  listed in `accept_names` is linked to `objects/.bad/<name>.<random hex32>` and unlinked. Such
+  entries are kept by GC, accepted by `retire_set`, and are never an index for anyone: **phase 4 (the
+  bundle builder, `--verify-set`) reads only `idx-*` names in the set directory, never `.bad`.**
+- **Retention memory** (review L4): the kept indexes are chosen from the names before reading; the
+  others are read and checked in full, then their directory is dropped.
+- **Durability before the commit** (review M2): before the index link the writer fsyncs every reused
+  object file, every shard that holds an entry, `objects/`, the set directory and the root, so an
+  object published by a run that died before its shard fsync is durable before an index names it.
+- **Lock re-verification** (review L5): after acquisition and before each destructive phase (step 5's
+  cleanup and repair, rotation, GC, `set_gc`'s moves, `retire_set`'s deletions) the lock path must
+  still name the inode held; otherwise the run stops (`LockLost`): refused before the index link,
+  uncertain after the commit, nothing further deleted.
 - **Rotation and GC errors.** A failed unlink or fsync while rotating stops rotation and skips GC (the
-  deletion may not be durable); a GC error stops GC. Neither changes a committed result. Single files
-  are rotated only when the run has no doubt and rotation succeeded; they are ordered by the name's
-  stamp, and only regular files matching `webterm-<stamp>.(wtbk|tar.gz|tar.gz.enc)` are touched.
-- **`.bad` entries** are kept while their object name is a root (literal reading of GC step 3).
+  deletion may not be durable); a GC error stops GC. Neither changes a committed result.
+- **Single files** (review M3) are rotated only when the run has no doubt and rotation succeeded,
+  against the number of **readable** indexes left after rotation. A root name counts as a single-file
+  archive only if it matches `webterm-<stamp>.(wtbk|tar.gz|tar.gz.enc)`, is a regular file owned by
+  the writer's uid and starts with its format's header (`WTBK1` / `WTBK2`, gzip, `openssl enc`'s
+  `Salted__`); anything else under such a name is reported, never counted or deleted. Ordered by the
+  name's stamp. Residual: a file planted by the same uid with a valid header is counted; the backup
+  directory is that uid's (0700), so such a planter could delete the archives directly anyway.
+- **`.bad` entries** of objects are kept while their object name is a root (literal reading of GC
+  step 3).
 - **Reuse check.** An `EIO` while checking a reused object is structural damage (quarantine is a
   link + unlink, so nothing is lost); any other `OSError` refuses the run. A non-regular file at an
   object's name refuses the run (it can be neither reused nor replaced without deleting it). Payload
@@ -2219,6 +2264,8 @@ Points the text left open, resolved strictly:
   link); the temp's second name is unlinked best-effort after the commit and by the next cleanup.
 - **seq exhaustion** (10^12) is refused with "retire the set", not a new set: a second set that opens
   with the same passphrase would make every later run refuse ("two sets").
+- **Set count** (review M4): the writer never creates a set when 16 candidates are already present
+  (the 17th would never be tried again): refused, "retire one".
 - **Admission** counts 3 directories for a new set (+ `SET`), one per new shard and `objects/` when
   missing; the inode check is skipped on a filesystem that reports no inode accounting (`f_files` 0).
   The writes of steps 7–10 run under `backup.write_budget(R)`.
@@ -2226,28 +2273,36 @@ Points the text left open, resolved strictly:
   shared builder never creates it, and with `unlocked_copy` takes no lock and creates nothing. A
   module guard enforces one acquisition per process. A lock that is not a regular file, or whose
   name no longer points at the locked inode, is refused.
-- **`retire_set`** refuses the set that opens with the current passphrase, scans the whole set first
-  (any name outside the layout or non-regular file keeps it, nothing deleted), then deletes indexes,
-  objects and `.bad`, `.tmp`, `SET`, the directories, fsyncing each directory.
+- **`retire_set`** (review M4, L2) opens only the target's `SET` (one KDF; it works with 17 sets or two
+  that open). It refuses, unless `force`, a target that opens with this passphrase (with two such sets
+  the operator chooses) and a set host health records as committed in the last 30 days. It scans the
+  whole set first (any name outside the layout or non-regular file keeps it, nothing deleted), then
+  deletes indexes, objects and `.bad`, `.tmp`, `SET`, the directories, fsyncing each directory.
 - **After a refusal** objects already published stay until a successful GC; the next run reuses them
   (shallow check), which is how a first full copy converges.
 
 **Tests** (`tests/backupstore_test.py`): a crash and, at every fsync / link / unlink, an `EIO` at each
-of the 77 points of a run on an existing set (cleanup, abandoned init, quarantine, objects, commit,
-rotation, GC, single files) and the 72 points of a first run (lock, set creation, objects, commit):
-every present index stays complete, none is lost, the outcome is refused before the link and
-uncertain / committed after it, and the next run converges (committed, retention and GC ok, KEEP
-complete indexes, no unreferenced object, `.tmp/` empty). Plus: lost newest / middle / oldest index,
-a damaged index header, MAC or directory chunk, a symlinked index, health's run_id ≠ the disk's,
-`--accept-loss`; an unwritable health record → uncertain then convergence; an unreadable known-good
-index; a corrupted reused object (header, MAC, length, payload with a hint) repaired in the same run;
-inactive and damaged sets never touched; foreign installation (another set or the current one), two
-sets, 17 sets (0 KDF), an unreadable `SET` (EACCES; real `chmod 000` as non-root), abandoned and
-damaged initializations, unknown names; inode and space exhaustion, the reserve; KEEP 1–3 and the
-known-good exception (failed, overdue, never run, structural damage newer, recent pass); lock
-contention (writer / writer, writer / builder, builder / writer, two builders, one acquisition per
-process, a symlinked lock), a read-only root without a lock file (builder, `--unlocked-copy`, writer
-with `EROFS`; real `chmod 0500` as non-root); `retire_set`; `set_gc`; bad source answers.
+of the 97 points of a run on an existing set (cleanup, abandoned init, quarantine, objects, the
+pre-commit fsyncs, commit, rotation, GC, single files) and the 84 points of a first run (lock, set
+creation, objects, commit): every present index stays complete, none is lost, the outcome is refused
+before the link and uncertain / committed after it, and the next run converges (committed, retention
+and GC ok, KEEP complete indexes, no unreferenced object, `.tmp/` empty). Plus: lost newest / middle /
+oldest / every index (KEEP 1–3), a damaged index header, MAC or directory chunk, a symlinked or FIFO
+index, health's run_id ≠ the disk's, `--accept-loss`, cleared doubts reported; an unwritable health
+record → uncertain then convergence; an unreadable or missing known-good index; a corrupted reused
+object (header, MAC, length, payload with a hint) repaired in the same run; the pre-commit fsyncs
+after an earlier shard-fsync `EIO`; inactive and damaged sets never touched; foreign installation
+(another set or the current one), two sets, 17 sets (0 KDF), the writer refusing a 17th set, an
+unreadable or FIFO `SET` (EACCES; real `chmod 000` as non-root), abandoned and damaged
+initializations, unknown names; inode and space exhaustion, the reserve; KEEP 1–3 and the known-good
+exception (failed, overdue, never run, structural damage newer, recent pass); lock contention (writer
+/ writer, writer / builder, builder / writer, two builders, one acquisition per process, a symlinked
+or FIFO lock, a lock replaced during the run), a read-only root without a lock file (builder,
+`--unlocked-copy`, writer with `EROFS`; real `chmod 0500` as non-root); `retire_set` (current, recent,
+17 sets, two that open, unknown names); `set_gc` (moves of acknowledged indexes); single files
+(readable count, planted names, foreign owner); a source raising any exception, bad `deadline_ms`, the
+writer's deadline, a set owned by another uid; a missing or symlinked root; memory with 8 × 60 000
+entries.
 
 #### Review dispositions
 

@@ -2,7 +2,8 @@
 
 Phase 2 of the plan: everything the set writer does on the backup directory, against a *source*
 (the four control-socket calls of §12.10.2 "Writer"; phase 3 implements them over the socket and
-in process). The store holds the passphrase only: never the master key, keys.wtk or a data file.
+in process). The store holds the passphrase only and calls nothing that opens keys: never the
+master key, keys.wtk or a data file.
 
     root/                                  WEBTERM_BACKUP_DIR (pinned dirfd)
       .webterm-backup.lock                 flock; created once by an exclusive caller, never replaced
@@ -10,7 +11,8 @@ in process). The store holds the passphrase only: never the master key, keys.wtk
         SET                                WTBS1
         idx-<seq %012d>-<run_id hex32>.wtbi  the commit
         objects/<gg>/<gen>.<sha256>.wtbo
-        objects/.bad/<object name>.<run_id hex32>
+        objects/.bad/<object name>.<run_id hex32>   quarantined objects
+        objects/.bad/<idx name>.<hex32>             indexes set_gc moved out (acknowledged loss)
         .tmp/
 
 Every file is created 0600 with O_EXCL|O_NOFOLLOW relative to a pinned directory fd and published
@@ -21,8 +23,9 @@ non-regular file or a name outside the layout is refused by every reader, report
 Entry points (all under the set lock, taken here, once per process):
 
     write_run(root, passphrase, source, keep=…, evidence=…, …)   steps 1–11 of "Order" → Report
-    set_gc(root, passphrase, installation=…, evidence=…, accept_loss=…)   no snapshot, no rotation
-    retire_set(root, passphrase, set_id)                         operator-only deletion of a set
+    set_gc(root, passphrase, installation=…, evidence=…, accept_loss=…, accept_names=…)
+                                                                 no snapshot, no rotation
+    retire_set(root, passphrase, set_id, evidence=…, force=…)    operator-only deletion of a set
     SetLock(root_fd, exclusive=…, unlocked_copy=…)               the lock alone (bundle builder)
 
 Fail closed: anything that may reference an object (an unreadable index, a lost newest or middle
