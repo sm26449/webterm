@@ -678,6 +678,30 @@ def g_outcomes(src, root, blob):
           and open(first, "rb").read() == before, out[-200:])
     check("set-bundle with a wrong passphrase → structural, exit 3", rc == hostops.EXIT_REFUSED
           and "outcome: structural" in out, out[-200:])
+    # L4 (faza 4): a doua trecere a constructorului trebuie să vadă exact directorul primei
+    real_ir = bstore.bs.IndexReader
+    calls = {"n": 0}
+
+    class Shifting(real_ir):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            calls["n"] += 1
+            if calls["n"] == 2:
+                d0 = self.directory
+                self.directory = bs.Directory(set_id=d0.set_id, run_id=d0.run_id, seq=d0.seq, created=d0.created + 1,
+                                              wts_len=d0.wts_len, raw=bytes(d0.entries.raw))
+    bstore.bs.IndexReader = Shifting
+    try:
+        os.makedirs(os.path.join(BASE, "cli-shift"), 0o700)
+        try:
+            bstore.build_bundle(root, PASS, set_name, names[0], os.path.join(BASE, "cli-shift"), reserve=0)
+            why = "built"
+        except bstore.Refused as e:
+            why = str(e)
+    finally:
+        bstore.bs.IndexReader = real_ir
+    check("builder: the second pass reads another directory than the first → refused, no bundle left",
+          "between" in why and os.listdir(os.path.join(BASE, "cli-shift")) == [], why)
     # o copie read-only fără fișier de lacăt: doar cu --unlocked-copy
     copy = os.path.join(BASE, "ro-copy")
     shutil.copytree(root, copy, symlinks=True)

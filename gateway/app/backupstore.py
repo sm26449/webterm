@@ -1831,6 +1831,9 @@ def build_bundle(root, passphrase, set_name, index_name, out_dir, *, unlocked_co
                 # trecerea 2: același fd, WTS1 copiat în bundle (hash-ul verificat la granița lui)
                 r2 = bs.IndexReader(_FdReader(ifd), passphrase, file_len=ist.st_size, set_id=sid, seq=seq,
                                     run_id=run, max_wts=bs.MAX_LEN - 1)
+                if r2.directory.encode() != d.encode() or r2.unpacked_len != unpacked:
+                    # L4 (faza 4): același fd, același fișier imuabil: altceva = refuz, nimic publicat
+                    raise Refused("the index read differently between the two passes — refused")
                 w2 = r2.wts()
                 while True:
                     b = w2.read(READ_MAX)
