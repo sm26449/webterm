@@ -238,9 +238,8 @@ def mk_bundle(core, objs, d, passphrase=PASS, unpacked=None, wts_len=None, trail
     return out.getvalue()
 
 
-def refusals(vol, root, good_res, good):
-    print("== the bundle route's refusals: nothing staged, before the stop ==")
-    use(vol)
+def set_parts(root):
+    """(set dir, SetKey, index path, IndexReader, core, objects) of the newest committed index."""
     set_name, names = bstore.committed_indexes(root, PASS)
     sd = os.path.join(root, set_name)
     with open(os.path.join(sd, "SET"), "rb") as f:
@@ -252,72 +251,95 @@ def refusals(vol, root, good_res, good):
         w = r.wts()
         core = b"".join(iter(lambda: w.read(1 << 20), b""))
         r.finish()
-    d = r.directory
     objs = []
-    for e in d.entries:
+    for e in r.directory.entries:
         op = os.path.join(sd, "objects", bs.object_shard(e[0]), bs.object_name(e[0], e[1]))
         with open(op, "rb") as f:
             o = bs.ObjectReader(f, sk, file_len=os.path.getsize(op), expect=e)
             objs.append(b"".join(iter(lambda: o.read(1 << 20), b"")))
             o.finish()
+    return set_name, names, sd, sk, p, r, core, objs
+
+
+def refusal_cases(root, good, full=True):
+    """name → (bundle bytes, the refusal it must hit). Every case is an AUTHENTIC bundle (right
+    passphrase) unless the name says otherwise, so each reaches the check it is named after."""
+    _sn, _names, _sd, _sk, p, r, core, objs = set_parts(root)
+    d = r.directory
     un = r.unpacked_len + d.objects_len
     ents = list(d.entries)
-    assert len(ents) >= 2
 
     def dir_with(entries, wl=None):
         return bs.Directory(set_id=d.set_id, run_id=d.run_id, seq=d.seq, created=d.created,
                             wts_len=len(core) if wl is None else wl, entries=entries)
     cases = {
-        "wts_len + 1": mk_bundle(core + objs[0][:1], [objs[0][1:]] + objs[1:], dir_with(ents, len(core) + 1),
-                                 unpacked=un),
-        "wts_len - 1": mk_bundle(core[:-1], [core[-1:] + objs[0]] + objs[1:], dir_with(ents, len(core) - 1),
-                                 unpacked=un),
-        "hidden trailing bytes": mk_bundle(core, objs, d, unpacked=un, trailing=b"x"),
-        "a valid prefix followed by another bundle": good + good,
-        "directory ≠ manifest (one entry dropped)": mk_bundle(core, objs[1:], dir_with(ents[1:]),
-                                                              unpacked=un - ents[0][2]),
-        "duplicate gen": None,
-        "missing object (directory lists it, bytes absent)": mk_bundle(core, objs[:-1], dir_with(ents), unpacked=un),
-        "truncated bundle": good[:-50],
-        "bit-flipped object byte": None,
-        "swapped objects (each under the other's entry)": mk_bundle(core, [objs[1], objs[0]] + objs[2:], d,
-                                                                    unpacked=un),
-        "object of another set (directory and bytes of another run)": None,
-        "content 2 (an index) on the bundle route": None,
-        "unpacked_len < Σ plain_len": mk_bundle(core, objs, d, unpacked=d.objects_len - 1),
+        # formula ținută (68 + 56·count + wts_len + Σ): ajunge la substream-ul WTS1 și la cititorul lui
+        "wts_len + 1 (a byte after the WTS1, formula kept) → the WTS1 substream": (
+            mk_bundle(core + b"x", objs, dir_with(ents, len(core) + 1), unpacked=un), None),
+        "wts_len − 1 (the WTS1 cut, formula kept) → the WTS1 substream": (
+            mk_bundle(core[:-1], objs, dir_with(ents, len(core) - 1), unpacked=un), None),
+        "bytes after the final chunk (file) → trailing-bytes": (good + b"\0" * 64, "trailing-bytes"),
+        "a valid bundle followed by another → trailing-bytes": (good + good, "trailing-bytes"),
+        "truncated in the last chunk → truncated / bad-file-length": (good[:-50], None),
     }
-    # gen dublat: refuzat la director (sortat strict), înaintea WTS1
-    out = io.BytesIO()
+    if not full:
+        return cases
     raw_dir = bytearray(d.encode())
     raw_dir[68 + 56:68 + 112] = raw_dir[68:68 + 56]
     plain = bytes(raw_dir) + core + b"".join(objs)
+    out = io.BytesIO()
     w = wtbk.Writer(out, PASS, plain_len=len(plain), unpacked_len=un, content=wtbk.CONTENT_BUNDLE, log2n=15)
     w.write(plain)
     w.close()
-    cases["duplicate gen"] = out.getvalue()
-    # un octet al ultimului obiect, schimbat în textul clar (bundle autentic cu parola)
     bad_objs = list(objs)
     bad_objs[-1] = bad_objs[-1][:-5] + bytes([bad_objs[-1][-5] ^ 1]) + bad_objs[-1][-4:]
-    cases["bit-flipped object byte"] = mk_bundle(core, bad_objs, d, unpacked=un)
-    # obiectul altui set: alt run, același director falsificat (directory ≠ manifest-ul autentificat)
     other = bs.Directory(set_id=os.urandom(16), run_id=os.urandom(16), seq=1, created=0, wts_len=len(core), entries=ents)
-    cases["object of another set (directory and bytes of another run)"] = mk_bundle(core, objs, other, unpacked=un)
     with open(p, "rb") as f:
-        cases["content 2 (an index) on the bundle route"] = f.read()
-    res = {}
-    for name, blob in cases.items():
-        if blob is None:
-            continue
+        index_bytes = f.read()
+    cases.update({
+        "plain_len formula broken (one object byte moved into the WTS1) → bad-plain-len": (
+            mk_bundle(core + objs[0][:1], [objs[0][1:]] + objs[1:], dir_with(ents, len(core) + 1), unpacked=un),
+            "bad-plain-len"),
+        "a byte after the last object inside the plaintext → bad-plain-len": (
+            mk_bundle(core, objs, d, unpacked=un, trailing=b"x"), "bad-plain-len"),
+        "directory ≠ manifest (one entry dropped) → materialization": (
+            mk_bundle(core, objs[1:], dir_with(ents[1:]), unpacked=un - ents[0][2]), "external list"),
+        # un gen dublat nu ajunge niciodată la materializare: directorul e refuzat la citire (sortat strict)
+        "duplicate gen → refused while reading the directory": (out.getvalue(), "duplicate-gen"),
+        "an object's bytes absent → bad-plain-len": (mk_bundle(core, objs[:-1], dir_with(ents), unpacked=un),
+                                                     "bad-plain-len"),
+        "a flipped byte in an object → its entry's SHA-256": (mk_bundle(core, bad_objs, d, unpacked=un),
+                                                             "not its directory entry"),
+        "swapped objects (each under the other's entry) → its entry's SHA-256": (
+            mk_bundle(core, [objs[1], objs[0]] + objs[2:], d, unpacked=un), "not its directory entry"),
+        "another set / run's directory → materialization (set / run ≠ manifest)": (
+            mk_bundle(core, objs, other, unpacked=un), "set / run"),
+        "content 2 (an index) on the bundle route → bad-content-type": (index_bytes, "bad-content-type"),
+        "unpacked_len < Σ plain_len → bad-unpacked-len": (mk_bundle(core, objs, d, unpacked=d.objects_len - 1),
+                                                          "bad-unpacked-len"),
+    })
+    return cases
+
+
+def run_refusals(vol, cases, label):
+    use(vol)
+    for name, (blob, why) in cases.items():
         sha = hashlib.sha256(blob).hexdigest()
         before = tree(vol)
         rv, ov = hostops_call(["verify", "--for-restore", "--sha256", sha], blob, ENV)
         rs, os_ = hostops_call(["stage-restore", "--sha256", sha], blob, ENV)
-        after = tree(vol)
-        diff = sorted(set(after.items()) ^ set(before.items()))[:4]
-        res[name] = (rv, rs, not diff and not staged(vol) and "master key" not in ov + os_, (ov[-160:], diff))
-    for name, (rv, rs, same, out) in res.items():
-        check("refused: %s → verify and stage-restore exit 3, nothing staged" % name,
-              rv == hostops.EXIT_REFUSED and rs == hostops.EXIT_REFUSED and same, (rv, rs, same, out))
+        diff = sorted(set(tree(vol).items()) ^ set(before.items()))[:4]
+        ok = (rv == hostops.EXIT_REFUSED and rs == hostops.EXIT_REFUSED and not diff and not staged(vol)
+              and "master key" not in ov + os_ and (why is None or (why in ov and why in os_)))
+        check("%srefused: %s; verify and stage-restore exit 3, nothing staged" % (label, name), ok,
+              (rv, rs, diff, ov.strip().splitlines()[-1][:200]))
+
+
+def refusals(vol, root, good_res, good):
+    print("== the bundle route's refusals: nothing staged, before the stop ==")
+    run_refusals(vol, refusal_cases(root, good), "")
+    set_name, names, sd, sk, p, r, core, objs = set_parts(root)
+    ents = list(r.directory.entries)
     # un obiect simbolic / mutat / redenumit în set → constructorul refuză (structural)
     for what, act in (("symlinked object", "symlink"), ("misnamed object", "rename"), ("truncated object", "trunc")):
         r2 = os.path.join(BASE, "set-" + what.replace(" ", "-"))
@@ -670,6 +692,37 @@ def g_outcomes(src, root, blob):
           (out1[-200:], out2[-200:]))
 
 
+async def build_big():
+    """A source whose bundle spans several 1 MiB chunks (the multi-chunk refusal variants)."""
+    big = os.path.join(BASE, "big")
+    new_volume(big)
+    st = await open_store()
+    for _ in range(2):
+        await make_rec(st, chunks=4, size=300000)
+    await close_store(st)
+    return big
+
+
+def g_multichunk():
+    print("== multi-chunk bundles (> 1 MiB): the same refusals at chunk boundaries ==")
+    big = asyncio.run(build_big())
+    use(big)
+    root = os.path.join(BASE, "backups-big")
+    os.makedirs(root, 0o700)
+    r = bstore.write_run(root, PASS, backup.LocalSetSource(keys=host_keys()), keep=2, evidence=ev("big.json"),
+                         reserve=0)
+    res, blob = bundle_of(root, os.path.join(BASE, "b-big"))
+    t = clone(big, "t-big")
+    use(t)
+    sha = hashlib.sha256(blob).hexdigest()
+    rc, out = hostops_call(["verify", "--sha256", sha], blob, ENV)
+    check("multi-chunk fixture: a %d-byte bundle (%d chunks) verifies ok" % (len(blob), -(-len(blob) // (1 << 20))),
+          r.result == "committed" and len(blob) > 2 * (1 << 20) and rc == 0 and "outcome: ok" in out, out[-200:])
+    cases = refusal_cases(root, blob, full=False)
+    cases["truncated inside a middle chunk → truncated / bad-file-length"] = (blob[:len(blob) // 2], None)
+    run_refusals(t, cases, "multi-chunk: ")
+
+
 async def build_source():
     src = os.path.join(BASE, "src")
     new_volume(src)
@@ -699,6 +752,7 @@ def main():
     g_receipt(src, root, blob)
     g_erasure(src, root, blob, sids[1])
     g_outcomes(src, root, blob)
+    g_multichunk()
 
 
 try:
