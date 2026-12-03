@@ -2450,8 +2450,10 @@ Code: `backupstore.build_bundle` / `committed_indexes`, `hostops set-bundle`, th
   opened once and read once, deep (header = entry, chunks, final, EOF, plaintext SHA-256), straight
   into the writer, which re-checks each part at its boundary. The bundle `bundle-<run>.wtbk` is
   created `O_EXCL`, written metered (space checked first: 88 + P + 16·⌈P / 2^20⌉ above the reserve),
-  hashed as written, fsynced, and removed on any failure. It prints `index <name> run_id <hex>
-  sha256 <hex>` (the file's digest) and `bundle: <path>`; a refusal prints `outcome: structural`.
+  hashed as written, fsynced, and removed on any failure — only if this call created it: an existing
+  bundle of the same run is refused as `bundle-exists` and kept. The second pass must read exactly the
+  first pass's directory and `unpacked_len` (else refused). It prints `index <name> run_id <hex>
+  sha256 <hex>` (the file's digest) and `bundle: <path>`.
 - **Route selection.** `hostops verify` and `stage-restore` open a WTBK2 with contents `(1, 3)`; the
   **authenticated** content byte picks the route. Content 3: `BundleReader` reads the directory
   exactly (refusing `unpacked_len < Σ`), the WTS1 is read through its bounded substream with
@@ -2472,8 +2474,12 @@ Code: `backupstore.build_bundle` / `committed_indexes`, `hostops set-bundle`, th
   `ErasureConflict` (policy).
 - **Space.** `stage-restore` checks `restore_space_need(header unpacked_len)` (tar + Σ objects)
   before anything is written, as for a single file; `verify` reports the same total.
-- **Outcomes** (`hostops.verify_outcome`, printed as `outcome: …` on bundle verifies and builder
-  refusals): `structural` (any passphrase-layer, structure or materialization refusal),
+- **Outcome contract.** Every `hostops verify` and `set-bundle` run prints exactly one `outcome: …`
+  line (stdout on success, stderr on a refusal); a refusal that names none — the WTBK2 header, the
+  passphrase, the volume's own key, before the route is chosen — is `structural`. A missing line is
+  never "ok". `set-bundle` reports a held set lock as `skipped-lock` and too little space as
+  `skipped-space` (`backupstore.Refused.code`), never `structural`.
+- **Outcomes** (`hostops.verify_outcome`): `structural` (any passphrase-layer, structure or materialization refusal),
   `needs-original-key` (`SnapshotWrongKey`: the WTS1 / its keys.wtk under another MK id, e.g. after a
   rotation), `refused-policy` (erasure, journal or key-policy refusals), `ok-quarantine` (accepted;
   the erasure decision is `unproven`), `ok`. The loop over the committed indexes, the report in host
@@ -2496,7 +2502,16 @@ next boot (RK destroyed, unreadable); a fresh host → `ok-quarantine`, then qua
 erase between stage and apply → the recheck wins; outcomes `ok`, `structural`, `needs-original-key`
 after a key rotation, the `refused-policy` mapping; `set-bundle`'s printed digest = the file's; a wrong
 passphrase → structural; a copied set without a lock file only with `--unlocked-copy`; the in-app
-restore refusing a bundle at the header. Not covered here: a remote authentic erasure fork (it needs
+restore refusing a bundle at the header. After the phase-4 review: each refusal case is named after
+the check it reaches and asserts that refusal (the `wts_len` ± 1 cases keep the plain_len formula so they
+reach the WTS1 substream; a duplicate gen is refused while the directory is read and never reaches
+materialization), multi-chunk variants on a 3-chunk bundle (`wts_len` ± 1, bytes after the final
+chunk, a second bundle appended, truncation in a middle and in the last chunk), a sealed generation
+shipped as a member, a content-1 WTBK2 wrapping a `wts-content-3` core, the outcome contract
+(passphrase and volume-key refusals, `skipped-lock`, `skipped-space`), `bundle-exists`, and the second
+pass reading another directory. **Not reachable end to end:** two authentic descriptors naming one
+generation (descriptors are authenticated under the KWK and the writer never produces them); that
+guard in `_materialize` is a belt. Not covered here: a remote authentic erasure fork (it needs
 destination fixtures; the decision code is the single file's, covered by `erasure_test`).
 
 #### Review dispositions
