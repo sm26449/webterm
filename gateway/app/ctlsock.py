@@ -109,6 +109,7 @@ class _Spool:
     layout: object = None
     server: object = None
     entries: list = None                # [(gen, sha, len)] sortat, pentru paginare
+    gens: list = None                   # gen-urile lui `entries`, calculate o dată (M2)
     busy: bool = False                  # o citire în thread: janitor-ul nu închide fd-urile de sub ea
 
 
@@ -359,6 +360,7 @@ def _set_worker(fd, name, include, cancel, spool_fd, layout):
                 snap = _s.set_worker(f, layout, include, cancel)
             else:
                 snap = backup.spool_set_snapshot(f, layout, include, cancel)
+            layout.freeze()                     # sortare, digest, Σ: aici, în thread, nu pe loop (M2)
             if cancel.is_set():
                 raise backup.SnapshotBusy("cancelled")
             size, sha, unpacked = backup.verify_spool(f, layout=layout, check=snap.check)
@@ -641,7 +643,8 @@ async def _op_start(req, reader, writer, conn, peer):
     if snap is not None:
         sp.snap, sp.layout = snap, layout
         sp.server = backup.ExternalServer(snap, layout)
-        sp.entries = layout.entries()
+        # înghețate în thread-ul worker-ului (sortare, digest, Σ): aici doar referințe, O(1) pe loop
+        sp.entries, sp.gens = layout.entries(), layout.gens
     _s.spools[name] = sp
     # slotul trece la spool-ul gata în acelaşi pas sincron (bugetul de spool-uri îl vede imediat)
     _clear_inflight(cancel)(None)
@@ -724,6 +727,13 @@ def _set_spool(req, conn):
     return sp if sp is not None and sp.conn is conn and sp.snap is not None else None
 
 
+def _page(sp, after, limit):
+    """One page of the external list: bisect on the gens computed once (M2), O(log N + limit)."""
+    i = bisect.bisect_right(sp.gens, bytes.fromhex(after)) if after else 0
+    page = sp.entries[i:i + limit]
+    return [[g.hex(), sha.hex(), n] for g, sha, n in page], i + limit < len(sp.gens)
+
+
 async def _op_objects(req, writer, conn, peer):
     """`snapshot.objects {snap, after, limit}` → `{items: [[gen, sha256, len]…], more}` in gen order."""
     rid = req["id"]
@@ -738,11 +748,8 @@ async def _op_objects(req, writer, conn, peer):
         _drop(sp)
         await _send(writer, {"ok": False, "id": rid, "code": "backup.deadline"})
         return False
-    gens = [e[0] for e in sp.entries]
-    i = bisect.bisect_right(gens, bytes.fromhex(after)) if after else 0
-    page = sp.entries[i:i + limit]
-    doc = {"ok": True, "id": rid, "items": [[g.hex(), sha.hex(), n] for g, sha, n in page],
-           "more": i + limit < len(gens)}
+    items, more = _page(sp, after, limit)
+    doc = {"ok": True, "id": rid, "items": items, "more": more}
     sp.last_read = _s.clock()
     await _send(writer, doc, sp=sp)
     return True

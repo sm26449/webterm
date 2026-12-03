@@ -758,6 +758,41 @@ def g_parse():
               is not None)
 
 
+def g_scale():
+    print("== per-call cost does not grow with the number of external generations ==")
+    from types import SimpleNamespace as NS
+
+    def layout_of(n):
+        lay = backup.SetLayout(b"\x01" * 16, b"\x02" * 16)
+        for i in range(n):
+            g = i.to_bytes(16, "big")
+            lay.add(None, NS(g=NS(gen_id=g, phys_len=100 + i % 7), sha=hashlib.sha256(g).digest()))
+        lay.freeze()
+        return lay
+
+    def per_call(n):
+        lay = layout_of(n)
+        srv = backup.ExternalServer(NS(check=lambda: None), lay)
+        sp = ctlsock._Spool("x", -1, 0, "", None, snap=object(), layout=lay, server=srv,
+                            entries=lay.entries(), gens=lay.gens)
+        t = time.perf_counter()
+        for k in range(200):
+            srv.room()
+            ctlsock._page(sp, lay.gens[(k * 37) % n].hex(), 256)
+        return (time.perf_counter() - t) / 200
+    small, big = per_call(1000), per_call(100000)
+    check("external_bytes and one objects page: per-call cost at 100k entries ≈ at 1k (< 5× and < 2 ms)",
+          big < max(5 * small, 1e-4) and big < 0.002, (small, big))
+    lay = layout_of(100000)
+    t = time.perf_counter()
+    for _ in range(50):
+        lay.digest()
+        lay.entries()
+        lay.external_bytes()
+    check("…digest / entries / external_bytes are computed once (frozen), O(1) afterwards",
+          (time.perf_counter() - t) < 0.05, time.perf_counter() - t)
+
+
 async def g_local(hk, root):
     print("== the in-process source (app stopped) ==")
     ev = bstore.Evidence(os.path.join(BASE, "health-local.json"))
@@ -834,6 +869,7 @@ async def main():
         await g_recompact(st, hk, path)
         await g_store(st, hk, path, root)
         g_parse()
+        g_scale()
     finally:
         await ctlsock.stop()
         await close_store(st)

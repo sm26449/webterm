@@ -2327,27 +2327,43 @@ class SetLayout:
 
     def reset(self):
         self.external = {}                      # gen bytes → (pair, BkGen)
+        self._frozen = None
 
     def add(self, p, bg):
+        if self._frozen is not None:
+            raise ValueError("the external list is frozen")
         g = bg.g.gen_id
         if g in self.external or bg.sha is None:
             raise ValueError("external generation listed twice, or not verified")
         self.external[g] = (p, bg)
 
+    def freeze(self):
+        """After the emit pass: the sorted entries, their gens, Σ phys_len and the digest computed ONCE
+        (review M1/M2: at 100k generations recomputing them per request is quadratic). In the
+        writer's thread, never on the event loop. Idempotent."""
+        if self._frozen is None:
+            ents = [(g, self.external[g][1].sha, self.external[g][1].g.phys_len) for g in sorted(self.external)]
+            h = hashlib.sha256(len(ents).to_bytes(4, "little"))
+            for g, sha, n in ents:
+                h.update(g + sha + n.to_bytes(8, "little"))
+            self._frozen = (ents, [e[0] for e in ents], sum(e[2] for e in ents), h.digest())
+        return self
+
     def entries(self):
         """[(gen, sha256, phys_len)] sorted by gen: the set directory's entries."""
-        return [(g, self.external[g][1].sha, self.external[g][1].g.phys_len) for g in sorted(self.external)]
+        return self.freeze()._frozen[0]
+
+    @property
+    def gens(self):
+        return self.freeze()._frozen[1]
 
     def external_bytes(self):
-        return sum(bg.g.phys_len for _p, bg in self.external.values())
+        return self.freeze()._frozen[2]
 
     def digest(self) -> bytes:
         """`external_digest`: SHA-256 of count u32 ‖ (gen 16 ‖ sha256 32 ‖ phys_len u64 LE) entries
         (= backupset.Directory.digest of the same list)."""
-        h = hashlib.sha256(len(self.external).to_bytes(4, "little"))
-        for g, sha, n in self.entries():
-            h.update(g + sha + n.to_bytes(8, "little"))
-        return h.digest()
+        return self.freeze()._frozen[3]
 
     def manifest(self) -> dict:
         ents = self.entries()
@@ -2377,10 +2393,15 @@ class ExternalServer:
 
     def __init__(self, snap, layout):
         self.snap, self.layout = snap, layout
+        self.limit = layout.external_bytes()     # o dată (M1), nu la fiecare cerere
         self.total = 0
         self.opened = set()
         self.cur = None                          # (gen, fd, next offset, hasher, phys_len, sha)
         self.on_chunk = None                     # teste: cârlig după fiecare bucată citită
+
+    def room(self):
+        """Bytes still allowed by `external_bytes` (O(1))."""
+        return self.limit - self.total
 
     def close(self):
         if self.cur is not None:
@@ -2412,7 +2433,7 @@ class ExternalServer:
             # strict: o cerere care trece de phys_len e refuzată, nu scurtată (clientul știe lungimea)
             raise SetServeError("protocol", "past the end of the generation")
         n = length
-        if self.total + n > self.layout.external_bytes():
+        if n > self.room():
             raise SetServeError("protocol", "more than external_bytes")
         out = bytearray()
         while len(out) < n:
@@ -2448,6 +2469,7 @@ def spool_set_snapshot(f, layout: SetLayout, include_transcripts: bool = True, c
     snap = _write_wts(metered(f, "the backup set spool"), hk, blob, include_transcripts, local=True, portable=True,
                       cancel=cancel, host=True, layout=layout)
     try:
+        layout.freeze()
         f.flush()
         _fsync(f.fileno())
     except BaseException:
