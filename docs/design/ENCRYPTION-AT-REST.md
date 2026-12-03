@@ -2566,6 +2566,18 @@ destination fixtures; the decision code is the single file's, covered by `erasur
   first, then the keyless builder with the set root read-only into `PRIV/w`; the bundle is renamed
   into the root-only `PRIV` and checked (regular, one link, the gateway uid's), its digest must equal
   the builder's report; then the existing verify / stage flow (M1).
+- **Verification of phase 5** (2026-12-04): `hostops capabilities` also prints `passphrase-file: 1`;
+  both scripts ask once per run and refuse an image without it (≤ 3.9.2, e.g. after `rollback.sh`)
+  wherever a `docker run` would need the passphrase (backup.sh with the app stopped; restore.sh
+  always, before anything is stopped), naming the remedy (`*.sh.bak` from upgrade.sh, or upgrade the
+  image), never falling back to `-e` (M-1). Helpers carry `webterm.bk.volume=<volume>` and
+  `webterm.bk.pid=<pid>` labels, and sweeps filter on them exactly (L-a). With a daemon API ≥ 1.45
+  `.ctl` is mounted as `type=volume,volume-subpath=.ctl` (the daemon resolves it inside the volume),
+  else the read-only bind remains, guarded by the writer's L3 checks (L-b). The backup and state
+  directories need every existing ancestor root's and not group/other-writable unless sticky (L-c).
+  The passphrase file lives in `/run/webterm-backup/p.<pid>.*` (root, 0700, tmpfs; stale entries of
+  dead PIDs swept at start) (L-d). System health ignores `backup-verify` unless the last `backup`
+  record says layout `set`; an unhealthy app during the timer is a `warn` skip (L-e).
 - **Exit codes**: backup.sh exits 0 (committed; warnings in host health), 1 (refused), 2 (usage),
   4 (the set run's outcome is uncertain: the next run re-inspects the set).
 - **Found by the real-container run** (`scripts/e2e-backupset.sh`, in `ci-local.sh backup`): the

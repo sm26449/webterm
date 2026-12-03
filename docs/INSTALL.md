@@ -1082,7 +1082,9 @@ Design: [ENCRYPTION-AT-REST.md §12.10.2](design/ENCRYPTION-AT-REST.md#12102-inc
 **Enable it** (protected volumes only; the default stays one archive per night): add
 `WEBTERM_BACKUP_LAYOUT=set` to `/etc/default/webterm-backup`. The next nightly run creates
 `sets/set-<id>/` in `WEBTERM_BACKUP_DIR`; `WEBTERM_BACKUP_KEEP` then counts indexes, not archives.
-`WEBTERM_BACKUP_DIR` must be a real directory (not a symlink) owned by root. A run
+`WEBTERM_BACKUP_DIR` must be a real directory (not a symlink) owned by root, and so must every
+directory above it (or not writable by others, or sticky like `/tmp`); the same holds for the state
+directory. A run
 falls back to one archive, and says why in its log and in System health, when:
 
 - an off-host destination is configured (`WEBTERM_BACKUP_RSYNC`, `_FTPS`, `_REMOTE`): sets are local only;
@@ -1117,6 +1119,13 @@ backup runs the same test first when it is due. The result has its own line in S
 (*Backup set restore test*): failed is critical, skipped is a warning, no passing test for more than
 8 days is overdue. A test that is due and does not pass also turns the nightly backup's status to a
 warning until it passes. Run it by hand with `sudo /opt/webterm/scripts/backup.sh --verify-set`.
+
+**Older app images.** The host scripts give the backup passphrase to their helper containers only
+as a read-only mounted file (under `/run/webterm-backup`), never as an environment variable. An app
+image older than these scripts (3.9.2 or earlier, for instance after `rollback.sh`) cannot read it:
+with the app stopped, `backup.sh` refuses, and `restore.sh` always refuses, before anything is
+stopped or changed. Start the app (a backup then runs inside it), run the scripts that came with
+that image (`scripts/backup.sh.bak` / `restore.sh.bak` after `upgrade.sh`), or upgrade the image.
 
 The timer comes with new installs and is installed by `host-health.sh --install`, which `upgrade.sh`
 runs, so an upgraded host gets it with the upgrade. To install it by hand on an existing host:

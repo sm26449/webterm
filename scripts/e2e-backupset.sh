@@ -272,7 +272,7 @@ if [ -n "$OLD_IMG" ]; then
   docker volume create $VOL3 >/dev/null
   if app_up $APP3 $VOL3 "$OLD_IMG"; then
     if rs $VOL3 $APP3 --verify "$NEWEST"; then no "restore.sh of a set index on the old image"
-    else grep -q 'cannot restore a backup set' "$WORK/last.log" && ok "restore.sh of a set index on the old image → refused" || { no "old image refusal text"; last; }; fi
+    else grep -q 'older than these host scripts' "$WORK/last.log" && ok "restore.sh of a set index on the old image → refused" || { no "old image refusal text"; last; }; fi
     LAYOUT=set WEBTERM_BACKUP_DIR="$WORK/bk-old" WEBTERM_BACKUP_STATE_DIR="$WORK/state-old" bk $VOL3 $APP3
     grep -q 'cannot write backup sets' "$WORK/last.log" && [ -n "$(find "$WORK/bk-old" -name 'webterm-*.wtbk')" ] \
       && ok "backup.sh LAYOUT=set on the old image → one archive, with the reason" || { no "old image backup"; last 6; }

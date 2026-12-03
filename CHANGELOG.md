@@ -27,6 +27,10 @@ back.
   compromised app user cannot turn a root-run backup or restore into a write or read elsewhere.
   The passphrase reaches backup containers as a read-only mounted file, not an environment variable
   (container environments are visible through the Docker socket proxy).
+- With the app stopped, or for any restore, the host scripts now refuse an app image older than
+  themselves (for instance after `rollback.sh`) with the cause and the remedy, instead of failing
+  with "needs WEBTERM_BACKUP_PASSPHRASE": such images cannot read the passphrase file, and the
+  scripts never fall back to putting it in the container environment.
 - The restore-test timer does nothing on installs without backup sets and never overwrites the
   nightly backup's status; the test has its own line in System health (*Backup set restore test*),
   and a failed `restore.sh --verify` is now shown instead of only "last verified N days ago".
