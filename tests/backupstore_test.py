@@ -1391,9 +1391,10 @@ def l5_lock_recheck():
     before = indexes(c)
     objs = set(objects_on_disk(c))
     r = run(c, [4], keep=2, ops=Swap(root_of(c), "fsync:index-dir"))
-    check("lacăt înlocuit după commit → incert, nicio rotație, niciun GC",
-          r.result == "uncertain" and not r.deleted_indexes and r.deleted_objects == 0
-          and set(before) <= set(indexes(c)) and objs <= set(objects_on_disk(c)), (r.result, r.reason, r.deleted_indexes))
+    check("lacăt înlocuit după commit → tot committed; rotație și GC sărite (lock lost), nimic șters (N4)",
+          r.result == "committed" and "lock" in r.retention and "lock" in r.gc
+          and not r.deleted_indexes and r.deleted_objects == 0
+          and set(before) <= set(indexes(c)) and objs <= set(objects_on_disk(c)), (r.result, r.reason, r.retention, r.gc))
     os.unlink(os.path.join(root_of(c), st.LOCK_NAME + ".old"))
 
     class SwapAtStart(Source):

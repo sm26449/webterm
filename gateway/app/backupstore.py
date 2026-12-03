@@ -88,7 +88,8 @@ class Uncertain(Exception):
 
 class LockLost(Refused):
     """The lock file's name no longer points at the inode we hold (L5): another process may hold
-    the 'same' lock. Before the index link a refusal; after it, uncertain; nothing more is deleted."""
+    the 'same' lock. Before the index link a refusal; after the commit the result stays committed
+    with retention and GC skipped ("lock lost"); nothing more is deleted."""
 
 
 # ── punctele de barieră (injecție de erori în teste) ──
@@ -824,10 +825,9 @@ def write_run(root, passphrase, source, *, keep, evidence, verify_state=None, da
                          verify_state=verify_state or VerifyState(), damaged_hint=set(damaged_hint),
                          reserve=reserve, single_files=single_files, now=now, accept_loss=accept_loss)
         except LockLost as e:
-            # înainte de link: refuz; după commit: incert (altcineva poate ține „același” lacăt)
-            if report.result in ("committed", "linking"):
-                report.result = "uncertain"
-            else:
+            # înainte de link: refuz. După commit (N4): indexul e legat și durabil, deci rămâne
+            # committed; doar retenția și GC-ul (sărite, nimic șters) depind de lacăt
+            if report.result != "committed":
                 report.result = "refused"
             report.reason = str(e)
         except Refused as e:
@@ -1329,8 +1329,8 @@ def _verify_lock(st, report):
         if st.lock is not None:
             st.lock.verify()
     except LockLost:
-        report.retention = report.retention if report.retention == "ok" else "held: lock replaced"
-        report.gc = "skipped: lock replaced"
+        report.retention = report.retention if report.retention == "ok" else "skipped: lock lost"
+        report.gc = "skipped: lock lost"
         raise
 
 
