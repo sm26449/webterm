@@ -1602,8 +1602,8 @@ restores unchanged.
 
 Normative design, revision 3 (after the independent review of 2026-11-29 and its re-review of
 `6bd07dd`; dispositions at the end). **Phase 1 (codec) implemented** (`gateway/app/backupset.py`, the chunk
-primitive in `wtbk.py`) and **phase 2 (keyless set store)** (`gateway/app/backupstore.py`), notes at the
-end; phases 3–5 planned for 3.9.x. 3.9.0 ships the single-file
+primitive in `wtbk.py`), **phase 2 (keyless set store)** (`gateway/app/backupstore.py`) and **phase 3
+(gateway side)** (`backup.py`, `ctlsock.py`), notes at the end; phases 4–5 planned for 3.9.x. 3.9.0 ships the single-file
 host archive of §12.10.1, a full copy of the volume every night. Host path only (`scripts/backup.sh`,
 `scripts/restore.sh`, `hostops`). The in-app routes (download, scheduled `.wts`, cloud / SFTP / FTPS
 upload, pre-restore safety copy) and the single-file host archive stay byte for byte as they are.
@@ -2357,6 +2357,81 @@ nights with a known-good index (no doubt, floor never lower); planted unreadable
 and 9·10^11 (seq unchanged, few doubts, small evidence, three normal nights once removed); host health
 at 9·10^11 (one "implausible" doubt); nine lost seqs stored as one range; the evidence size limit; a
 version-1 record with every index lost held for four nights.
+
+#### Implementation notes (phase 3, gateway side)
+
+`gateway/app/backup.py` (the core writer, its verification, the object server, the in-process
+source) and `gateway/app/ctlsock.py` (the socket ops and the client source). Tests:
+`tests/backupset_socket_test.py`; the authenticated fixture for phase 4: `tests/backupset_fixture.py`.
+
+- **Core writer.** `_write_wts_tx(…, layout=SetLayout)` runs the usual snapshot (barrier, VACUUM INTO,
+  pins, verify pass, emit pass). In `_emit_recordings`, a generation of an **included** pair whose
+  descriptor state in the copy is **sealed** is set aside (`SetLayout.add`, with the verify pass's
+  SHA-256) instead of emitted; live and recovered generations, legacy plaintext, the DB, keys and
+  the journal stay members. The manifest is `wts-content-3` = `wts-content-2` + `external` (sorted by
+  gen: `{gen, phys_len, sha256}`) + `set {set_id, run_id, external_count, external_bytes}`. A set
+  core without an erasure journal is refused (content 3 extends content 2). On success the
+  snapshot is **not** released: it is returned to the caller (`spool_set_snapshot`). A
+  `BackupChanged` rebuild resets the layout.
+- **Who accepts `wts-content-3`.** `_parse_content_doc(raw, content3=None)` refuses it unless the
+  caller names a route of `CONTENT3_ROUTES` (`"set-core"` now, `"bundle"` for phase 4); every
+  existing reader keeps the default. On those routes `external` is checked (types, strictly sorted,
+  count / bytes = `set`, Σ < 2^52) and no external gen may also be a member.
+- **`verify_spool(f, layout=…, check=…)`.** The core is verified in full under the MK on the
+  `set-core` route; the authenticated `set` must name the request's set / run and `external` must
+  equal the verify pass's list exactly (gen, phys_len, SHA-256). `check` is the snapshot's
+  deadline, run on every read of the spool.
+- **Object server** (`backup.ExternalServer`, shared by the socket and the in-process source): only
+  gens of the list; offset 0 opens one through `BackupSnapshot._open_gen` (ledger inode check) and
+  closes any other; each gen is opened at most once; every later read starts at the previous end;
+  a request that would pass `phys_len` is **refused, not shortened** (stricter than `snapshot.read`:
+  the client knows the length); total ≤ `external_bytes`; the read that reaches `phys_len` returns
+  its bytes only if their SHA-256 equals the verify pass's, else `changed`. Every 64 KiB chunk runs
+  the snapshot's `check()` (deadline, cancel).
+- **Socket.** `snapshot.start` takes `layout: "set"`, `set_id`, `run_id` (lowercase hex32) all
+  together or none (none = today's request and answer, exactly). The set answer adds `installation`,
+  `external`, `external_bytes`, `external_digest` (SHA-256 of count u32 LE ‖ entries, = the
+  directory's digest) and `deadline_ms` (remaining). `snapshot.objects {snap, after "" | hex32, limit
+  1–256}` → `{items: [[gen, sha256, len]…], more}`; `snapshot.object {snap, gen, offset, length 1 B–1
+  MiB}` → header + data frame. Any refusal of a set request (a rule broken, `changed`, the deadline,
+  an I/O error) drops the spool and its snapshot and closes the connection: the run cannot continue
+  and publishes nothing.
+- **Holder lifetime.** The ready spool record owns the snapshot (`_Spool.snap`); `_free_holder` (open
+  object fd closed, `BackupSnapshot.release`, idempotent) runs from `_drop`, i.e. on
+  `snapshot.release`, disconnect, the janitor's expiry, the deadline, any error, and `stop()`; a
+  worker that finishes after its connection left releases the snapshot it produced (`_orphaned`).
+  While a snapshot is held, the process's backup slot is held too, so another start (set or not)
+  answers `backup.busy`; a ready set spool also counts against `MAX_SPOOLS`. The janitor skips a
+  spool whose read is in flight in a thread (its fds stay open under the `pread`; the deadline stops
+  the read itself).
+- **Deadline.** One immutable deadline = step-1 start + `ctlsock.SET_HOLD_SECS` (=
+  `BACKUP_HOLD_SECS`, 600 s): the verify pass and `verify_spool` (`snap.check`), every request,
+  every frame write (`min(WRITE_SECS, remaining)`) and every object chunk. Past it → `backup.deadline`
+  and everything freed. The 60 s idle gap between requests is today's.
+- **Client source** (`ctlsock.SetSource`, for `backupstore.write_run`): converts hex and `after = ""`
+  to bytes and back, checks every answer's exact shape, and runs every call under the client's
+  socket timeout (`io_timeout`; a silent gateway → `ClientError` → the writer refuses). `release()`
+  sends `snapshot.release` and closes the connection.
+- **In-process source** (`backup.LocalSetSource`, app stopped): the same core spool in a private file
+  of the volume's work directory, the same `verify_spool`, the same `ExternalServer`, the same
+  deadline (`hold_secs`); `release()` frees the snapshot and the work directory.
+- **Not here (phase 5):** the `hostops set-backup` / `set-gc` / `retire-set` / `installation`
+  commands and backup.sh's mounts; the writer runs today only from code and tests.
+
+**Tests** (`tests/backupset_socket_test.py`, 52 checks): the set answer's keys, paging (limit 1) and
+digest, the core (`wts-content-3`, external = directory, `set` = request, no external gen a member,
+the live generation inline), every object byte-identical to its generation file; a request without
+`layout` answered with exactly today's keys; protocol errors on the new keys; one open object,
+sequential offsets, a gap, past `phys_len`, a gen outside the list, lengths 0 and > 1 MiB, limit 257,
+a bad `after`, a gen served twice, another connection's `snap`; slot accounting and release;
+disconnect, idle, janitor expiry (and the in-flight read it skips), the deadline passing inside one
+long read and before a request, a late worker, `changed`; an erase and a recompaction during the run
+(old generations pinned, served whole, retired after release; the next run lists the v2 ones); a
+live generation inline, then external once sealed; three nights of `backupstore.write_run` through
+the socket (new objects only for the new recording, then full reuse) and `verify_set`; a gateway
+silent past the client's socket timeout → refused; who accepts `wts-content-3`; two in-process runs
+with no live Store and the in-process deadline; the bundle fixture (content 3 authenticated, its WTS1
+the index's `wts-content-3`, objects in directory order, `index_unpacked_len`).
 
 #### Review dispositions
 
