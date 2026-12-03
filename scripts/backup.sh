@@ -101,6 +101,23 @@ BK_REASON="" BK_ARCHIVE="" BK_ENCRYPTED=false BK_OFFHOST=none BK_TMP="" BK_LAYOU
 # (scris de verify_set; aici doar refuzurile lui de dinainte); --set-gc / --retire-set nu scriu nimic
 BK_RECORDED=0
 PASSDIR="" PASS_ARGS=()
+# L-d (verificarea fazei 5): fișierul parolei stă sub /run/webterm-backup (tmpfs: nu ajunge pe disc),
+# director al root-ului, 0700, creat dacă lipsește, refuzat dacă e symlink sau al altcuiva; intrările
+# p.<pid>.* ale unor rulări moarte (kill -9) sunt șterse la pornire
+RUN_DIR="${WEBTERM_BACKUP_RUN_DIR:-/run/webterm-backup}"
+pass_dir() {   # pass_dir → PASSDIR: a fresh private directory under RUN_DIR (1 when RUN_DIR is unsafe)
+  local d pid
+  if [ ! -e "$RUN_DIR" ] && [ ! -L "$RUN_DIR" ]; then mkdir -m 700 -- "$RUN_DIR" || return 1; fi
+  { [ -d "$RUN_DIR" ] && [ ! -L "$RUN_DIR" ] && [ -O "$RUN_DIR" ]; } || return 1
+  chmod 700 -- "$RUN_DIR" || return 1
+  for d in "$RUN_DIR"/p.*; do
+    [ -e "$d" ] || [ -L "$d" ] || continue
+    pid=${d##*/p.}; pid=${pid%%.*}
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    kill -0 "$pid" 2>/dev/null || rm -rf -- "$d"
+  done
+  PASSDIR=$(mktemp -d "$RUN_DIR/p.$$.XXXXXXXX")
+}
 # shellcheck disable=SC2329  # invoked through the EXIT trap
 _bk_status() {
   local rc=$? st=ok msg
@@ -746,7 +763,8 @@ case "$VOLKIND" in
     # M4 (review faza 5): parola NU intră în `docker run -e` (Config.Env e vizibil prin dockerproxy):
     # un fișier 0444 într-un director 0700 al root-ului, montat read-only, șters la ieșire. `docker exec`
     # (app-ul pornit) o primește în continuare prin -e: mediul unui exec nu e în Config.Env.
-    PASSDIR=$(mktemp -d) || bk_refuse "cannot create a private directory" "REFUSING: mktemp -d failed."
+    pass_dir || bk_refuse "the passphrase directory is not safe" \
+      "REFUSING: $RUN_DIR must be a directory owned by root (not a symlink) — nothing was written."
     (umask 077; printf '%s' "$WEBTERM_BACKUP_PASSPHRASE" >"$PASSDIR/p") \
       || bk_refuse "cannot write the passphrase file" "REFUSING: cannot write $PASSDIR/p."
     chmod 444 -- "$PASSDIR/p"

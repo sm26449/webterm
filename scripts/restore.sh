@@ -120,8 +120,28 @@ cleanup() {
     fi
   fi
   [ -z "${PRIV:-}" ] || rm -rf "$PRIV"
+  [ -z "${PASSDIR:-}" ] || rm -rf "$PASSDIR"
 }
 trap cleanup EXIT
+PASSDIR=""
+# L-d (verificarea fazei 5): fișierul parolei stă sub /run/webterm-backup (tmpfs: nu ajunge pe disc),
+# director al root-ului, 0700, creat dacă lipsește, refuzat dacă e symlink sau al altcuiva; intrările
+# p.<pid>.* ale unor rulări moarte (kill -9) sunt șterse la pornire
+RUN_DIR="${WEBTERM_BACKUP_RUN_DIR:-/run/webterm-backup}"
+pass_dir() {   # pass_dir → PASSDIR: a fresh private directory under RUN_DIR (1 when RUN_DIR is unsafe)
+  local d pid
+  if [ ! -e "$RUN_DIR" ] && [ ! -L "$RUN_DIR" ]; then mkdir -m 700 -- "$RUN_DIR" || return 1; fi
+  { [ -d "$RUN_DIR" ] && [ ! -L "$RUN_DIR" ] && [ -O "$RUN_DIR" ]; } || return 1
+  chmod 700 -- "$RUN_DIR" || return 1
+  for d in "$RUN_DIR"/p.*; do
+    [ -e "$d" ] || [ -L "$d" ] || continue
+    pid=${d##*/p.}; pid=${pid%%.*}
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    kill -0 "$pid" 2>/dev/null || rm -rf -- "$d"
+  done
+  PASSDIR=$(mktemp -d "$RUN_DIR/p.$$.XXXXXXXX")
+}
+
 
 # ── 1. copia privată, fixată (M5) ────────────────────────────────────────────
 # Tot ce urmează citeşte ACEASTĂ copie (0600 într-un director 0700), iar digestul ei se verifică
@@ -131,12 +151,13 @@ PRIV=$(mktemp -d)
 chmod 700 "$PRIV"
 PINNED="$PRIV/archive"
 # M4 (review faza 5): parola ajunge în containerele `docker run` ca fișier montat read-only, nu prin -e
-# (Config.Env e vizibil prin dockerproxy); 0444 în PRIV (0700, al root-ului), șters cu PRIV
+# (Config.Env e vizibil prin dockerproxy); 0444 sub /run/webterm-backup (L-d), șters la ieșire
 PASS_ARGS=()
 if [ -n "${WEBTERM_BACKUP_PASSPHRASE:-}" ]; then
-  printf '%s' "$WEBTERM_BACKUP_PASSPHRASE" >"$PRIV/pass" && chmod 444 -- "$PRIV/pass" \
+  pass_dir || { echo "REFUSING: $RUN_DIR must be a directory owned by root (not a symlink) — nothing was changed." >&2; exit 1; }
+  printf '%s' "$WEBTERM_BACKUP_PASSPHRASE" >"$PASSDIR/p" && chmod 444 -- "$PASSDIR/p" \
     || { echo "REFUSING: cannot write the passphrase file — nothing was changed." >&2; exit 1; }
-  PASS_ARGS=(-v "$PRIV/pass:/run/webterm-backup-pass:ro" -e WEBTERM_BACKUP_PASSPHRASE_FILE=/run/webterm-backup-pass)
+  PASS_ARGS=(-v "$PASSDIR/p:/run/webterm-backup-pass:ro" -e WEBTERM_BACKUP_PASSPHRASE_FILE=/run/webterm-backup-pass)
 fi
 if [ "$SET_ROUTE" = 0 ]; then
 # copia privată are mărimea arhivei (o arhivă host 3.8 poate avea zeci de GB): refuz devreme, cu

@@ -346,7 +346,9 @@ class Env:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("WEBTERM_", "WT_"))}
         env.update({"PATH": os.path.join(self.fake, "bin") + ":" + os.environ["PATH"],
                     "FAKE_DIR": self.fake, "FAKE_GATEWAY": GATEWAY,
-                    "WEBTERM_BACKUP_DIR": self.out, "WEBTERM_UID": "%d:%d" % (os.getuid(), os.getgid())})
+                    "WEBTERM_BACKUP_DIR": self.out, "WEBTERM_UID": "%d:%d" % (os.getuid(), os.getgid()),
+                    # L-d: fișierul parolei sub un director de test, nu sub /run/webterm-backup al mașinii
+                    "WEBTERM_BACKUP_RUN_DIR": os.path.join(self.base, "run")})
         env.update(extra or {})
         return env
 
@@ -2339,10 +2341,46 @@ def test_lc(e):
                   and "set-backup" not in e.calls() and not os.path.exists(os.path.join(out, "sets")), o[-300:])
 
 
+def test_ld(e):
+    """Verification of phase 5, L-d: the passphrase file lives under the root-owned run directory
+    (/run/webterm-backup: tmpfs), created 0700 when missing, refused when it is a symlink or someone
+    else's; entries of dead runs are swept at start."""
+    print("── phase-5 verification, L-d: the passphrase file under /run/webterm-backup")
+    kf = e.key_file("ld.key")
+    protected_volume(e, "ldv", kf)
+    e.app("ldv", ["WEBTERM_MASTER_KEY_FILE=" + kf], running=False)
+    run_dir = os.path.join(e.base, "ld-run")
+    X = dict(PE, WEBTERM_BACKUP_RUN_DIR=run_dir)
+    rc, o = backup_run(e, "ldv", X)
+    calls = e.calls()
+    check("L-d: created 0700 when missing; the file was mounted from it and removed after",
+          rc == 0 and stat.S_IMODE(os.stat(run_dir).st_mode) == 0o700 and ("-v %s/p." % run_dir) in calls
+          and os.listdir(run_dir) == [], (o[-200:], os.listdir(run_dir)))
+    os.makedirs(os.path.join(run_dir, "p.999999999.stale"))
+    open(os.path.join(run_dir, "p.999999999.stale", "p"), "w").write("old secret")
+    os.makedirs(os.path.join(run_dir, "p.%d.live" % os.getpid()))
+    rc, o = backup_run(e, "ldv", X)
+    check("L-d: a dead run's entry is swept; a live process's entry is kept",
+          rc == 0 and sorted(os.listdir(run_dir)) == ["p.%d.live" % os.getpid()], os.listdir(run_dir))
+    shutil.rmtree(run_dir)
+    os.symlink(os.path.join(e.base, "elsewhere-run"), run_dir)
+    os.makedirs(os.path.join(e.base, "elsewhere-run"))
+    rc, o = backup_run(e, "ldv", X)
+    check("L-d: the run directory is a symlink → refused, nothing written there",
+          rc != 0 and "must be a directory owned by root" in o and os.listdir(os.path.join(e.base, "elsewhere-run")) == [],
+          o[-300:])
+    rc, o = restore(e, os.path.join(e.base, "nope.wtbk"), "ldv", X)
+    open(os.path.join(e.base, "ld.wtbk"), "wb").write(b"WTBK2" + b"\0" * 40)
+    rc, o = restore(e, os.path.join(e.base, "ld.wtbk"), "ldv", X, args=("--verify",))
+    check("L-d: restore.sh refuses the symlinked run directory too", rc != 0 and "must be a directory owned by root" in o,
+          o[-300:])
+    os.unlink(run_dir)
+
+
 # suita trecuse de 420 s (termenul per-suită din run-tests.sh) după testele de seturi: partea de
 # seturi rulează din host_backup_sets_test.py, cu acelaşi Env şi aceleaşi ajutoare
 SET_TESTS = ("test_sets", "test_h1", "test_h2", "test_m1r", "test_m2r", "test_m3r", "test_m4r",
-             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc")
+             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_ld")
 
 
 def main(only_sets=False):
@@ -2360,7 +2398,7 @@ def main(only_sets=False):
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_ld):
             if (t.__name__ in SET_TESTS) != only_sets:
                 continue
             if not want or t.__name__ in want:
