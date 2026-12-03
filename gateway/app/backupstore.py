@@ -1375,7 +1375,11 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
             # ștergeri: un crash la mijloc lasă indexuri vechi sub podea, niciodată un gol deasupra ei
             # A: podeaua nu coboară niciodată; fereastra din care se calculează exclude known-good-ul și
             # indexurile de sub podeaua veche (un KEEP mărit nu „redescoperă” ce s-a rotit legitim)
-            win = [i for i in ordered if i is not kg and (floor is None or i.seq >= floor)][-keep:]
+            # Faza 5 (e2e real): known-good-ul DIN fereastră face parte din ea — exclus, fereastra aluneca
+            # un index mai jos decât `kept` și podeaua numea un index pe care rotația îl ștergea chiar
+            # acum → la noaptea următoare „index lipsă” fixat. Un known-good din afara ferestrei are un
+            # seq mai mic decât ea, deci nu intră oricum în ultimele KEEP
+            win = [i for i in ordered if floor is None or i.seq >= floor][-keep:]
             new_floor = max(floor or 0, win[0].seq) if win else floor
             if new_floor is not None and new_floor != floor:
                 evidence.set_state(report.set_id, floor=new_floor, lost=set(q for q in known_lost if q >= new_floor),

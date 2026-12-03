@@ -1609,6 +1609,20 @@ def a_floor_monotone():
               (res, floors))
 
 
+def a_floor_kg_in_window():
+    print("known-good-ul în fereastra KEEP (trecerea săptămânală îl mută pe cel mai nou): podeaua = fereastra (faza 5)")
+    c = fresh()
+    vs = None
+    res = []
+    for k in range(6):
+        r = run(c, [1, 2 + k], keep=2, verify_state=vs)
+        res.append((r.seq, r.result, r.doubts[:2], r.retention, ev(c).state(r.set_id)[0]))
+        vs = st.VerifyState(ok=True, when=time.time(), known_good=(r.seq, r.run_id))
+    left = sorted(bs.parse_index_name(n)[0] for n in indexes(c))
+    check("6 nopți, KEEP=2, known-good = cel mai nou index → fără îndoieli; podeaua = cel mai vechi index rămas",
+          all(x[1] == "committed" and not x[2] and x[3] == "ok" for x in res) and res[-1][4] == left[0], (res, left))
+
+
 def b_bounded_seqs():
     print("intervalul de seq mărginit; un nume ilizibil nu mută seq-ul (round 2, B)")
     for q in (200000, 900000000000):
@@ -1700,7 +1714,7 @@ def c_v1_loss_persists():
 
 
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs, n5_window_needs_name, a_floor_monotone, b_bounded_seqs, c_v1_loss_persists]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many, l2_retire_recent, l3_set_gc_moves_indexes, l4_memory, l5_lock_recheck, l6_contract, n1_durable_loss, n2_known_good_nights, l2_force_flags, l4_move_no_dirs, n5_window_needs_name, a_floor_monotone, a_floor_kg_in_window, b_bounded_seqs, c_v1_loss_persists]
 
 
 def main():
