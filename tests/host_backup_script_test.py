@@ -2302,10 +2302,47 @@ def test_lb(e):
         e.put("docker_api", None)
 
 
+def test_lc(e):
+    """Verification of phase 5, L-c: $OUT / $STATE_DIR are refused when an ancestor of their real path
+    is someone else's, or writable by group/others without the sticky bit."""
+    print("── phase-5 verification, L-c: safe ancestors")
+    kf = e.key_file("lc.key")
+    set_volume(e, "lcv", kf)
+    e.app("lcv", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+    base = os.path.join(e.base, "lc")
+    os.makedirs(base, 0o700)
+    open_anc = os.path.join(base, "open")
+    os.makedirs(open_anc)
+    os.chmod(open_anc, 0o777)
+    sticky = os.path.join(base, "sticky")
+    os.makedirs(sticky)
+    os.chmod(sticky, 0o1777)
+    cases = [("an ancestor of the backup dir is world-writable (no sticky)", os.path.join(open_anc, "out"),
+              os.path.join(base, "st1"), False),
+             ("an ancestor of the state dir is world-writable (no sticky)", os.path.join(base, "out2"),
+              os.path.join(open_anc, "st"), False),
+             ("a sticky world-writable ancestor (like /tmp) is fine", os.path.join(sticky, "out3"),
+              os.path.join(base, "st3"), True)]
+    if os.geteuid() == 0:
+        other = os.path.join(base, "other")
+        os.makedirs(other, 0o755)
+        os.chown(other, 12345, 12345)
+        cases.append(("an ancestor owned by another uid", os.path.join(other, "out"), os.path.join(base, "st4"), False))
+    for what, out, st, ok_ in cases:
+        rc, o = e.run("backup.sh", extra={"WEBTERM_VOLUME": "lcv", "WEBTERM_BACKUP_PASSPHRASE": PASS,
+                                          "WEBTERM_BACKUP_DIR": out, "WEBTERM_BACKUP_STATE_DIR": st,
+                                          "WEBTERM_BACKUP_LAYOUT": "set"})
+        if ok_:
+            check("L-c: %s → the set run proceeds" % what, rc == 0 and "backup set: committed" in o, o[-300:])
+        else:
+            check("L-c: %s → refused, nothing written" % what, rc != 0 and "REFUSING" in o
+                  and "set-backup" not in e.calls() and not os.path.exists(os.path.join(out, "sets")), o[-300:])
+
+
 # suita trecuse de 420 s (termenul per-suită din run-tests.sh) după testele de seturi: partea de
 # seturi rulează din host_backup_sets_test.py, cu acelaşi Env şi aceleaşi ajutoare
 SET_TESTS = ("test_sets", "test_h1", "test_h2", "test_m1r", "test_m2r", "test_m3r", "test_m4r",
-             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb")
+             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc")
 
 
 def main(only_sets=False):
@@ -2323,7 +2360,7 @@ def main(only_sets=False):
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc):
             if (t.__name__ in SET_TESTS) != only_sets:
                 continue
             if not want or t.__name__ in want:

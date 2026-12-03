@@ -471,8 +471,25 @@ keyless() {   # keyless ro|rw ARGS…: app image, service user, no network, no k
     "$APP_IMG" -m app.hostops "$@"
 }
 KL_EXTRA=()
+safe_ancestors() {   # safe_ancestors PATH: every existing ancestor of its real path is ours (root) and
+  # not writable by group/others unless sticky (L-c, verificarea fazei 5: altfel cine scrie într-un
+  # strămoș poate înlocui calea între verificare și folosire)
+  local p cur="" part st u a me parts
+  me=$(id -u)
+  p=$(realpath -m -- "$1") || return 1
+  IFS=/ read -ra parts <<<"${p%/*}"
+  for part in "${parts[@]}"; do
+    cur="${cur%/}/$part"
+    [ -e "$cur" ] || break
+    st=$(stat -L -c '%u %a' -- "$cur") || return 1
+    u=${st% *} a=$((8#${st#* }))
+    [ "$u" = 0 ] || [ "$u" = "$me" ] || return 1
+    if [ $((a & 8#022)) != 0 ] && [ $((a & 8#1000)) = 0 ]; then return 1; fi
+  done
+}
 root_dir() {   # root_dir PATH: a directory of ours (root), not a symlink; created 0700 when absent
   [ -L "$1" ] && return 1
+  safe_ancestors "$1" || return 1
   [ -d "$1" ] || { mkdir -p -- "$1" && chmod 700 -- "$1"; } || return 1
   [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]
 }
