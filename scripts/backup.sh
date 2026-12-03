@@ -94,10 +94,12 @@ BK_REASON="" BK_ARCHIVE="" BK_ENCRYPTED=false BK_OFFHOST=none BK_TMP="" BK_LAYOU
 # H1: doar rularea de backup scrie înregistrarea `backup`; restore test-ul setului are `backup-verify`
 # (scris de verify_set; aici doar refuzurile lui de dinainte); --set-gc / --retire-set nu scriu nimic
 BK_RECORDED=0
+PASSDIR="" PASS_ARGS=()
 # shellcheck disable=SC2329  # invoked through the EXIT trap
 _bk_status() {
   local rc=$? st=ok msg
   [ -z "${BK_TMP:-}" ] || rm -f "$BK_TMP"      # o arhivă neverificată nu rămâne niciodată
+  [ -z "${PASSDIR:-}" ] || rm -rf -- "$PASSDIR"
   [ -x "$BK_SELF_DIR/host-health.sh" ] || return 0
   if [ "$OP" != backup ]; then
     if [ "$OP" = verify-set ] && [ "$rc" != 0 ] && [ "$BK_RECORDED" = 0 ]; then
@@ -391,7 +393,7 @@ hostops() {   # hostops live|ro|rw ARGS…
   fi
   local ro=""; [ "$mode" = ro ] && ro=":ro"
   docker run --rm -i --network none --user "$OWNER" --entrypoint python3 \
-    -v "$VOLUME:/data$ro" "${KEY_ARGS[@]}" -e WEBTERM_BACKUP_PASSPHRASE "$APP_IMG" -m app.hostops "$@"
+    -v "$VOLUME:/data$ro" "${KEY_ARGS[@]}" "${PASS_ARGS[@]}" "$APP_IMG" -m app.hostops "$@"
 }
 bk_refuse() {   # bk_refuse REASON MESSAGE…
   BK_REASON="$1"; shift
@@ -415,7 +417,7 @@ ctl_mount() {   # → CTL_ARGS: only DATA_DIR/.ctl, read-only; 1 when it cannot 
 keyless() {   # keyless ro|rw ARGS…: app image, service user, no network, no key, no data volume
   local ro=""; [ "$1" = ro ] && ro=":ro"; shift
   docker run --rm -i --network none --user "$OWNER" --entrypoint python3 \
-    -v "$SET_ROOT:/backup$ro" -v "$STATE_W:/state" "${KL_EXTRA[@]}" -e WEBTERM_BACKUP_PASSPHRASE \
+    -v "$SET_ROOT:/backup$ro" -v "$STATE_W:/state" "${KL_EXTRA[@]}" "${PASS_ARGS[@]}" \
     "$APP_IMG" -m app.hostops "$@"
 }
 KL_EXTRA=()
@@ -579,7 +581,7 @@ set_mode() {   # the set operations; never returns
     rc=0; out=$(KL_EXTRA=("${CTL_ARGS[@]}"); keyless rw set-backup --root /backup --state /state --keep "$KEEP" --live 2>&1) || rc=$?
   else
     rc=0; out=$(docker run --rm -i --network none --user "$OWNER" --entrypoint python3 \
-      -v "$VOLUME:/data" "${KEY_ARGS[@]}" -v "$SET_ROOT:/backup" -v "$STATE_W:/state" -e WEBTERM_BACKUP_PASSPHRASE \
+      -v "$VOLUME:/data" "${KEY_ARGS[@]}" -v "$SET_ROOT:/backup" -v "$STATE_W:/state" "${PASS_ARGS[@]}" \
       "$APP_IMG" -m app.hostops set-backup --root /backup --state /state --keep "$KEEP" 2>&1) || rc=$?
   fi
   printf '%s\n' "$out" | grep -v '^report: ' || true
@@ -658,6 +660,14 @@ case "$VOLKIND" in
       "REFUSING: the data volume is protected (keys.wtk): its backup is always encrypted with" \
       "          WEBTERM_BACKUP_PASSPHRASE (and needs the master key to restore). Set it in" \
       "          /etc/default/webterm-backup and run this again."
+    # M4 (review faza 5): parola NU intră în `docker run -e` (Config.Env e vizibil prin dockerproxy):
+    # un fișier 0444 într-un director 0700 al root-ului, montat read-only, șters la ieșire. `docker exec`
+    # (app-ul pornit) o primește în continuare prin -e: mediul unui exec nu e în Config.Env.
+    PASSDIR=$(mktemp -d) || bk_refuse "cannot create a private directory" "REFUSING: mktemp -d failed."
+    (umask 077; printf '%s' "$WEBTERM_BACKUP_PASSPHRASE" >"$PASSDIR/p") \
+      || bk_refuse "cannot write the passphrase file" "REFUSING: cannot write $PASSDIR/p."
+    chmod 444 -- "$PASSDIR/p"
+    PASS_ARGS=(-v "$PASSDIR/p:/run/webterm-backup-pass:ro" -e WEBTERM_BACKUP_PASSPHRASE_FILE=/run/webterm-backup-pass)
     APP_ERR=""
     find_app || bk_refuse "cannot identify the app container" "REFUSING: cannot identify the app container of '$VOLUME' ($APP_ERR)."
     [ -n "$APP_CID" ] || bk_refuse "no app container uses the data volume" \

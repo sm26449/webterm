@@ -127,6 +127,14 @@ umask 077
 PRIV=$(mktemp -d)
 chmod 700 "$PRIV"
 PINNED="$PRIV/archive"
+# M4 (review faza 5): parola ajunge în containerele `docker run` ca fișier montat read-only, nu prin -e
+# (Config.Env e vizibil prin dockerproxy); 0444 în PRIV (0700, al root-ului), șters cu PRIV
+PASS_ARGS=()
+if [ -n "${WEBTERM_BACKUP_PASSPHRASE:-}" ]; then
+  printf '%s' "$WEBTERM_BACKUP_PASSPHRASE" >"$PRIV/pass" && chmod 444 -- "$PRIV/pass" \
+    || { echo "REFUSING: cannot write the passphrase file — nothing was changed." >&2; exit 1; }
+  PASS_ARGS=(-v "$PRIV/pass:/run/webterm-backup-pass:ro" -e WEBTERM_BACKUP_PASSPHRASE_FILE=/run/webterm-backup-pass)
+fi
 if [ "$SET_ROUTE" = 0 ]; then
 # copia privată are mărimea arhivei (o arhivă host 3.8 poate avea zeci de GB): refuz devreme, cu
 # indicaţia TMPDIR, în loc de un ENOSPC la jumătatea copiei
@@ -240,7 +248,7 @@ hostops() {
   fi
   local ro=""; [ "$mode" = ro ] && ro=":ro"
   docker run --rm -i --network none --user "$OWNER" --entrypoint python3 \
-    -v "$VOLUME:/data$ro" "${KEY_ARGS[@]}" -e WEBTERM_BACKUP_PASSPHRASE "$APP_IMG" -m app.hostops "$@"
+    -v "$VOLUME:/data$ro" "${KEY_ARGS[@]}" "${PASS_ARGS[@]}" "$APP_IMG" -m app.hostops "$@"
 }
 
 app_running() {
@@ -302,7 +310,7 @@ if [ "$SET_ROUTE" = 1 ]; then
     || refuse "REFUSING: cannot prepare the builder's directory — nothing was changed."
   rc=0
   BOUT=$(docker run --rm --network none --user "$OWNER" --entrypoint python3 \
-    -v "$SET_ROOT:/backup:ro" -v "$PRIV/w:/out" -e WEBTERM_BACKUP_PASSPHRASE "$APP_IMG" \
+    -v "$SET_ROOT:/backup:ro" -v "$PRIV/w:/out" "${PASS_ARGS[@]}" "$APP_IMG" \
     -m app.hostops set-bundle --root /backup --set "$SET_NAME" --index "$SET_INDEX" --out /out "${UNLOCKED[@]}" 2>&1) || rc=$?
   [ "$rc" = 0 ] || refuse "$(printf '%s' "$BOUT" | tail -n3)" \
     "REFUSING: the bundle of '$SRC_NAME' could not be built — nothing was changed."

@@ -210,6 +210,9 @@ while i < len(a):
 image, rest = a[i], a[i + 1:]
 if entry != "python3":
     sys.exit(0)
+for k in list(env):
+    if env[k] in MOUNTS:            # M4: o cale din container în mediu (fișierul parolei) → calea pe host
+        env[k] = MOUNTS[env[k]]
 for k, x in enumerate(rest):
     for dst in sorted(MOUNTS, key=len, reverse=True):
         if dst != "/data" and (x == dst or x.startswith(dst + "/")):
@@ -2033,6 +2036,42 @@ def test_m3r(e):
               and not os.path.exists(os.path.join(out, "sets")), o[-300:])
 
 
+def test_m4r(e):
+    """Review phase 5, M4: no `docker run` gets the passphrase as -e (Config.Env is readable through the
+    docker socket proxy); it is a read-only mounted 0444 file in a root-only directory, removed after."""
+    print("── review phase 5, M4: the passphrase never in a container's Config.Env")
+    import re as _re
+    kf = e.key_file("m4r.key")
+    set_volume(e, "m4rv", kf)
+    e.app("m4rv", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+    base = os.path.join(e.base, "m4r")
+    out, state = os.path.join(base, "out"), os.path.join(base, "state")
+    X = {"WEBTERM_VOLUME": "m4rv", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": out,
+         "WEBTERM_BACKUP_STATE_DIR": state}
+    allcalls = ""
+    rc1, o1 = e.run("backup.sh", extra=X)
+    allcalls += e.calls()
+    rc2, o2 = e.run("backup.sh", extra=dict(X, WEBTERM_BACKUP_LAYOUT="set"))
+    allcalls += e.calls()
+    rc3, o3 = e.run("backup.sh", "--verify-set", extra=dict(X, WEBTERM_BACKUP_LAYOUT="set"))
+    allcalls += e.calls()
+    single = os.path.join(out, _singles(out)[0])
+    rc4, o4 = restore(e, single, "m4rv", PE, args=("--verify",))
+    allcalls += e.calls()
+    idx = os.path.join(out, "sets", _sets(out)[0], _indexes(out)[0])
+    rc5, o5 = restore(e, idx, "m4rv", PE, args=("--verify",))
+    allcalls += e.calls()
+    runs = [c for c in allcalls.splitlines() if c.startswith("run ")]
+    leaked = [c for c in runs if _re.search(r"-e WEBTERM_BACKUP_PASSPHRASE(=| |$)", c) or PASS in c]
+    srcs = set(_re.findall(r"-v (\S+):/run/webterm-backup-pass:ro", allcalls))
+    check("M4: single + set backup, verify-set, two restore tests: all pass",
+          (rc1, rc2, rc3, rc4, rc5) == (0, 0, 0, 0, 0), (o2[-200:], o3[-200:], o4[-200:], o5[-200:]))
+    check("M4: no `docker run` carries the passphrase in its environment or argv", runs and not leaked,
+          leaked[:2])
+    check("M4: …it came as the read-only file, and each run removed it", srcs
+          and not any(os.path.exists(x) for x in srcs), srcs)
+
+
 def main():
     global FOREIGN_DB
     FOREIGN_DB = _foreign_db()
@@ -2048,7 +2087,7 @@ def main():
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r):
             if not want or t.__name__ in want:
                 t(e)
     finally:

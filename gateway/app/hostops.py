@@ -271,8 +271,29 @@ def _mib(n):
     return "%d MiB" % (n >> 20)
 
 
+ENV_PASSPHRASE_FILE = ENV_PASSPHRASE + "_FILE"
+PASSPHRASE_FILE_MAX = 4096
+
+
 def _passphrase():
     p = os.environ.get(ENV_PASSPHRASE, "")
+    f = os.environ.get(ENV_PASSPHRASE_FILE, "")
+    if not p and f:
+        # M4 (review faza 5): scripturile host nu mai dau parola în `docker run -e` (Config.Env se vede prin
+        # dockerproxy); o montează read-only ca fișier. Fișier obișnuit, fără symlink, mărginit.
+        try:
+            fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError as e:
+            raise Refused("cannot open %s (%s)" % (ENV_PASSPHRASE_FILE, e.strerror)) from None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Refused("%s is not a regular file" % ENV_PASSPHRASE_FILE)
+            raw = os.read(fd, PASSPHRASE_FILE_MAX + 1)
+        finally:
+            os.close(fd)
+        if len(raw) > PASSPHRASE_FILE_MAX:
+            raise Refused("%s is too large" % ENV_PASSPHRASE_FILE)
+        p = raw.decode("utf-8", "strict") if raw else ""
     if not p:
         raise Refused("an encrypted archive (.wtbk) needs %s" % ENV_PASSPHRASE)
     return p
