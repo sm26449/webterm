@@ -4502,6 +4502,9 @@ class BackupSnapshot:
 
     # -- budgets / cancel --
     def check(self):
+        if self._released:
+            # L1: după release nimic nu mai citește din acest snapshot (pin-uri și fd-uri date înapoi)
+            raise BackupBusy("busy", "the snapshot was released")
         if self.cancel is not None and self.cancel.is_set():
             raise BackupBusy("busy", "the backup was cancelled")
         if time.monotonic() - self.started > self.hold_secs:

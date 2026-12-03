@@ -111,6 +111,7 @@ class _Spool:
     entries: list = None                # [(gen, sha, len)] sortat, pentru paginare
     gens: list = None                   # gen-urile lui `entries`, calculate o dată (M2)
     busy: bool = False                  # o citire în thread: janitor-ul nu închide fd-urile de sub ea
+    drop_pending: bool = False          # stop() a cerut închiderea în timpul unei citiri: la sfârșitul ei
 
 
 @dataclass
@@ -261,6 +262,11 @@ async def stop() -> None:
     if _s.inflight is not None:
         _s.inflight.set()
     for sp in list(_s.spools.values()):
+        if sp.busy:
+            # L1: o citire e în curs într-un thread: fd-urile nu se închid de sub ea; se eliberează
+            # la sfârșitul ei (_busy_done)
+            sp.drop_pending = True
+            continue
         _drop(sp)
     if _s.ctl_fd is not None:
         with contextlib.suppress(OSError):
@@ -282,11 +288,21 @@ def _unlink_spool(name):
 
 
 def _drop(sp):
+    """Idempotent (L1): the fd is closed once; a second call never closes a number reused since."""
     _s.spools.pop(sp.name, None)
     _free_holder(sp)
-    with contextlib.suppress(OSError):
-        os.close(sp.fd)
-    _unlink_spool(sp.name)
+    fd, sp.fd = sp.fd, None
+    if fd is not None and fd >= 0:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        _unlink_spool(sp.name)
+
+
+def _busy_done(sp):
+    """End of a read in a thread: a drop stop() deferred meanwhile happens now."""
+    sp.busy = False
+    if sp.drop_pending:
+        _drop(sp)
 
 
 def _free_holder(sp):
@@ -525,6 +541,9 @@ async def _handle(reader, writer):
     finally:
         _s.conns.discard(conn)
         for sp in [x for x in _s.spools.values() if x.conn is conn]:
+            if sp.busy:                         # conexiunea a căzut în timpul unei citiri (L1)
+                sp.drop_pending = True
+                continue
             _drop(sp)
         with contextlib.suppress(Exception):
             writer.close()
@@ -711,7 +730,7 @@ async def _op_read(req, writer, conn, peer):
     try:
         data = await asyncio.to_thread(os.pread, sp.fd, n, off)
     finally:
-        sp.busy = False
+        _busy_done(sp)
     if len(data) != n:
         _drop(sp)
         await _send(writer, {"ok": False, "id": rid, "code": "backup.failed"})
@@ -785,7 +804,7 @@ async def _op_object(req, writer, conn, peer):
         await _send(writer, {"ok": False, "id": rid, "code": "backup.changed", "error": "changed"})
         return False
     finally:
-        sp.busy = False
+        _busy_done(sp)
     sp.last_read = _s.clock()
     await _send(writer, {"ok": True, "id": rid, "gen": gen, "offset": off, "length": len(data)}, sp=sp)
     await _send(writer, raw=data, sp=sp)

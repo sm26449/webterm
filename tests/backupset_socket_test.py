@@ -9,6 +9,7 @@ termenul unic; sursa în proces (app oprit); scriitorul fără chei (backupstore
 și în proces; fixture-ul autentificat `wts-content-3` / bundle pentru faza 4.
 Directoare temporare; fără rețea, fără Docker."""
 import asyncio
+import contextlib
 import hashlib
 import io
 import json
@@ -793,6 +794,56 @@ def g_scale():
           (time.perf_counter() - t) < 0.05, time.perf_counter() - t)
 
 
+async def g_l1(st, hk, path):
+    print("== _drop idempotent, stop() defers a busy spool, check() after release ==")
+    s = await asyncio.to_thread(raw_conn, path)
+    await asyncio.to_thread(send, s, set_start())
+    a = await asyncio.to_thread(recv, s)
+    sp = ctlsock._s.spools[a["snap"]]
+    snap = sp.snap
+    ctlsock._drop(sp)
+    other = os.open(os.devnull, os.O_RDONLY)        # refolosește (probabil) numărul fd-ului închis
+    try:
+        ctlsock._drop(sp)
+        still = True
+        try:
+            os.fstat(other)
+        except OSError:
+            still = False
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(other)
+    s.close()
+    check("_drop twice: the second is a no-op (an fd number reused meanwhile is not closed)", still)
+    try:
+        snap.check()
+        after = "no error"
+    except ts.BackupBusy:
+        after = "BackupBusy"
+    check("BackupSnapshot.check() after release → BackupBusy", after == "BackupBusy", after)
+    await wait_for(lambda: spool_files() == [] and slot_free())
+    # stop() cu o citire în curs: spool-ul nu se închide de sub ea; se eliberează când citirea se termină
+    s = await asyncio.to_thread(raw_conn, path)
+    await asyncio.to_thread(send, s, set_start())
+    a = await asyncio.to_thread(recv, s)
+    sp = ctlsock._s.spools[a["snap"]]
+    sp.busy = True
+    fd = sp.fd
+    await ctlsock.stop()
+    open_during = True
+    try:
+        os.fstat(fd)
+    except OSError:
+        open_during = False
+    held = not slot_free()
+    ctlsock._busy_done(sp)
+    freed = await wait_for(lambda: slot_free())
+    s.close()
+    ok = await ctlsock.start()
+    check("stop() with a read in flight: the spool's fd and snapshot stay until the read ends, then freed",
+          open_during and held and freed and ok, (open_during, held, freed))
+
+
 async def g_local(hk, root):
     print("== the in-process source (app stopped) ==")
     ev = bstore.Evidence(os.path.join(BASE, "health-local.json"))
@@ -868,6 +919,8 @@ async def main():
         await g_concurrent(st, hk, path)
         await g_recompact(st, hk, path)
         await g_store(st, hk, path, root)
+        await g_l1(st, hk, path)
+        path = ctlsock.socket_path()
         g_parse()
         g_scale()
     finally:
