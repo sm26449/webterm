@@ -735,7 +735,9 @@ class BundleReader:
     the route is chosen by `r.content` after the header MAC). Reads the directory before any WTS1
     byte; `wts()` is the bounded WTS1 substream, then `next_object()` yields (entry, substream) in
     directory order, each exactly plain_len bytes and SHA-256-checked when the next part opens or
-    at `finish()`, which also runs the WTBK2 reader's `finish()` (final chunk, then EOF)."""
+    at `finish()`, which also runs the WTBK2 reader's `finish()` (final chunk, then EOF).
+    `index_unpacked_len` = the header's unpacked_len − Σ plain_len (never negative): the size the
+    WTS1's tar must have (phase 4 compares it with the tar actually read)."""
 
     def __init__(self, r, *, set_id, max_wts):
         if not isinstance(r, wtbk.Reader) or r.content != CONTENT_BUNDLE:
@@ -748,6 +750,12 @@ class BundleReader:
         self.directory = read_directory(r, CONTENT_BUNDLE, set_id=set_id, seq=None, run_id=None)
         if self.directory.wts_len > max_wts:
             raise SetError("too-large", "WTS1 of %d bytes" % self.directory.wts_len)
+        # L4: unpacked_len al antetului = al indexului + Σ plain_len; un antet care declară mai puțin
+        # decât obiectele singure e refuzat înaintea WTS1 (faza 4 verifică apoi egalitatea exactă cu
+        # tar-ul citit + Σ)
+        if r.unpacked_len < self.directory.objects_len:
+            raise SetError("bad-unpacked-len", "%d < Σ plain_len %d" % (r.unpacked_len, self.directory.objects_len))
+        self.index_unpacked_len = r.unpacked_len - self.directory.objects_len
         self._part = None
         self._next = 0          # 0 = WTS1, apoi 1 + indexul intrării
 

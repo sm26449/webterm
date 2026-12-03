@@ -870,8 +870,27 @@ def required_args(sk, obj, idx, bundle):
           type_error(lambda: bs.read_directory(r2, 2)) and type_error(lambda: bs.read_directory(r2, 2, set_id=SET_ID)))
 
 
+def bundle_unpacked():
+    print("unpacked_len al bundle-ului (review L4)")
+    d = the_dir()
+    pt = d.encode() + b"hello" + GEN_PT
+    for unpacked, want in ((231, "bad-unpacked-len"), (0, "bad-unpacked-len"), (232, None), (10240 + 232, None)):
+        blob = raw_wtbk(3, pt, unpacked=unpacked)
+        src = Src(blob)
+        why = None
+        try:
+            r = wtbk.Reader(src, PASS, contents=(1, 3), file_len=len(blob))
+            b = bs.BundleReader(r, set_id=None, max_wts=1 << 30)
+        except wtbk.WtbkError as e:
+            why = e.reason
+        check("bundle cu unpacked_len %d (Σ plain_len 232) → %s" % (unpacked, want or "acceptat"),
+              why == want and (want is None or src.pos <= 88 + (1 << 20) + 16)
+              and (want is not None or b.index_unpacked_len == unpacked - 232), (why, src.pos))
+
+
 def main():
     source_hygiene()
+    bundle_unpacked()
     memory()
     hash_under_lock()
     sk, obj, idx, bundle = vectors()
