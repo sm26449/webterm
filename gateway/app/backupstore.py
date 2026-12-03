@@ -954,6 +954,10 @@ def _publish(st, source, release, report, cur, sk, info, directory, new, evidenc
         for sfd, oname, fd, e in published:
             _verify_object(st, sfd, oname, fd, sk, e)
         ph["verify"] = round(time.monotonic() - t, 3)
+        # M2: înaintea commit-ului, tot ce referă indexul e durabil, nu doar ce a scris rularea asta:
+        # un obiect reutilizat (publicat de o rulare care a murit înaintea fsync-ului shard-ului), shard-urile,
+        # objects/, setul și rădăcina. fsync pe ceva deja curat e ieftin.
+        _make_durable(st, ofd, directory, set(e[0] for e in new))
         # 10. commit
         st.ops.fsync(ifd, "index")
         final = bs.index_name(directory.seq, directory.run_id)
@@ -980,6 +984,31 @@ def _publish(st, source, release, report, cur, sk, info, directory, new, evidenc
         os.close(tfd)
         if ofd is not None:
             os.close(ofd)
+
+
+def _make_durable(st, ofd, directory, new_gens):
+    if directory.count:
+        shard_of = {}
+        try:
+            for gen, sha, _n in directory.entries:
+                sh = bs.object_shard(gen)
+                if sh not in shard_of:
+                    shard_of[sh] = _open_dir(ofd, sh)
+                if gen in new_gens:
+                    continue                    # scris și fsync-uit chiar de rularea asta
+                fd, _ = _open_regular(shard_of[sh], bs.object_name(gen, sha))
+                try:
+                    st.ops.fsync(fd, "reused")
+                finally:
+                    os.close(fd)
+            for fd in shard_of.values():
+                st.ops.fsync(fd, "shard-durable")
+        finally:
+            for fd in shard_of.values():
+                os.close(fd)
+        st.ops.fsync(ofd, "objects-durable")
+    st.ops.fsync(st.set_fd, "set-durable")
+    st.ops.fsync(st.root_fd, "root-durable")
 
 
 def _write_file(st, dir_fd, name, data, label):

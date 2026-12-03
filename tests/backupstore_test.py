@@ -1157,8 +1157,32 @@ def m1_strict_clearing():
           any("host health" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
 
 
+def m2_durable_before_link():
+    print("înaintea link-ului indexului: obiectele reutilizate și directoarele lor fsync-uite (review faza 2, M2)")
+    c = fresh()
+    run(c, [1, 2, 0x101])
+    rec = Rec()
+    r = run(c, [1, 2, 0x101], ops=rec)
+    seen = rec.seen
+    li = seen.index("link:index")
+    before = seen[:li]
+    check("rulare doar cu reutilizare: fsync pe fiecare obiect, pe fiecare shard, objects/, set, rădăcină",
+          r.objects_reused == 3 and before.count("fsync:reused") == 3 and before.count("fsync:shard-durable") == 2
+          and "fsync:objects-durable" in before and "fsync:set-durable" in before and "fsync:root-durable" in before,
+          [x for x in before if x.startswith("fsync")])
+    c = fresh()
+    run(c, [1])
+    r = run(c, [1, 2], ops=Fault("fsync:object-shard", 1, "eio"))
+    rec = Rec()
+    r2 = run(c, [1, 2], ops=rec)
+    before = rec.seen[:rec.seen.index("link:index")]
+    check("după un EIO la fsync-ul shard-ului: rularea următoare reutilizează obiectul și îl face durabil",
+          r.result == "refused" and r2.result == "committed" and r2.objects_reused == 2
+          and before.count("fsync:reused") == 2 and "fsync:shard-durable" in before, (r2.result, before))
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link]
 
 
 def main():
