@@ -703,6 +703,49 @@ async def build_big():
     return big
 
 
+def g_guards(src):
+    print("== materialization and route guards reached end to end ==")
+    from types import SimpleNamespace as NS
+    # o generație sigilată livrată ca MEMBRU (scriitorul o tratează ca nesigilată): partiția e refuzată
+    # scris din volumul-sursă (o clonă are alte inode-uri decât registrul: perechile ar fi excluse)
+    use(src)
+    root = os.path.join(BASE, "backups-sealed-member")
+    os.makedirs(root, 0o700)
+    real = backup.txdesc
+    backup.txdesc = NS(STATE_SEALED=-1)            # doar în scriitor: nicio generație nu devine externă
+    try:
+        r = bstore.write_run(root, PASS, backup.LocalSetSource(keys=host_keys()), keep=2,
+                             evidence=ev("sm.json"), reserve=0)
+    finally:
+        backup.txdesc = real
+    res, blob = bundle_of(root, os.path.join(BASE, "b-sm"))
+    t = clone(src, "t-sealed-member")
+    use(t)
+    sha = hashlib.sha256(blob).hexdigest()
+    rv, ov = hostops_call(["verify", "--for-restore", "--sha256", sha], blob, ENV)
+    rs, os_ = hostops_call(["stage-restore", "--sha256", sha], blob, ENV)
+    check("a sealed generation of an included recording shipped as a member → refused at materialization, "
+          "nothing staged", r.result == "committed" and r.objects_new == 0 and rv == rs == hostops.EXIT_REFUSED
+          and "is not external" in ov and not staged(t), (r.result, r.objects_new, ov[-200:]))
+    # un WTBK2 content 1 care învelește un manifest wts-content-3: ruta single-file îl refuză
+    _sn, _names, _sd, _sk, _p, ir, core, _objs = set_parts(os.path.join(BASE, "backups"))
+    out = io.BytesIO()
+    w = wtbk.Writer(out, PASS, plain_len=len(core), unpacked_len=ir.unpacked_len, log2n=15)
+    w.write(core)
+    w.close()
+    wrapped = out.getvalue()
+    t = clone(src, "t-wrapped")
+    use(t)
+    sha = hashlib.sha256(wrapped).hexdigest()
+    rv, ov = hostops_call(["verify", "--for-restore", "--sha256", sha], wrapped, ENV)
+    rs, os_ = hostops_call(["stage-restore", "--sha256", sha], wrapped, ENV)
+    check("a content-1 WTBK2 wrapping a wts-content-3 core → refused (bad-content-manifest), nothing staged",
+          rv == rs == hostops.EXIT_REFUSED and "bad-content-manifest" in ov and not staged(t), ov[-200:])
+    # Nu se poate ajunge end to end (documentat în notele fazei 4): două descriptoare autentice care numesc
+    # aceeași generație. Descriptorii sunt autentificați sub KWK și scriitorul nu produce niciodată așa ceva;
+    # gardianul din _materialize rămâne o centură.
+
+
 def g_multichunk():
     print("== multi-chunk bundles (> 1 MiB): the same refusals at chunk boundaries ==")
     big = asyncio.run(build_big())
@@ -753,6 +796,7 @@ def main():
     g_erasure(src, root, blob, sids[1])
     g_outcomes(src, root, blob)
     g_multichunk()
+    g_guards(src)
 
 
 try:
