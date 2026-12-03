@@ -743,6 +743,10 @@ def _write_steps(st, source, release, report, *, keep, evidence, verify_state, d
     # 2. alegerea setului
     cur, sk = _choose(sets, st.passphrase, report)
     run_id = bs.new_id()
+    if cur is None and sum(1 for s in sets if s.state == "candidate") >= bs.MAX_SET_CANDIDATES:
+        # M4: un set nou ar fi al 17-lea candidat, pe care nicio rulare următoare nu l-ar mai încerca
+        raise Refused("%d backup sets already in the directory and none opens with this passphrase: "
+                      "retire one (--retire-set) before a new set can be created" % bs.MAX_SET_CANDIDATES)
     if cur is None:
         set_id, idx = bs.new_id(), []
         report.new_set = True
@@ -1291,11 +1295,14 @@ def set_gc(root, passphrase, *, installation, evidence, accept_loss=(), ops=None
 
 # ── --retire-set ──
 
-def retire_set(root, passphrase, set_id, *, ops=None):
+def retire_set(root, passphrase, set_id, *, force=False, ops=None):
     """`backup.sh --retire-set <set_id>`: the operator deletes one set that is not the current one
     (inactive, damaged, or an abandoned initialization). The whole set is scanned first; anything
     outside the layout (a symlink, a non-regular file, an unknown name) keeps the set, reported,
-    and nothing is deleted. Then: indexes, objects and `.bad`, `.tmp`, SET, the directories."""
+    and nothing is deleted. Then: indexes, objects and `.bad`, `.tmp`, SET, the directories.
+    M4: only the target's SET is opened (one KDF), never the others, so this works with 17 sets or
+    with two that open; a target that opens with this passphrase is refused unless `force` (with
+    two such sets the store cannot tell which is "current": the operator chooses)."""
     report = Report(result="refused", set_id=set_id)
     st = _Store(root, passphrase, ops)
     try:
@@ -1307,9 +1314,18 @@ def retire_set(root, passphrase, set_id, *, ops=None):
             target = [s for s in sets if s.name == name]
             if not target:
                 raise Refused("no backup set %s" % name)
-            cur, _ = _choose(sets, passphrase, Report())
-            if cur is not None and cur.name == name:
-                raise Refused("%s opens with this passphrase: it is the current set, never retired" % name)
+            t = target[0]
+            if t.state == "candidate" and not force:
+                try:
+                    bs.open_set(t.blob, passphrase)
+                    opens = True
+                except wtbk.WtbkError as e:
+                    if e.reason != "bad-header-mac":
+                        raise
+                    opens = False
+                if opens:
+                    raise Refused("%s opens with this passphrase: it is (or may be) the current set; "
+                                  "retire it only with --force" % name)
             plan = _retire_plan(st.root_fd, name)
             if plan["unknown"]:
                 report.unknown += plan["unknown"]

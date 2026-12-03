@@ -1218,8 +1218,45 @@ def m3_singles_count():
           and all(any(n in u for u in r.unknown) for n in planted), (r.deleted_singles, r.unknown))
 
 
+def m4_retire_many():
+    print("retire_set cu 17 seturi și cu două seturi care se deschid; scriitorul nu face al 17-lea (review faza 2, M4)")
+    c = fresh()
+    for i in range(16):
+        sid = bytes([0x30 + i]) * 16
+        d = os.path.join(root_of(c), bs.set_dir_name(sid))
+        os.makedirs(d)
+        blob, _ = bs.make_set(OTHER + str(i), set_id=sid, installation_id=INST, created=0)
+        with open(os.path.join(d, "SET"), "wb") as f:
+            f.write(blob)
+    r = run(c, [1])
+    check("16 seturi inactive → scriitorul refuză al 17-lea, cu „retire”", r.result == "refused"
+          and "retire" in r.reason and len(set_dirs(c)) == 16, r.reason)
+    d = os.path.join(root_of(c), bs.set_dir_name(b"\x77" * 16))
+    os.makedirs(d)
+    blob, _ = bs.make_set(OTHER, set_id=b"\x77" * 16, installation_id=INST, created=0)
+    with open(os.path.join(d, "SET"), "wb") as f:
+        f.write(blob)
+    KDF_CALLS[0] = 0
+    r = st.retire_set(root_of(c), PASS, b"\x30" * 16)
+    check("17 seturi → retire_set merge (un singur KDF: doar SET-ul țintei)",
+          r.result == "ok" and len(set_dirs(c)) == 16 and KDF_CALLS[0] == 1, (r.reason, KDF_CALLS[0]))
+    # două seturi care se deschid cu aceeași parolă
+    c = fresh()
+    run(c, [1])
+    a = set_dirs(c)[0]
+    os.rename(os.path.join(root_of(c), a), os.path.join(root_of(c), "x"))
+    run(c, [1], evidence=st.Evidence(os.path.join(c, "health", "e2.json")))
+    os.rename(os.path.join(root_of(c), "x"), os.path.join(root_of(c), a))
+    r = st.retire_set(root_of(c), PASS, bs.parse_set_dir_name(a))
+    check("două seturi care se deschid: fără force → refuzat (ținta se deschide cu parola)",
+          r.result == "refused" and "opens with this passphrase" in r.reason, r.reason)
+    r = st.retire_set(root_of(c), PASS, bs.parse_set_dir_name(a), force=True)
+    check("… cu force → retras; scriitorul merge din nou", r.result == "ok" and run(c, [1, 2]).result == "committed",
+          r.reason)
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing, m1_strict_clearing, m2_durable_before_link, m3_singles_count, m4_retire_many]
 
 
 def main():
