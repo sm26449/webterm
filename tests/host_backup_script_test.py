@@ -516,7 +516,7 @@ def test_backup(e):
     calls = e.calls()
     arc = newest(e) if rc == 0 else ""
     check("protejat, app oprit: container nou, fără reţea, cheia montată read-only, fără --env-file",
-          rc == 0 and arc.endswith(".wtbk") and "run --rm -i --network none" in calls
+          rc == 0 and arc.endswith(".wtbk") and "--network none" in calls and "run --rm -i --init --name" in calls
           and ("%s:%s:ro" % (e.keys, e.keys)) in calls and "--env-file" not in calls
           and "exec " not in calls, out + calls)
     # R-L1: acelaşi nume (aceeaşi secundă) → a doua rulare refuză, prima arhivă rămâne neatinsă
@@ -712,7 +712,8 @@ def test_restore(e):
           and calls.index("stop cid-app") < calls.index("stage-restore") < calls.index("start cid-app"),
           out + calls)
     check("…staging-ul a rulat fără reţea, cu volumul rw şi cheia read-only, fără --env-file",
-          "run --rm -i --network none" in calls and "--env-file" not in calls, calls)
+          "run --rm -i --network none" in calls and "--env-file" not in calls
+          and not any("-e WEBTERM_BACKUP_PASSPHRASE " in c for c in calls.splitlines() if c.startswith("run ")), calls)
     check("….lock rămâne pe loc (acelaşi inode)", os.lstat(os.path.join(tgt, ".lock")).st_ino == lock_ino)
     check("…un set durabil în staging (flag + restore-pending.<gen>)",
           os.path.exists(os.path.join(tgt, ".restore-flag"))
@@ -1687,9 +1688,9 @@ def test_sets(e):
     check("sets: LAYOUT=set (app stopped) → one set, one index, no new single file",
           rc == 0 and "backup set: committed" in out and len(_sets(e.out)) == 1 and len(_indexes(e.out)) == 1
           and len(_singles(e.out)) == 1, out[-700:])
-    check("sets: …the whole-set restore test was due (never ran): asked first, found no set yet, recorded nothing",
-          "set-list" in calls and calls.index("set-list") < calls.index("set-backup") and "set-bundle" not in calls
-          and not os.path.exists(os.path.join(state, "set", "verify.json")), calls[-1500:])
+    check("sets: …the whole-set restore test was due (never ran) but no set existed: no container for it, "
+          "nothing recorded", "set-list" not in calls and "set-bundle" not in calls
+          and not os.path.exists(os.path.join(state, "set", "verify.json")) and "no backup set yet" in out, calls[-1500:])
     check("sets: …the evidence lives in the state directory, outside the backup root",
           os.path.isfile(os.path.join(state, "set", "evidence.json"))
           and not os.path.exists(os.path.join(e.out, "evidence.json")))
