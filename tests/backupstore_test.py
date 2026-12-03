@@ -1070,8 +1070,46 @@ def m5_fifo():
         check("FIFO ca %s → fără blocare, %s" % (what, res[1]), res[0], res[1])
 
 
+def h1_known_good_missing():
+    print("known-good lipsă sau alt run_id → îndoială fixată (review faza 2, H1)")
+    now = time.time()
+    for what, mutate in (("lipsă", "unlink"), ("alt run_id", "rename")):
+        c = fresh()
+        for g in ([1], [1, 2], [2, 3], [3, 4]):
+            run(c, g, keep=4)
+        names = indexes(c)
+        seq, rid = bs.parse_index_name(names[0])
+        sd = os.path.join(root_of(c), cur_set(c)[0])
+        if mutate == "unlink":
+            os.unlink(os.path.join(sd, names[0]))
+        else:
+            os.rename(os.path.join(sd, names[0]), os.path.join(sd, bs.index_name(seq, b"\x66" * 16)))
+        before = indexes(c)
+        objs = set(objects_on_disk(c))
+        vs = st.VerifyState(ok=False, when=now, known_good=(seq, rid), structural_newer=True)
+        r = run(c, [4, 5], keep=2, verify_state=vs, now=now)
+        check("known-good %s → îndoială, nicio rotație, niciun GC" % what,
+              r.result == "committed" and any("known-good" in d for d in r.doubts) and not r.deleted_indexes
+              and set(before) <= set(indexes(c)) and objs <= set(objects_on_disk(c)), (r.doubts, r.deleted_indexes))
+        for g in ([5], [6], [7]):
+            r = run(c, g, keep=2, verify_state=vs, now=now)
+        check("  … nu se stinge singură (rulări ulterioare, seq-ul lui mult sub fereastră)",
+              any("known-good" in d for d in r.doubts) and not r.deleted_indexes, r.doubts)
+        r = run(c, [8], keep=2, verify_state=vs, now=now, accept_loss=(seq,))
+        check("  … doar --accept-loss %d o stinge" % seq,
+              not r.doubts and r.retention == "ok" and r.gc == "ok", (r.doubts, r.cleared_doubts))
+    # o trecere recentă reușită nu ține known-good-ul: lipsa lui nu e o îndoială
+    c = fresh()
+    for g in ([1], [2], [3]):
+        run(c, g, keep=2)
+    vs = st.VerifyState(ok=True, when=now, known_good=(1, b"\x01" * 16))
+    r = run(c, [4], keep=2, verify_state=vs, now=now)
+    check("trecere recentă reușită, known-good rotit deja → nicio îndoială", not r.doubts and r.retention == "ok",
+          r.doubts)
+
+
 TESTS = [matrix, doubt, doubt_more, repair, sets_choice, admission, keep_rules, singles, locks, retire,
-         set_gc_cases, source_checks, l1_any_exception, m5_fifo]
+         set_gc_cases, source_checks, l1_any_exception, m5_fifo, h1_known_good_missing]
 
 
 def main():

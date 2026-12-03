@@ -191,6 +191,7 @@ class Report:
     retention: str = ""
     gc: str = ""
     doubts: list = field(default_factory=list)
+    cleared_doubts: list = field(default_factory=list)
     deleted_indexes: list = field(default_factory=list)
     deleted_objects: int = 0
     deleted_singles: list = field(default_factory=list)
@@ -474,14 +475,15 @@ def _read_roots(set_fd, passphrase, sk, idx):
             os.close(fd)
 
 
-def _doubts(idx, lasts, accept_loss, window_from, kept):
+def _doubts(idx, lasts, accept_loss, window_from, kept, pinned_extra=()):
     """Retention step 1's doubt list: (seq, why). `lasts` = host health's last committed (seq,
     run_id) as read before this run and now (the run's own commit updates it, so the record from
     before the run is what proves an older loss). A doubt is cleared when the operator
     acknowledged its seq, or when its seq is below `window_from` (the oldest of the newest KEEP
     indexes: it would have rotated out anyway) — except an unreadable index retention would keep
-    (the last known-good one): its roots are unknown, so it stays a doubt."""
-    out = []
+    (the last known-good one): its roots are unknown, so it stays a doubt. `pinned_extra` = doubts
+    that only the operator clears (the known-good index that must be kept is gone, H1)."""
+    out = [(q, w, True) for q, w in pinned_extra]
     present = set(i.seq for i in idx)
     for i in idx:
         if i.directory is None:
@@ -643,7 +645,7 @@ def _check_info(info):
 
 
 def write_run(root, passphrase, source, *, keep, evidence, verify_state=None, damaged_hint=(),
-              reserve=None, ops=None, single_files=True, now=None):
+              reserve=None, ops=None, single_files=True, now=None, accept_loss=()):
     """One set run, §12.10.2 "Order" steps 1–11. → Report (result committed / uncertain /
     refused). Never raises for a refusal or an uncertain outcome; a test's injected crash
     propagates (the process died there)."""
@@ -665,7 +667,7 @@ def write_run(root, passphrase, source, *, keep, evidence, verify_state=None, da
         try:
             _write_steps(st, source, release, report, keep=keep, evidence=evidence,
                          verify_state=verify_state or VerifyState(), damaged_hint=set(damaged_hint),
-                         reserve=reserve, single_files=single_files, now=now)
+                         reserve=reserve, single_files=single_files, now=now, accept_loss=accept_loss)
         except Refused as e:
             report.result, report.reason = "refused", str(e)
         except Uncertain as e:
@@ -687,7 +689,7 @@ def write_run(root, passphrase, source, *, keep, evidence, verify_state=None, da
 
 
 def _write_steps(st, source, release, report, *, keep, evidence, verify_state, damaged_hint, reserve,
-                 single_files, now):
+                 single_files, now, accept_loss):
     ph = report.phases
     t = time.monotonic()
     st.open()
@@ -768,7 +770,8 @@ def _write_steps(st, source, release, report, *, keep, evidence, verify_state, d
         _publish(st, source, release, report, cur, sk, info, directory, new, evidence)
     # 11. retenție și GC
     t = time.monotonic()
-    _retention(st, report, keep=keep, evidence=evidence, verify_state=verify_state, accept_loss=(), prior=last,
+    _retention(st, report, keep=keep, evidence=evidence, verify_state=verify_state, accept_loss=accept_loss,
+               prior=last,
                rotate=True, now=now)
     if single_files and not report.doubts and report.retention == "ok":
         try:
@@ -1040,13 +1043,19 @@ def _retention(st, report, *, keep, evidence, verify_state, accept_loss, rotate,
     ordered = sorted(idx, key=lambda i: (i.seq, i.run_id))
     kept = ordered[-keep:] if rotate else ordered
     window_from = kept[0].seq if rotate and kept else None
-    kg = _known_good(ordered, verify_state, now) if rotate else None
+    kg, held = _known_good(ordered, verify_state, now) if rotate else (None, False)
+    pinned = []
+    if held and kg is None:
+        # H1: excepția cere un index pe care nu-l mai găsim (lipsă, sau alt run_id sub același seq):
+        # nu mai există niciun index dovedit bun pe disc; doar operatorul (--accept-loss) stinge asta
+        q, rid = verify_state.known_good
+        pinned.append((q, "the last known-good index (seq %d, run %s) is missing" % (q, rid.hex())))
     if kg is not None and not any(kg is k for k in kept):
         # excepția known-good: păstrat în afara ferestrei, fără să-i coboare marginea (un index
         # pierdut între el și fereastră ar fi fost rotit oricum)
         kept = [kg] + kept
         report.kept_known_good = (kg.seq, kg.run_id)
-    doubts = _doubts(ordered, [prior, last], set(accept_loss), window_from, kept)
+    doubts = _doubts(ordered, [prior, last], set(accept_loss), window_from, kept, pinned)
     report.doubts = [w for _, w in doubts]
     if doubts:
         report.retention = "held: doubt"
@@ -1093,18 +1102,19 @@ def _reopen_set(st):
 
 def _known_good(ordered, vs, now):
     """The last known-good index, kept while the last whole-set pass failed, is overdue (> 8 days)
-    or found structural damage newer than it."""
+    or found structural damage newer than it. → (index | None, held): held with None = the named
+    index is missing or has another run_id (H1: a pinned doubt)."""
     if vs is None or vs.known_good is None:
-        return None
+        return None, False
     now = time.time() if now is None else now
     hold = vs.ok is not True or vs.when is None or now - vs.when > OVERDUE_SECS or vs.structural_newer
     if not hold:
-        return None
+        return None, False
     seq, run = vs.known_good
     for i in ordered:
         if i.seq == seq and i.run_id == run:
-            return i
-    return None
+            return i, True
+    return None, True
 
 
 def _gc(st, roots, report):
