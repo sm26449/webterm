@@ -1603,7 +1603,9 @@ restores unchanged.
 Normative design, revision 3 (after the independent review of 2026-11-29 and its re-review of
 `6bd07dd`; dispositions at the end). **Phase 1 (codec) implemented** (`gateway/app/backupset.py`, the chunk
 primitive in `wtbk.py`), **phase 2 (keyless set store)** (`gateway/app/backupstore.py`) and **phase 3
-(gateway side)** (`backup.py`, `ctlsock.py`), notes at the end; phases 4–5 planned for 3.9.x. 3.9.0 ships the single-file
+(gateway side)** (`backup.py`, `ctlsock.py`) and **phase 4 (restore and the whole-set check)**
+(`backupstore.build_bundle`, the bundle route in `hostops` / `backup.py`), notes at the end; phase 5
+planned for 3.9.x. 3.9.0 ships the single-file
 host archive of §12.10.1, a full copy of the volume every night. Host path only (`scripts/backup.sh`,
 `scripts/restore.sh`, `hostops`). The in-app routes (download, scheduled `.wts`, cloud / SFTP / FTPS
 upload, pre-restore safety copy) and the single-file host archive stay byte for byte as they are.
@@ -2432,6 +2434,70 @@ the socket (new objects only for the new recording, then full reuse) and `verify
 silent past the client's socket timeout → refused; who accepts `wts-content-3`; two in-process runs
 with no live Store and the in-process deadline; the bundle fixture (content 3 authenticated, its WTS1
 the index's `wts-content-3`, objects in directory order, `index_unpacked_len`).
+
+#### Implementation notes (phase 4, restore and whole-set verify)
+
+Code: `backupstore.build_bundle` / `committed_indexes`, `hostops set-bundle`, the bundle route in
+`hostops verify` / `stage-restore` (`_open_wtbk2`, `_bundle_of`, `verify_outcome`), and
+`backup._materialize` inside `_preflight_wts`. Tests: `tests/backupset_restore_test.py`.
+
+- **Bundle builder** (`hostops set-bundle --root --set --index --out [--unlocked-copy]`, keyless, the
+  passphrase from the environment): the shared set lock (or none with `--unlocked-copy`: nothing is
+  created on the copy), the set dirfd pinned, the `SET` opened with the passphrase and its set_id
+  = the directory's. The index fd is opened once and read **twice** through `pread`: a full pass
+  (header MAC, every chunk, final, EOF, prefix = name) gives the WTS1's SHA-256, which the bundle
+  writer then requires at the WTS1's boundary while the second pass copies it; each object fd is
+  opened once and read once, deep (header = entry, chunks, final, EOF, plaintext SHA-256), straight
+  into the writer, which re-checks each part at its boundary. The bundle `bundle-<run>.wtbk` is
+  created `O_EXCL`, written metered (space checked first: 88 + P + 16·⌈P / 2^20⌉ above the reserve),
+  hashed as written, fsynced, and removed on any failure. It prints `index <name> run_id <hex>
+  sha256 <hex>` (the file's digest) and `bundle: <path>`; a refusal prints `outcome: structural`.
+- **Route selection.** `hostops verify` and `stage-restore` open a WTBK2 with contents `(1, 3)`; the
+  **authenticated** content byte picks the route. Content 3: `BundleReader` reads the directory
+  exactly (refusing `unpacked_len < Σ`), the WTS1 is read through its bounded substream with
+  `content3="bundle"` and the budget `max_plaintext = wts_len`, `max_unpacked = expect_unpacked =
+  index_unpacked_len` (so tar size + Σ = the header's `unpacked_len` exactly). Every other reader
+  (in-app restore, `backup.decrypt`, `verify_restorable`) keeps content 1 only.
+- **Materialization** (`backup._materialize`, between the container check and the erasure /
+  recording rules): the directory must equal the manifest's `external` list and its set / run the
+  manifest's `set`; the copied database's descriptors (decoded with the archive's keyring) map
+  every gen to exactly one descriptor; each external gen must be a sealed generation of an
+  `included` pair with the same `phys_len`, **and every sealed generation of an included pair must
+  be external** (stricter reading of "partition": a sealed generation shipped as a member is
+  refused). Each object's plaintext is written `O_EXCL` (a member already at that slot is refused)
+  and metered, hashed = the entry; then `BundleReader.finish()` (last part, final chunk, EOF of the
+  pinned source) runs before the route returns. `_stage_recordings` then verifies every generation
+  in full exactly as for a single file; staging, apply, receipts and the MQTT hold are unchanged.
+  Refusals here are `BundleRefused` (structural); a descriptor that does not authenticate stays an
+  `ErasureConflict` (policy).
+- **Space.** `stage-restore` checks `restore_space_need(header unpacked_len)` (tar + Σ objects)
+  before anything is written, as for a single file; `verify` reports the same total.
+- **Outcomes** (`hostops.verify_outcome`, printed as `outcome: …` on bundle verifies and builder
+  refusals): `structural` (any passphrase-layer, structure or materialization refusal),
+  `needs-original-key` (`SnapshotWrongKey`: the WTS1 / its keys.wtk under another MK id, e.g. after a
+  rotation), `refused-policy` (erasure, journal or key-policy refusals), `ok-quarantine` (accepted;
+  the erasure decision is `unproven`), `ok`. The loop over the committed indexes, the report in host
+  health, `skipped: space / lock` and the timer are phase 5 (`backupstore.committed_indexes` lists
+  the indexes newest first for it).
+- **Not here (phase 5):** restore.sh / backup.sh wiring (`--verify-set`, the private directories,
+  `restore.sh <set>/idx-….wtbi`), `hostops capabilities`.
+
+**Tests** (`tests/backupset_restore_test.py`, 38 checks): the refusals of the plan, each through both
+`verify --for-restore` and `stage-restore` with the target's tree unchanged and nothing staged —
+`wts_len` ± 1, hidden trailing bytes, a valid prefix followed by another bundle, directory ≠ manifest,
+a duplicate gen, a missing object, a truncated bundle, a flipped object byte, swapped objects, an
+object of another set / run, an index (content 2) on the bundle route, `unpacked_len < Σ`; the builder
+refusing a symlinked, misnamed or truncated object (no bundle left); a bundle restored and applied
+gives the same `.wtx` generations and the same database (inode columns aside) as a single file of the
+same night; the receipt's normal branch, the `committed` replay branch, and a receipt lost before its
+fsync; the MQTT hold derived from the receipt after apply; a wrong-key boot leaves the staged restore
+and the volume untouched; an erasure on the same volume after the set was written → tombstoned at the
+next boot (RK destroyed, unreadable); a fresh host → `ok-quarantine`, then quarantined at apply; an
+erase between stage and apply → the recheck wins; outcomes `ok`, `structural`, `needs-original-key`
+after a key rotation, the `refused-policy` mapping; `set-bundle`'s printed digest = the file's; a wrong
+passphrase → structural; a copied set without a lock file only with `--unlocked-copy`; the in-app
+restore refusing a bundle at the header. Not covered here: a remote authentic erasure fork (it needs
+destination fixtures; the decision code is the single file's, covered by `erasure_test`).
 
 #### Review dispositions
 
