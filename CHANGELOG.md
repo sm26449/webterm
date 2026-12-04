@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.9.3] — 2026-12-04 · agent (63)
+
 ### Added
 - **Incremental host backups ("backup sets")** for protected volumes, opt-in with
   `WEBTERM_BACKUP_LAYOUT=set`. A full archive every night copied every recording again, although a
