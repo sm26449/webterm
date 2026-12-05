@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -2343,6 +2344,84 @@ def test_lc(e):
                   and "set-backup" not in e.calls() and not os.path.exists(os.path.join(out, "sets")), o[-300:])
 
 
+def _tree(path):
+    """Every entry under PATH (PATH included) with its mode, or None when PATH is absent."""
+    if not os.path.lexists(path):
+        return None
+    res = {".": os.lstat(path).st_mode}
+    for root, dirs, files in os.walk(path):
+        for n in dirs + files:
+            p = os.path.join(root, n)
+            res[os.path.relpath(p, path)] = os.lstat(p).st_mode
+    return res
+
+
+def test_h1a(e):
+    """Audit 2026-12-05, H1: the backup and state directories are validated BEFORE any root
+    filesystem operation on them (mkdir, chmod, the timer reading last-ok). A refused configuration
+    leaves both trees, and their modes, exactly as they were."""
+    print("── audit 2026-12-05, H1: path checks come before root filesystem operations")
+    kf = e.key_file("h1a.key")
+    set_volume(e, "h1av", kf)
+    e.app("h1av", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+    base = os.path.join(e.base, "h1a")
+    os.makedirs(base, 0o700)
+    open_anc = os.path.join(base, "open")
+    os.makedirs(open_anc)
+    os.chmod(open_anc, 0o777)
+    real = os.path.join(base, "real")
+    os.makedirs(real, 0o700)
+    os.symlink(real, os.path.join(base, "link"))
+    # un $OUT existent, 0755, cu o arhivă single: cod vechi îl făcea 0700 înainte de refuz
+    old_out = os.path.join(open_anc, "out-existing")
+    os.makedirs(os.path.join(old_out, "sets"))
+    os.chmod(old_out, 0o755)
+    open(os.path.join(old_out, "webterm-20260101-000000.wtbk"), "w").write("x")
+    cases = [("an existing backup dir under a world-writable ancestor", old_out, os.path.join(base, "st1")),
+             ("a missing backup dir under a world-writable ancestor", os.path.join(open_anc, "out-new"),
+              os.path.join(base, "st2")),
+             ("a safe backup dir, the state dir under a world-writable ancestor", os.path.join(base, "out3"),
+              os.path.join(open_anc, "st3")),
+             ("a symlink in the backup dir's path", os.path.join(base, "link", "out4"), os.path.join(base, "st4")),
+             ("a symlink in the state dir's path", os.path.join(base, "out5"), os.path.join(base, "link", "st5"))]
+    for what, out, st in cases:
+        for args in ((), ("--verify-set",), ("--set-gc",)):
+            before = (_tree(out), _tree(st), _tree(real), _tree(open_anc))
+            rc, o = e.run("backup.sh", *args, extra={"WEBTERM_VOLUME": "h1av", "WEBTERM_BACKUP_PASSPHRASE": PASS,
+                                                     "WEBTERM_BACKUP_DIR": out, "WEBTERM_BACKUP_STATE_DIR": st,
+                                                     "WEBTERM_BACKUP_LAYOUT": "set"})
+            after = (_tree(out), _tree(st), _tree(real), _tree(open_anc))
+            check("H1 (audit 2026-12-05): %s, %s → refused before any docker call; trees and modes unchanged"
+                  % (what, " ".join(args) or "nightly"),
+                  rc == 1 and "REFUSING" in o and e.calls() == "" and before == after, (o[-300:], e.calls()))
+    # timerul: last-ok proaspăt într-o stare nesigură; codul vechi îl citea („not due", exit 0) înainte
+    # de orice verificare a căii
+    st = os.path.join(open_anc, "timer-state")
+    os.makedirs(st, 0o700)
+    open(os.path.join(st, "last-ok"), "w").write("%d\n" % int(time.time()))
+    out = os.path.join(base, "timer-out")
+    os.makedirs(os.path.join(out, "sets", "set-" + "a" * 32), 0o700)
+    os.chmod(out, 0o700)
+    before = (_tree(out), _tree(st))
+    rc, o = e.run("backup.sh", "--verify-set", "--if-due", extra={
+        "WEBTERM_BACKUP_LAYOUT": "set", "WEBTERM_BACKUP_DIR": out, "WEBTERM_BACKUP_STATE_DIR": st})
+    check("H1: the timer refuses an unsafe state dir before reading its last-ok (no 'not due' exit 0)",
+          rc == 1 and "REFUSING" in o and "not due" not in o and e.calls() == ""
+          and (_tree(out), _tree(st)) == before, o[-300:])
+    # timerul: $OUT scriibil de grup → refuzat, modul neatins
+    os.chmod(out, 0o770)
+    rc, o = e.run("backup.sh", "--verify-set", "--if-due", extra={
+        "WEBTERM_BACKUP_LAYOUT": "set", "WEBTERM_BACKUP_DIR": out,
+        "WEBTERM_BACKUP_STATE_DIR": os.path.join(base, "timer-state-ok")})
+    check("H1: the timer refuses a group-writable backup dir, mode left 0770, no state dir created",
+          rc == 1 and "REFUSING" in o and stat.S_IMODE(os.stat(out).st_mode) == 0o770
+          and not os.path.exists(os.path.join(base, "timer-state-ok")), o[-300:])
+    # neschimbat: fără modul set, timerul iese înaintea oricărei verificări (chiar cu căi nesigure)
+    rc, o = e.run("backup.sh", "--verify-set", "--if-due", extra={
+        "WEBTERM_BACKUP_DIR": out, "WEBTERM_BACKUP_STATE_DIR": st})
+    check("H1: layout not 'set' → the timer is still an early no-op", rc == 0 and "nothing to do" in o
+          and e.calls() == "", o[-300:])
+
 def test_ld(e):
     """Verification of phase 5, L-d: the passphrase file lives under the root-owned run directory
     (/run/webterm-backup: tmpfs), created 0700 when missing, refused when it is a symlink or someone
@@ -2471,7 +2550,7 @@ def test_lh(e):
 # suita trecuse de 420 s (termenul per-suită din run-tests.sh) după testele de seturi: partea de
 # seturi rulează din host_backup_sets_test.py, cu acelaşi Env şi aceleaşi ajutoare
 SET_TESTS = ("test_sets", "test_h1", "test_h2", "test_m1r", "test_m2r", "test_m3r", "test_m4r",
-             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_ld", "test_le", "test_lg", "test_lh")
+             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_h1a", "test_ld", "test_le", "test_lg", "test_lh")
 
 
 def main(only_sets=False):
@@ -2489,7 +2568,7 @@ def main(only_sets=False):
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_ld, test_le, test_lg, test_lh):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_h1a, test_ld, test_le, test_lg, test_lh):
             if (t.__name__ in SET_TESTS) != only_sets:
                 continue
             if not want or t.__name__ in want:

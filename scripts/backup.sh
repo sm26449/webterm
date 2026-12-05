@@ -80,16 +80,9 @@ verify_due() {   # 0 when the last passing whole-set test is older than DEEP_DAY
   [ -n "$last" ] || return 0
   [ $(( $(date +%s) - last )) -ge $((DEEP_DAYS * 86400)) ]
 }
-if [ "$OP" = verify-set ] && [ "$IF_DUE" = 1 ]; then
-  if [ "${WEBTERM_BACKUP_LAYOUT:-single}" != set ]; then
-    echo "verify-set: WEBTERM_BACKUP_LAYOUT is not 'set' — nothing to do"; exit 0
-  fi
-  if ! compgen -G "${WEBTERM_BACKUP_DIR:-/var/backups/webterm}/sets/set-*" >/dev/null; then
-    echo "verify-set: no backup set exists yet — nothing to do"; exit 0
-  fi
-  if ! verify_due; then
-    echo "verify-set: not due (the last passing test is under $DEEP_DAYS days old)"; exit 0
-  fi
+OUT="${WEBTERM_BACKUP_DIR:-/var/backups/webterm}"
+if [ "$OP" = verify-set ] && [ "$IF_DUE" = 1 ] && [ "${WEBTERM_BACKUP_LAYOUT:-single}" != set ]; then
+  echo "verify-set: WEBTERM_BACKUP_LAYOUT is not 'set' — nothing to do"; exit 0
 fi
 
 # 3.6.8: the outcome also lands in Settings → System health (a status file in the data volume,
@@ -152,6 +145,92 @@ _bk_status() {
     >/dev/null 2>&1 || true
 }
 trap _bk_status EXIT
+bk_refuse() {   # bk_refuse REASON MESSAGE…
+  BK_REASON="$1"; shift
+  printf '%s\n' "$@" >&2
+  exit 1
+}
+
+# H1 (audit 2026-12-05): în modul set, $OUT și $STATE_DIR sunt verificate ÎNAINTEA oricărei operații
+# a root-ului pe ele (mkdir, chmod, montare în docker, citirea last-ok de către timer). Înainte,
+# `mkdir -p` / `chmod 700` rulau primii, iar refuzul venea după ce arborele fusese deja atins.
+# Fiecare componentă a căii e inspectată cu lstat (stat fără -L): un symlink oriunde în cale e refuzat,
+# nu urmat; un strămoș e al root-ului (sau al nostru) și nu e scriibil de grup/alții decât dacă e
+# sticky (L-c); directorul final e al nostru și nu e scriibil de grup/alții. Așa nimeni în afară de
+# root (în particular uid-ul gateway-ului, presupus compromis) nu poate schimba calea după verificare.
+TD_WHY=""
+trusted_dir() {   # trusted_dir PATH inspect|create: 0 safe, 2 absent (inspect only), 1 unsafe (TD_WHY)
+  local path="$1" cur="" part info uid mode i last
+  TD_WHY=""
+  local -a parts=() raw
+  case "$path" in
+    /*) ;;
+    *) TD_WHY="not an absolute path"; return 1 ;;
+  esac
+  case "$path/" in
+    *$'\n'*|*/./*|*/../*) TD_WHY="the path contains '.', '..' or a newline"; return 1 ;;
+  esac
+  IFS=/ read -r -a raw <<<"$path"
+  for part in "${raw[@]}"; do [ -z "$part" ] || parts+=("$part"); done
+  [ "${#parts[@]}" -gt 0 ] || { TD_WHY="the path is /"; return 1; }
+  last=$(( ${#parts[@]} - 1 ))
+  for i in "${!parts[@]}"; do
+    cur="$cur/${parts[i]}"
+    if ! info=$(stat -c '%u %f' -- "$cur" 2>/dev/null); then
+      if [ -e "$cur" ] || [ -L "$cur" ]; then TD_WHY="$cur cannot be inspected"; return 1; fi
+      [ "$2" = create ] || return 2
+      # părintele tocmai a fost verificat: doar root (sau noi) poate crea numele; reverificat mai jos
+      mkdir -m 700 -- "$cur" 2>/dev/null || true
+      info=$(stat -c '%u %f' -- "$cur" 2>/dev/null) || { TD_WHY="$cur cannot be created"; return 1; }
+    fi
+    uid=${info% *} mode=$((16#${info#* }))
+    if [ $((mode & 8#170000)) != $((8#040000)) ]; then
+      TD_WHY="$cur is a symlink or not a directory (give the real path)"; return 1
+    fi
+    if [ "$i" = "$last" ]; then
+      if [ "$uid" != "$EUID" ] || [ $((mode & 8#022)) != 0 ]; then
+        TD_WHY="$cur must be owned by uid $EUID and not writable by group/others"; return 1
+      fi
+    elif { [ "$uid" != 0 ] && [ "$uid" != "$EUID" ]; } \
+         || { [ $((mode & 8#022)) != 0 ] && [ $((mode & 8#1000)) = 0 ]; }; then
+      TD_WHY="the ancestor $cur is not root's, or is writable by group/others without the sticky bit"; return 1
+    fi
+  done
+}
+SET_PATHS=0
+if [ "$OP" != backup ] || [ "${WEBTERM_BACKUP_LAYOUT:-single}" = set ]; then
+  SET_PATHS=1
+  # M3 (review faza 5): starea nu stă în directorul de backup și nici invers (o copie a lui ar purta
+  # dovezile host health cu ea; un restore le-ar suprascrie). trusted_dir refuză orice symlink din
+  # cale, deci comparația pe text (fără `//` și `/` final) e și cea pe căile reale.
+  rc=0; trusted_dir "$OUT" inspect || rc=$?
+  [ "$rc" != 1 ] || bk_refuse "the backup directory is not safe: $TD_WHY" \
+    "REFUSING: WEBTERM_BACKUP_DIR ($OUT): $TD_WHY — nothing was written."
+  OUT_EXISTS=$([ "$rc" = 0 ] && echo 1 || echo 0)
+  rc=0; trusted_dir "$STATE_DIR" inspect || rc=$?
+  [ "$rc" != 1 ] || bk_refuse "the state directory is not safe: $TD_WHY" \
+    "REFUSING: WEBTERM_BACKUP_STATE_DIR ($STATE_DIR): $TD_WHY — nothing was written."
+  STATE_EXISTS=$([ "$rc" = 0 ] && echo 1 || echo 0)
+  ro=$(printf '%s' "$OUT" | tr -s /) rs=$(printf '%s' "$STATE_DIR" | tr -s /)
+  ro=${ro%/} rs=${rs%/}
+  case "$rs/" in "$ro/"*) bk_refuse "the state directory is inside the backup directory" \
+    "REFUSING: WEBTERM_BACKUP_STATE_DIR ($rs) is the backup directory or inside it — keep it apart — nothing was written." ;; esac
+  case "$ro/" in "$rs/"*) bk_refuse "the backup directory is inside the state directory" \
+    "REFUSING: WEBTERM_BACKUP_DIR ($ro) is inside WEBTERM_BACKUP_STATE_DIR ($rs) — keep them apart — nothing was written." ;; esac
+fi
+# H1 (review faza 5): timerul iese aici fără set pe disc sau când nu e scadent — înaintea oricărui
+# container, lacăt sau înregistrare; last-ok se deschide doar după ce $STATE_DIR a trecut verificarea
+if [ "$OP" = verify-set ] && [ "$IF_DUE" = 1 ]; then
+  if [ "$OUT_EXISTS" = 1 ] && [ -L "$OUT/sets" ]; then
+    bk_refuse "the set root is a symlink" "REFUSING: $OUT/sets is a symlink — nothing was read."
+  fi
+  if [ "$OUT_EXISTS" = 0 ] || ! compgen -G "$OUT/sets/set-*" >/dev/null; then
+    echo "verify-set: no backup set exists yet — nothing to do"; exit 0
+  fi
+  if [ "$STATE_EXISTS" = 1 ] && ! verify_due; then
+    echo "verify-set: not due (the last passing test is under $DEEP_DAYS days old)"; exit 0
+  fi
+fi
 
 # R-H1 (recheck PR4): un singur ciclu de viaţă pe instalare — deploy, rollback, upgrade, backup şi
 # restore iau acelaşi lacăt (flock pe .deploy.lock din directorul instalării) pe toată rularea; o a
@@ -203,7 +282,6 @@ helpers_rm() {   # helpers_rm [PID]: force-remove this volume's helper container
 helpers_rm
 trap 'exit 143' TERM
 trap 'exit 130' INT
-OUT="${WEBTERM_BACKUP_DIR:-/var/backups/webterm}"
 KEEP="${WEBTERM_BACKUP_KEEP:-14}"
 # Întreg zecimal fără semn, cel mult 18 cifre (încape în aritmetica pe 64 de biţi a bash-ului)
 is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "${#1}" -le 18 ]; }
@@ -230,14 +308,15 @@ if [ -z "${WEBTERM_TOOL_IMAGE:-}" ] && [ -n "${WEBTERM_IMAGE:-}" ]; then
 fi
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
-if { [ "$OP" != backup ] || [ "${WEBTERM_BACKUP_LAYOUT:-single}" = set ]; } && [ -L "$OUT" ]; then
-  # H2: în modul set $OUT e rădăcina al cărei proprietar contează — un symlink nu se urmează (nici chmod)
-  BK_REASON="the backup directory is a symlink"
-  echo "REFUSING: $OUT is a symlink: backup sets need the real directory in WEBTERM_BACKUP_DIR — nothing was written." >&2
-  exit 1
+if [ "$SET_PATHS" = 1 ]; then
+  # H1 (audit 2026-12-05): creat componentă cu componentă, fiecare reverificată (vezi trusted_dir)
+  trusted_dir "$OUT" create || bk_refuse "the backup directory is not safe: $TD_WHY" \
+    "REFUSING: WEBTERM_BACKUP_DIR ($OUT): $TD_WHY — nothing was written."
+  chmod 700 -- "$OUT"
+else
+  mkdir -p "$OUT"
+  chmod 700 "$OUT" 2>/dev/null || true      # arhivele conțin cheia seifului: dir privat
 fi
-mkdir -p "$OUT"
-chmod 700 "$OUT" 2>/dev/null || true      # arhivele conțin cheia seifului: dir privat
 
 # One container: online-consistent DB copy + selective tar. /data is rw because
 # SQLite may touch -shm to coordinate the WAL read; webterm.db itself is only read.
@@ -442,11 +521,6 @@ hostops() {   # hostops live|ro|rw ARGS…
   docker run --rm -i --init --name "$(helper_name)" "${HL[@]}" --network none --user "$OWNER" --entrypoint python3 \
     -v "$VOLUME:/data$ro" "${KEY_ARGS[@]}" "${PASS_ARGS[@]}" "$APP_IMG" -m app.hostops "$@"
 }
-bk_refuse() {   # bk_refuse REASON MESSAGE…
-  BK_REASON="$1"; shift
-  printf '%s\n' "$@" >&2
-  exit 1
-}
 
 # ── seturi de backup (§12.10.2) ─────────────────────────────────────────────────────────────────
 # Scriitorul e un container FĂRĂ chei pe imaginea app-ului, ca userul serviciului, fără reţea: rădăcina
@@ -497,28 +571,6 @@ keyless() {   # keyless ro|rw ARGS…: app image, service user, no network, no k
     "$APP_IMG" -m app.hostops "$@"
 }
 KL_EXTRA=()
-safe_ancestors() {   # safe_ancestors PATH: every existing ancestor of its real path is ours (root) and
-  # not writable by group/others unless sticky (L-c, verificarea fazei 5: altfel cine scrie într-un
-  # strămoș poate înlocui calea între verificare și folosire)
-  local p cur="" part st u a me parts
-  me=$(id -u)
-  p=$(realpath -m -- "$1") || return 1
-  IFS=/ read -ra parts <<<"${p%/*}"
-  for part in "${parts[@]}"; do
-    cur="${cur%/}/$part"
-    [ -e "$cur" ] || break
-    st=$(stat -L -c '%u %a' -- "$cur") || return 1
-    u=${st% *} a=$((8#${st#* }))
-    [ "$u" = 0 ] || [ "$u" = "$me" ] || return 1
-    if [ $((a & 8#022)) != 0 ] && [ $((a & 8#1000)) = 0 ]; then return 1; fi
-  done
-}
-root_dir() {   # root_dir PATH: a directory of ours (root), not a symlink; created 0700 when absent
-  [ -L "$1" ] && return 1
-  safe_ancestors "$1" || return 1
-  [ -d "$1" ] || { mkdir -p -- "$1" && chmod 700 -- "$1"; } || return 1
-  [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]
-}
 owned_child() {   # owned_child PARENT NAME: a 0700 directory of the gateway uid, directly under a root-only parent
   local p="$1/$2" o
   if [ ! -e "$p" ] && [ ! -L "$p" ]; then
@@ -540,21 +592,12 @@ take_bundle() {   # take_bundle DIR DST: the one bundle the builder left in DIR 
   [ "$n" = 1 ] && [ "$o" = "$OWNER" ]
 }
 set_prepare() {   # H2: $OUT and $STATE_DIR stay root's; the gateway uid gets sets/ and set/ only
-  # M3 (review faza 5): starea nu stă în directorul de backup și nici invers (o copie a lui ar purta
-  # dovezile host health cu ea; un restore le-ar suprascrie); un symlink nu se acceptă
-  local ro rs
-  [ ! -L "$STATE_DIR" ] || bk_refuse "the state directory is a symlink" \
-    "REFUSING: $STATE_DIR is a symlink: set WEBTERM_BACKUP_STATE_DIR to the real directory — nothing was written."
-  ro=$(realpath -m -- "$OUT") rs=$(realpath -m -- "$STATE_DIR")
-  case "$rs/" in "$ro/"*) bk_refuse "the state directory is inside the backup directory" \
-    "REFUSING: WEBTERM_BACKUP_STATE_DIR ($rs) is the backup directory or inside it — keep it apart — nothing was written." ;; esac
-  case "$ro/" in "$rs/"*) bk_refuse "the backup directory is inside the state directory" \
-    "REFUSING: WEBTERM_BACKUP_DIR ($ro) is inside WEBTERM_BACKUP_STATE_DIR ($rs) — keep them apart — nothing was written." ;; esac
-  root_dir "$OUT" || bk_refuse "the backup directory is not a root-owned directory" \
-    "REFUSING: $OUT must be a directory owned by root (not a symlink): backup sets keep the backup" \
-    "          directory root's and give the gateway's uid only $OUT/sets — nothing was written."
-  root_dir "$STATE_DIR" || bk_refuse "the state directory is not a root-owned directory" \
-    "REFUSING: $STATE_DIR must be a directory owned by root (not a symlink) — nothing was written."
+  # H1 (audit 2026-12-05): ambele căi au trecut deja trusted_dir înainte de orice operație (sus); aici
+  # doar se reverifică (aceeași regulă) și se creează starea, componentă cu componentă
+  trusted_dir "$OUT" inspect || bk_refuse "the backup directory is not safe: ${TD_WHY:-it is missing}" \
+    "REFUSING: WEBTERM_BACKUP_DIR ($OUT): ${TD_WHY:-it is missing} — nothing was written."
+  trusted_dir "$STATE_DIR" create || bk_refuse "the state directory is not safe: $TD_WHY" \
+    "REFUSING: WEBTERM_BACKUP_STATE_DIR ($STATE_DIR): $TD_WHY — nothing was written."
   chmod 700 -- "$OUT" "$STATE_DIR"
   # L2: directoare .verify-* rămase de la o rulare ucisă (ale root-ului, în $OUT al root-ului; sub
   # lacătul de lifecycle nicio altă rulare nu le folosește)
