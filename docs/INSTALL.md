@@ -1086,7 +1086,9 @@ Design: [ENCRYPTION-AT-REST.md §12.10.2](design/ENCRYPTION-AT-REST.md#12102-inc
 real path, not one through a linked folder); the directory itself must be root's and not writable by
 group or others, and every directory above it root's and not writable by group or others (a sticky
 folder like `/tmp` is fine). The same holds for the state directory. These checks run before the
-script creates, re-modes or reads anything in either place. A run
+script creates, re-modes or reads anything in either place, and they apply whenever
+`WEBTERM_BACKUP_LAYOUT=set` is configured, also on a night that falls back to one archive (below):
+an unsafe path is refused rather than used for the fallback. A run
 falls back to one archive, and says why in its log and in System health, when:
 
 - an off-host destination is configured (`WEBTERM_BACKUP_RSYNC`, `_FTPS`, `_REMOTE`): sets are local only;

@@ -2591,13 +2591,21 @@ destination fixtures; the decision code is the single file's, covered by `erasur
   first. M1: set directories on disk with no set that opens (`set-list` → `set: none`: changed
   passphrase, damaged header) are a failed pass, `backup-verify` error, exit 1, the nightly `backup`
   record `warn`; `last-ok` and `verify.json`'s `last_ok` are untouched; an empty set root stays a
-  quiet "nothing to test". Handoff 1 (reproduced): set discovery used `compgen -G "$OUT/sets/set-*"`,
+  quiet "nothing to test". Its review (L-a): `set-list` adds `none: empty | abandoned | unopenable`
+  and a `none-detail:` line; only abandoned initializations stay a quiet "nothing to test" (the
+  writer removes them next run, and its failure is on the `backup` record); `unopenable` (a set
+  that is not abandoned, a damaged one, or a non-directory `set-*`), or an image without the line,
+  is the error, which lists the possible causes rather than naming the passphrase. Handoff 1 (reproduced): set discovery used `compgen -G "$OUT/sets/set-*"`,
   a glob over the configured path — under a literal `backup[1]` no set was found (the timer and the
   pass were silently inert), and an empty `empty[1]` matched a sibling `empty1`; it is now `find` on
   the literal directory, and the index list is no longer subject to pathname expansion. L1
   (`ctlsock`): `stop()` with a read in flight unlinks the spool's name while the spool directory fd
   is still open; the deferred drop closes the fd and releases the snapshot but does not unlink again
-  (after a restart the name would resolve in the new spool).
+  (after a restart the name would resolve in the new spool); a second `stop()` does not unlink
+  it again (review L-d). Review L-b: a snapshot worker gets its own `dup()` of the spool directory
+  fd, so a worker cancelled by `stop()` still unlinks its partial spool; whoever takes the spool over
+  (`_orphaned`, the failure branch, or registration) closes that copy. Review L-c: with layout `set`
+  configured, the path rules apply also on a night that falls back to one archive.
 - **Exit codes**: backup.sh exits 0 (committed; warnings in host health), 1 (refused), 2 (usage),
   4 (the set run's outcome is uncertain: the next run re-inspects the set).
 - **Found by the real-container run** (`scripts/e2e-backupset.sh`, in `ci-local.sh backup`): the
