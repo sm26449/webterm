@@ -673,6 +673,8 @@ async def _op_start(req, reader, writer, conn, peer):
         try:
             res = fut.result()
         finally:
+            # NB: nimeni nu apelează fut.cancel(); un viitor anulat în timp ce worker-ul rulează ar
+            # închide fd/wdir sub el. Nu adăugaţi cancel() pe viitorul executorului.
             if fut.cancelled():
                 _orphaned(fd, name, wdir)(fut)  # worker-ul n-a rulat: spool-ul îl ștergem noi
             elif fut.exception() is not None:
@@ -699,6 +701,9 @@ async def _op_start(req, reader, writer, conn, peer):
         # stop() a venit între sfârșitul worker-ului și aici: nimeni nu mai citește spool-ul, iar
         # _drop n-ar mai avea director în care să-l șteargă
         _orphaned(fd, name, wdir)(fut)
+        # slotul îl ţinea conexiunea („unless_ready"): fără eliberare, după stop()+start() orice
+        # snapshot.start ar răspunde busy (re-review L)
+        _clear_inflight(cancel)(None)
         return False
     _close_fd(wdir)                             # de aici spool-ul înregistrat folosește _s.spool_fd
     sp = _Spool(name, fd, size, sha, conn, created=_s.clock(), last_read=_s.clock())
