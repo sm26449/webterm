@@ -197,6 +197,12 @@ trusted_dir() {   # trusted_dir PATH inspect|create: 0 safe, 2 absent (inspect o
     fi
   done
 }
+# Handoff 1 (audit 2026-12-05): `compgen -G "$OUT/sets/set-*"` trata calea configurată ca tipar:
+# sub `backup[1]` nu găsea setul (fals „niciun set") sau găsea setul lui `backup1`. Numele se caută
+# cu find într-un director dat literal; find nu urmează un symlink dat ca punct de pornire.
+has_set() {   # has_set DIR: DIR holds at least one set-* entry
+  [ -n "$(find "$1" -mindepth 1 -maxdepth 1 -name 'set-*' -print -quit 2>/dev/null)" ]
+}
 SET_PATHS=0
 if [ "$OP" != backup ] || [ "${WEBTERM_BACKUP_LAYOUT:-single}" = set ]; then
   SET_PATHS=1
@@ -224,7 +230,7 @@ if [ "$OP" = verify-set ] && [ "$IF_DUE" = 1 ]; then
   if [ "$OUT_EXISTS" = 1 ] && [ -L "$OUT/sets" ]; then
     bk_refuse "the set root is a symlink" "REFUSING: $OUT/sets is a symlink — nothing was read."
   fi
-  if [ "$OUT_EXISTS" = 0 ] || ! compgen -G "$OUT/sets/set-*" >/dev/null; then
+  if [ "$OUT_EXISTS" = 0 ] || ! has_set "$OUT/sets"; then
     echo "verify-set: no backup set exists yet — nothing to do"; exit 0
   fi
   if [ "$STATE_EXISTS" = 1 ] && ! verify_due; then
@@ -609,9 +615,9 @@ set_prepare() {   # H2: $OUT and $STATE_DIR stay root's; the gateway uid gets se
 }
 VS_FAILED=0
 verify_set() {   # the whole-set restore test, newest index first, serially (§12.10.2); read-only
-  local list setname idx priv out rc sha outcome res=() seq run bundle line
+  local list setname idx priv out rc sha outcome res=() seq run bundle line idxs=()
   # L4: niciun set încă (prima noapte) → nimic de testat, niciun avertisment
-  if ! compgen -G "$SET_ROOT/set-*" >/dev/null; then
+  if ! has_set "$SET_ROOT"; then
     echo "verify-set: no backup set yet — nothing to test"
     return 0
   fi
@@ -632,7 +638,9 @@ verify_set() {   # the whole-set restore test, newest index first, serially (§1
     VS_FAILED=1
     return 1
   fi
-  for idx in $(printf '%s\n' "$list" | sed -n 's/^index //p'); do
+  # fără expandare de nume: lista vine dintr-un director pe care îl scrie uid-ul gateway-ului
+  mapfile -t idxs < <(printf '%s\n' "$list" | sed -n 's/^index //p')
+  for idx in "${idxs[@]}"; do
     seq=$(printf '%s' "$idx" | sed -n 's/^idx-0*\([0-9][0-9]*\)-.*/\1/p')
     run=$(printf '%s' "$idx" | sed -n 's/^idx-[0-9]*-\([0-9a-f]*\)\.wtbi$/\1/p')
     # directorul privat e al root-ului (în $OUT, al root-ului); constructorul primește doar w/, al lui

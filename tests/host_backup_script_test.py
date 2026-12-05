@@ -2476,6 +2476,48 @@ def test_m1a(e):
     finally:
         os.unlink(os.path.join(e.scripts, "host-health.sh"))
 
+def test_glob1(e):
+    """Audit 2026-12-05, handoff 1: the configured backup path is never a glob. Under a literal
+    `backup[1]` the timer and the restore test find the set there (not a false "no set"), and an
+    empty `empty[1]` is not mistaken for a sibling `empty1` that holds a set."""
+    print("── audit 2026-12-05, handoff 1: glob characters in the backup path")
+    log = _health_log(e)
+    try:
+        kf = e.key_file("g1.key")
+        set_volume(e, "g1v", kf)
+        e.app("g1v", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+        base = os.path.join(e.base, "g1")
+        os.makedirs(base, 0o700)
+        out, state = os.path.join(base, "backup[1]"), os.path.join(base, "state")
+        XS = {"WEBTERM_VOLUME": "g1v", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": out,
+              "WEBTERM_BACKUP_STATE_DIR": state, "WEBTERM_BACKUP_LAYOUT": "set"}
+        rc, o = e.run("backup.sh", extra=XS)
+        check("handoff 1: a set run into a literal backup[1] commits", rc == 0 and "backup set: committed" in o, o[-300:])
+        last_ok = os.path.join(state, "last-ok")
+        if os.path.exists(last_ok):
+            os.unlink(last_ok)
+        n = len(_records(log))
+        rc, o = e.run("backup.sh", "--verify-set", "--if-due", extra=XS)
+        recs = _records(log)[n:]
+        check("handoff 1: the due timer under backup[1] verifies the set there and records ok",
+              rc == 0 and [r[:2] for r in recs] == [["backup-verify", "ok"]] and os.path.exists(last_ok),
+              (o[-300:], recs))
+        n = len(_records(log))
+        rc, o = e.run("backup.sh", "--verify-set", extra=XS)
+        recs = _records(log)[n:]
+        check("handoff 1: manual --verify-set under backup[1] verifies too",
+              rc == 0 and [r[:2] for r in recs] == [["backup-verify", "ok"]], (o[-300:], recs))
+        empty = os.path.join(base, "empty[1]")
+        os.makedirs(os.path.join(empty, "sets"), 0o700)
+        os.chmod(empty, 0o700)
+        os.makedirs(os.path.join(base, "empty1", "sets", "set-" + "b" * 32), 0o700)
+        n = len(_records(log))
+        rc, o = e.run("backup.sh", "--verify-set", "--if-due", extra=dict(XS, WEBTERM_BACKUP_DIR=empty))
+        check("handoff 1: an empty empty[1] is not matched to the sibling empty1's set → timer inert",
+              rc == 0 and "no backup set" in o and e.calls() == "" and len(_records(log)) == n, (o[-300:], e.calls()))
+    finally:
+        os.unlink(os.path.join(e.scripts, "host-health.sh"))
+
 def test_ld(e):
     """Verification of phase 5, L-d: the passphrase file lives under the root-owned run directory
     (/run/webterm-backup: tmpfs), created 0700 when missing, refused when it is a symlink or someone
@@ -2604,7 +2646,7 @@ def test_lh(e):
 # suita trecuse de 420 s (termenul per-suită din run-tests.sh) după testele de seturi: partea de
 # seturi rulează din host_backup_sets_test.py, cu acelaşi Env şi aceleaşi ajutoare
 SET_TESTS = ("test_sets", "test_h1", "test_h2", "test_m1r", "test_m2r", "test_m3r", "test_m4r",
-             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_h1a", "test_m1a", "test_ld", "test_le", "test_lg", "test_lh")
+             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_h1a", "test_m1a", "test_glob1", "test_ld", "test_le", "test_lg", "test_lh")
 
 
 def main(only_sets=False):
@@ -2622,7 +2664,7 @@ def main(only_sets=False):
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_h1a, test_m1a, test_ld, test_le, test_lg, test_lh):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_h1a, test_m1a, test_glob1, test_ld, test_le, test_lg, test_lh):
             if (t.__name__ in SET_TESTS) != only_sets:
                 continue
             if not want or t.__name__ in want:
