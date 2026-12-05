@@ -2422,6 +2422,60 @@ def test_h1a(e):
     check("H1: layout not 'set' → the timer is still an early no-op", rc == 0 and "nothing to do" in o
           and e.calls() == "", o[-300:])
 
+def test_m1a(e):
+    """Audit 2026-12-05, M1: a set on disk that no passphrase-opening set answers for (set-list says
+    `set: none`) is a failed whole-set test, not "nothing to test": exit 1, `backup-verify` error,
+    the nightly turns `warn`; last-ok and verify.json's last_ok stay. An empty set root stays quiet."""
+    print("── audit 2026-12-05, M1: an existing set that cannot be opened")
+    log = _health_log(e)
+    try:
+        kf = e.key_file("m1a.key")
+        set_volume(e, "m1av", kf)
+        e.app("m1av", ["WEBTERM_MASTER_KEY_FILE=" + kf, "WEBTERM_TX_RECORDINGS=1"], running=False)
+        base = os.path.join(e.base, "m1a")
+        os.makedirs(base, 0o700)
+        out, state = os.path.join(base, "out"), os.path.join(base, "state")
+        XS = {"WEBTERM_VOLUME": "m1av", "WEBTERM_BACKUP_PASSPHRASE": PASS, "WEBTERM_BACKUP_DIR": out,
+              "WEBTERM_BACKUP_STATE_DIR": state, "WEBTERM_BACKUP_LAYOUT": "set"}
+        # rădăcina de seturi există, dar e goală → tăcere (prima noapte), nu eroare
+        os.makedirs(os.path.join(out, "sets"), 0o700)
+        os.chmod(out, 0o700)
+        n = len(_records(log))
+        rc, o = e.run("backup.sh", "--verify-set", extra=XS)
+        check("M1: an empty set root → exit 0, nothing to test, no error record",
+              rc == 0 and "no backup set yet" in o
+              and not any(r[1] == "error" for r in _records(log)[n:]), (o[-300:], _records(log)[n:]))
+        e.run("backup.sh", extra=XS)
+        rc, o = e.run("backup.sh", "--verify-set", extra=XS)
+        last_ok = os.path.join(state, "last-ok")
+        vj = os.path.join(state, "set", "verify.json")
+        check("M1: setup — the set verifies with the right passphrase", rc == 0 and os.path.exists(last_ok), o[-300:])
+        snap = (open(last_ok).read(), os.stat(last_ok).st_mtime_ns, json.load(open(vj)).get("last_ok"))
+        wrong = dict(XS, WEBTERM_BACKUP_PASSPHRASE=PASS + "-changed")
+        n = len(_records(log))
+        rc, o = e.run("backup.sh", "--verify-set", extra=wrong)
+        recs = _records(log)[n:]
+        check("M1: manual --verify-set, no set opens → exit 1 and a `backup-verify` error (not a silent pass)",
+              rc == 1 and [r[:2] for r in recs] == [["backup-verify", "error"]] and "none opens" in o, (o[-300:], recs))
+        check("…last-ok and verify.json's last_ok are kept",
+              (open(last_ok).read(), os.stat(last_ok).st_mtime_ns, json.load(open(vj)).get("last_ok")) == snap, snap)
+        # scadent (last-ok vechi) → timerul rulează testul și eșuează la fel
+        open(last_ok, "w").write("1000\n")
+        n = len(_records(log))
+        rc, o = e.run("backup.sh", "--verify-set", "--if-due", extra=wrong)
+        recs = _records(log)[n:]
+        check("M1: the due timer → exit 1, `backup-verify` error, last-ok untouched",
+              rc == 1 and [r[:2] for r in recs] == [["backup-verify", "error"]]
+              and open(last_ok).read() == "1000\n", (o[-300:], recs))
+        n = len(_records(log))
+        rc, o = e.run("backup.sh", extra=wrong)
+        recs = _records(log)[n:]
+        check("M1: the nightly with the due test unable to open the set → the `backup` record is warn",
+              rc == 0 and [r[:2] for r in recs] == [["backup-verify", "error"], ["backup", "warn"]]
+              and "did not pass" in recs[-1][2] and open(last_ok).read() == "1000\n", (o[-300:], recs))
+    finally:
+        os.unlink(os.path.join(e.scripts, "host-health.sh"))
+
 def test_ld(e):
     """Verification of phase 5, L-d: the passphrase file lives under the root-owned run directory
     (/run/webterm-backup: tmpfs), created 0700 when missing, refused when it is a symlink or someone
@@ -2550,7 +2604,7 @@ def test_lh(e):
 # suita trecuse de 420 s (termenul per-suită din run-tests.sh) după testele de seturi: partea de
 # seturi rulează din host_backup_sets_test.py, cu acelaşi Env şi aceleaşi ajutoare
 SET_TESTS = ("test_sets", "test_h1", "test_h2", "test_m1r", "test_m2r", "test_m3r", "test_m4r",
-             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_h1a", "test_ld", "test_le", "test_lg", "test_lh")
+             "test_l1r", "test_l2r", "test_l4r", "test_m1v", "test_lb", "test_lc", "test_h1a", "test_m1a", "test_ld", "test_le", "test_lg", "test_lh")
 
 
 def main(only_sets=False):
@@ -2568,7 +2622,7 @@ def main(only_sets=False):
     want = set(sys.argv[1:])         # o parte a suitei: numele funcţiilor test_* (rulare locală)
     try:
         for t in (test_backup, test_restore, test_hostops, test_rcm1, test_m1, test_m2, test_rm1, test_rm2,
-                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_h1a, test_ld, test_le, test_lg, test_lh):
+                  test_rm3, test_sets, test_h1, test_h2, test_m1r, test_m2r, test_m3r, test_m4r, test_l1r, test_l2r, test_l4r, test_m1v, test_lb, test_lc, test_h1a, test_m1a, test_ld, test_le, test_lg, test_lh):
             if (t.__name__ in SET_TESTS) != only_sets:
                 continue
             if not want or t.__name__ in want:

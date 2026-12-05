@@ -624,8 +624,13 @@ verify_set() {   # the whole-set restore test, newest index first, serially (§1
   fi
   setname=$(printf '%s\n' "$list" | sed -n 's/^set: //p')
   if [ -z "$setname" ] || [ "$setname" = none ]; then
-    echo "verify-set: no backup set opens with this passphrase — nothing to test"
-    return 0
+    # M1 (audit 2026-12-05): un set există pe disc (verificat mai sus), dar niciunul nu se deschide
+    # (parolă schimbată, antet stricat): nu e „nimic de testat", e un test care n-a putut verifica
+    # nimic. Eșec înregistrat, propagat la nightly (VS_FAILED); last-ok și verify.json rămân neatinse.
+    echo "verify-set: backup sets exist, but none opens with the configured passphrase (changed passphrase, or a damaged set header) — nothing could be tested" >&2
+    vf_record error "whole-set restore test: no backup set on disk opens with the configured passphrase (changed, or a damaged set header)"
+    VS_FAILED=1
+    return 1
   fi
   for idx in $(printf '%s\n' "$list" | sed -n 's/^index //p'); do
     seq=$(printf '%s' "$idx" | sed -n 's/^idx-0*\([0-9][0-9]*\)-.*/\1/p')
