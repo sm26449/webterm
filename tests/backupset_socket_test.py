@@ -915,15 +915,39 @@ async def g_l1(st, hk, path):
     open_during = True
     try:
         os.fstat(fd)
+        os.pread(fd, 1, 0)                        # citirea în curs continuă pe fd-ul deschis
     except OSError:
         open_during = False
     held = not slot_free()
+    # audit 2026-12-05 L1: numele dispare din spool la stop(), nu la pornirea următoare (care măture
+    # spool-ul și ascundea scăparea): verificat ÎNAINTE de start()
+    gone_at_stop = sp.name not in spool_files()
     ctlsock._busy_done(sp)
     freed = await wait_for(lambda: slot_free())
+    gone_after = sp.name not in spool_files()
     s.close()
     ok = await ctlsock.start()
     check("stop() with a read in flight: the spool's fd and snapshot stay until the read ends, then freed",
           open_during and held and freed and ok, (open_during, held, freed))
+    check("…and the spool file is unlinked at stop(), before any restart",
+          gone_at_stop and gone_after, (gone_at_stop, gone_after, spool_files()))
+    # un start() între stop() și sfârșitul citirii: drop-ul amânat nu șterge un nume din spool-ul nou
+    s = await asyncio.to_thread(raw_conn, path)
+    await asyncio.to_thread(send, s, set_start())
+    a = await asyncio.to_thread(recv, s)
+    sp = ctlsock._s.spools[a["snap"]]
+    sp.busy = True
+    await ctlsock.stop()
+    ok = await ctlsock.start()
+    same = config.DATA_DIR / ".ctl" / "spool" / sp.name
+    same.write_bytes(b"x")
+    ctlsock._busy_done(sp)
+    survived = same.exists()
+    same.unlink(missing_ok=True)
+    freed = await wait_for(lambda: slot_free())
+    s.close()
+    check("…a deferred drop after a restart never unlinks a same-named file in the new spool",
+          ok and survived and freed, (ok, survived, freed))
 
 
 async def g_l2(st, hk, path):

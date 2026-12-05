@@ -112,6 +112,7 @@ class _Spool:
     gens: list = None                   # gen-urile lui `entries`, calculate o dată (M2)
     busy: bool = False                  # o citire în thread: janitor-ul nu închide fd-urile de sub ea
     drop_pending: bool = False          # stop() a cerut închiderea în timpul unei citiri: la sfârșitul ei
+    unlinked: bool = False              # numele a fost deja șters din spool (stop() cu o citire în curs)
 
 
 @dataclass
@@ -264,7 +265,11 @@ async def stop() -> None:
     for sp in list(_s.spools.values()):
         if sp.busy:
             # L1: o citire e în curs într-un thread: fd-urile nu se închid de sub ea; se eliberează
-            # la sfârșitul ei (_busy_done)
+            # la sfârșitul ei (_busy_done). Numele însă se șterge ACUM, cât spool_fd e încă deschis
+            # (audit 2026-12-05 L1): mai târziu directorul nu mai e al nostru, iar fișierul rămânea pe
+            # disc până la pornirea următoare. Citirea continuă pe fd-ul deschis (unlink nu-l afectează).
+            _unlink_spool(sp.name)
+            sp.unlinked = True
             sp.drop_pending = True
             continue
         _drop(sp)
@@ -295,7 +300,9 @@ def _drop(sp):
     if fd is not None and fd >= 0:
         with contextlib.suppress(OSError):
             os.close(fd)
-        _unlink_spool(sp.name)
+        if not sp.unlinked:
+            # după stop() + start(), spool_fd e alt director: un nume deja șters nu se mai caută în el
+            _unlink_spool(sp.name)
 
 
 def _busy_done(sp):
