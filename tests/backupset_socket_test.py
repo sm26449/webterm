@@ -968,6 +968,36 @@ async def g_l1(st, hk, path):
     ok = await ctlsock.start()
     check("L-d: a second stop() with the read still in flight leaves a same-named file in the new spool alone",
           ok and survived and freed, (ok, survived, freed))
+    # L-b (review): stop() cât un worker de snapshot încă scrie: worker-ul își șterge spool-ul parțial
+    # prin propria copie a fd-ului directorului, deci fișierul dispare ÎNAINTE de start()
+    gate, started = threading.Event(), threading.Event()
+    real = backup.spool_set_snapshot
+
+    def slow(f, layout, include, cancel):
+        snap = real(f, layout, include, cancel)
+        started.set()
+        gate.wait(10)
+        return snap
+    ctlsock._s.set_worker = slow
+    try:
+        s = await asyncio.to_thread(raw_conn, path)
+        await asyncio.to_thread(send, s, set_start())
+        await asyncio.to_thread(started.wait, 10)
+        partial = len(spool_files()) == 1
+        # clientul pleacă (conexiunea se închide, deci wait_closed din stop() nu mai așteaptă
+        # worker-ul), apoi stop() închide spool_fd cât worker-ul încă rulează
+        s.close()
+        await asyncio.sleep(0.3)
+        await ctlsock.stop()
+        gate.set()
+        freed = await wait_for(lambda: slot_free() and ctlsock._s.inflight is None)
+        gone = spool_files() == []
+    finally:
+        ctlsock._s.set_worker = None
+        gate.set()
+    ok = await ctlsock.start()
+    check("L-b: stop() during an in-flight snapshot worker → its partial spool is gone before any restart",
+          partial and freed and gone and ok, (partial, freed, gone, ok, spool_files()))
 
 
 async def g_l2(st, hk, path):

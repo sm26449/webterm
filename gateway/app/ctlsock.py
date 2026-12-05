@@ -611,13 +611,31 @@ async def _op_start(req, reader, writer, conn, peer):
         name = secrets.token_hex(16)
         fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
                      dir_fd=_s.spool_fd)
+        # L-b (review 2026-12-05): worker-ul primește propria copie a fd-ului directorului spool. stop()
+        # închide _s.spool_fd cât worker-ul încă rulează; cu fd-ul capturat, ștergerea lui la anulare
+        # mergea pe un fd închis (sau refolosit între timp), iar spool-ul parțial rămânea pe disc.
+        # Copia o închide cine preia spool-ul: _orphaned, ramura de eșec sau înregistrarea.
+        try:
+            wdir = os.dup(_s.spool_fd)
+        except OSError:
+            _close_fd(fd)
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=_s.spool_fd)
+            raise
         loop = asyncio.get_running_loop()
         # de aici worker-ul e proprietarul spool-ului (îl şterge el la eşec / anulare)
-        if layout is None:
-            fut = loop.run_in_executor(None, _worker, fd, name, req["recordings"] == "all", cancel, _s.spool_fd)
-        else:
-            fut = loop.run_in_executor(None, _set_worker, fd, name, req["recordings"] == "all", cancel,
-                                       _s.spool_fd, layout)
+        try:
+            if layout is None:
+                fut = loop.run_in_executor(None, _worker, fd, name, req["recordings"] == "all", cancel, wdir)
+            else:
+                fut = loop.run_in_executor(None, _set_worker, fd, name, req["recordings"] == "all", cancel,
+                                           wdir, layout)
+        except BaseException:
+            _close_fd(fd)
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=wdir)
+            _close_fd(wdir)
+            raise
         fut.add_done_callback(_clear_inflight(cancel, unless_ready=True))
     finally:
         if fut is None:
@@ -628,7 +646,7 @@ async def _op_start(req, reader, writer, conn, peer):
     except BaseException:
         # task-ul conexiunii anulat (oprire): worker-ul e oprit, slotul îl eliberează callback-ul lui
         cancel.set()
-        fut.add_done_callback(_orphaned(fd, name))
+        fut.add_done_callback(_orphaned(fd, name, wdir))
         if fut.done():                          # callback-ul „unless_ready" a trecut deja
             _clear_inflight(cancel)(None)
         raise
@@ -642,7 +660,7 @@ async def _op_start(req, reader, writer, conn, peer):
     if fut not in done:
         # deconectare (sau octeţi neaşteptaţi) în timpul snapshot-ului, ori bugetul de 15 min depăşit
         cancel.set()
-        fut.add_done_callback(_orphaned(fd, name))
+        fut.add_done_callback(_orphaned(fd, name, wdir))
         if fut.done():                          # gata, dar peer-ul a încălcat protocolul: slotul liber
             _clear_inflight(cancel)(None)
         why = "timeout" if not done else "peer gone"
@@ -652,7 +670,13 @@ async def _op_start(req, reader, writer, conn, peer):
                 await _send(writer, {"ok": False, "id": rid, "code": "backup.busy"})
         return False
     try:
-        res = fut.result()
+        try:
+            res = fut.result()
+        finally:
+            if fut.cancelled():
+                _orphaned(fd, name, wdir)(fut)  # worker-ul n-a rulat: spool-ul îl ștergem noi
+            elif fut.exception() is not None:
+                _close_fd(wdir)                 # worker-ul a șters deja spool-ul, prin wdir
         snap = None
         if layout is None:
             size, sha, unpacked = res
@@ -671,6 +695,12 @@ async def _op_start(req, reader, writer, conn, peer):
         await _audit(peer, "snapshot.start", 500, type(e).__name__)
         await _send(writer, {"ok": False, "id": rid, "code": "backup.failed"})
         return True
+    if _s.spool_fd is None:
+        # stop() a venit între sfârșitul worker-ului și aici: nimeni nu mai citește spool-ul, iar
+        # _drop n-ar mai avea director în care să-l șteargă
+        _orphaned(fd, name, wdir)(fut)
+        return False
+    _close_fd(wdir)                             # de aici spool-ul înregistrat folosește _s.spool_fd
     sp = _Spool(name, fd, size, sha, conn, created=_s.clock(), last_read=_s.clock())
     if snap is not None:
         sp.snap, sp.layout = snap, layout
@@ -699,17 +729,27 @@ async def _op_start(req, reader, writer, conn, peer):
     return True
 
 
-def _orphaned(fd, name):
+def _close_fd(fd):
+    with contextlib.suppress(OSError):
+        os.close(fd)
+
+
+def _orphaned(fd, name, wdir):
     """The worker finished after its connection was gone: a spool nobody will read is removed, and
-    a set snapshot it produced is released (its pins would otherwise outlive everyone)."""
+    a set snapshot it produced is released (its pins would otherwise outlive everyone). `wdir` is
+    the worker's own copy of the spool directory fd (review L-b): still valid after a stop()."""
     def done(f):
-        if not f.cancelled() and f.exception() is None:
-            res = f.result()
-            if type(res) is tuple and len(res) == 4 and res[3] is not None:
-                res[3].release()
-            with contextlib.suppress(OSError):
-                os.close(fd)
-            _unlink_spool(name)
+        try:
+            if f.cancelled() or f.exception() is None:
+                res = None if f.cancelled() else f.result()
+                if type(res) is tuple and len(res) == 4 and res[3] is not None:
+                    res[3].release()
+                _close_fd(fd)
+                with contextlib.suppress(OSError):
+                    os.unlink(name, dir_fd=wdir)
+            # altfel worker-ul a eșuat și a șters deja spool-ul, prin același wdir
+        finally:
+            _close_fd(wdir)
     return done
 
 
