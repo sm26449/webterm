@@ -268,8 +268,9 @@ async def stop() -> None:
             # la sfârșitul ei (_busy_done). Numele însă se șterge ACUM, cât spool_fd e încă deschis
             # (audit 2026-12-05 L1): mai târziu directorul nu mai e al nostru, iar fișierul rămânea pe
             # disc până la pornirea următoare. Citirea continuă pe fd-ul deschis (unlink nu-l afectează).
-            _unlink_spool(sp.name)
-            sp.unlinked = True
+            if not sp.unlinked:         # L-d (review): un al doilea stop() nu-l mai caută
+                _unlink_spool(sp.name)
+                sp.unlinked = True
             sp.drop_pending = True
             continue
         _drop(sp)

@@ -948,6 +948,26 @@ async def g_l1(st, hk, path):
     s.close()
     check("…a deferred drop after a restart never unlinks a same-named file in the new spool",
           ok and survived and freed, (ok, survived, freed))
+    # L-d (review): un al doilea stop() (după un start()) cu aceeași citire încă în curs nu caută din
+    # nou numele, acum în spool-ul nou
+    s = await asyncio.to_thread(raw_conn, path)
+    await asyncio.to_thread(send, s, set_start())
+    a = await asyncio.to_thread(recv, s)
+    sp = ctlsock._s.spools[a["snap"]]
+    sp.busy = True
+    await ctlsock.stop()
+    await ctlsock.start()
+    same = config.DATA_DIR / ".ctl" / "spool" / sp.name
+    same.write_bytes(b"x")
+    await ctlsock.stop()
+    survived = same.exists()
+    same.unlink(missing_ok=True)
+    ctlsock._busy_done(sp)
+    freed = await wait_for(lambda: slot_free())
+    s.close()
+    ok = await ctlsock.start()
+    check("L-d: a second stop() with the read still in flight leaves a same-named file in the new spool alone",
+          ok and survived and freed, (ok, survived, freed))
 
 
 async def g_l2(st, hk, path):
