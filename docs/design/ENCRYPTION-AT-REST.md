@@ -2578,6 +2578,26 @@ destination fixtures; the decision code is the single file's, covered by `erasur
   The passphrase file lives in `/run/webterm-backup/p.<pid>.*` (root, 0700, tmpfs; stale entries of
   dead PIDs swept at start) (L-d). System health ignores `backup-verify` unless the last `backup`
   record says layout `set`; an unhealthy app during the timer is a `warn` skip (L-e).
+- **Audit of v3.9.3** (2026-12-05, `.audit/2026-12-05-last10days-codex.md`). H1: in set mode (and
+  for every set command, including the timer once the layout is `set`) `WEBTERM_BACKUP_DIR` and
+  `WEBTERM_BACKUP_STATE_DIR` are checked before root's first filesystem operation on them — the
+  `mkdir` / `chmod 700` of the backup directory, the docker bind mounts, and the timer's read of
+  `last-ok`; before, `mkdir -p` / `chmod` ran first and the L-c refusal came after the tree had been
+  touched. `trusted_dir` walks the path one component at a time with `lstat`: absolute, no `.` / `..`,
+  no symlink anywhere (stricter than L-c's "real path": the configured spelling is what root uses
+  later, so a link in it is a name someone else may control), each ancestor root's and not
+  group/other-writable unless sticky, the directory itself root's and private; missing components are
+  created `0700` one at a time and re-checked. The early no-op of the timer without layout `set` stays
+  first. M1: set directories on disk with no set that opens (`set-list` → `set: none`: changed
+  passphrase, damaged header) are a failed pass, `backup-verify` error, exit 1, the nightly `backup`
+  record `warn`; `last-ok` and `verify.json`'s `last_ok` are untouched; an empty set root stays a
+  quiet "nothing to test". Handoff 1 (reproduced): set discovery used `compgen -G "$OUT/sets/set-*"`,
+  a glob over the configured path — under a literal `backup[1]` no set was found (the timer and the
+  pass were silently inert), and an empty `empty[1]` matched a sibling `empty1`; it is now `find` on
+  the literal directory, and the index list is no longer subject to pathname expansion. L1
+  (`ctlsock`): `stop()` with a read in flight unlinks the spool's name while the spool directory fd
+  is still open; the deferred drop closes the fd and releases the snapshot but does not unlink again
+  (after a restart the name would resolve in the new spool).
 - **Exit codes**: backup.sh exits 0 (committed; warnings in host health), 1 (refused), 2 (usage),
   4 (the set run's outcome is uncertain: the next run re-inspects the set).
 - **Found by the real-container run** (`scripts/e2e-backupset.sh`, in `ci-local.sh backup`): the

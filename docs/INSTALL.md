@@ -1082,9 +1082,11 @@ Design: [ENCRYPTION-AT-REST.md §12.10.2](design/ENCRYPTION-AT-REST.md#12102-inc
 **Enable it** (protected volumes only; the default stays one archive per night): add
 `WEBTERM_BACKUP_LAYOUT=set` to `/etc/default/webterm-backup`. The next nightly run creates
 `sets/set-<id>/` in `WEBTERM_BACKUP_DIR`; `WEBTERM_BACKUP_KEEP` then counts indexes, not archives.
-`WEBTERM_BACKUP_DIR` must be a real directory (not a symlink) owned by root, and so must every
-directory above it (or not writable by others, or sticky like `/tmp`); the same holds for the state
-directory. A run
+`WEBTERM_BACKUP_DIR` must be given as an absolute path with no symlink anywhere in it (write the
+real path, not one through a linked folder); the directory itself must be root's and not writable by
+group or others, and every directory above it root's and not writable by group or others (a sticky
+folder like `/tmp` is fine). The same holds for the state directory. These checks run before the
+script creates, re-modes or reads anything in either place. A run
 falls back to one archive, and says why in its log and in System health, when:
 
 - an off-host destination is configured (`WEBTERM_BACKUP_RSYNC`, `_FTPS`, `_REMOTE`): sets are local only;

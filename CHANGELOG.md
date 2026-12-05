@@ -9,6 +9,25 @@ back.
 
 ## [Unreleased]
 
+### Security
+- **Backup sets: the backup and state directories are checked before root touches them.** With
+  `WEBTERM_BACKUP_LAYOUT=set`, `backup.sh` created and re-moded the backup directory (and the restore
+  test's timer read its timestamp) before checking that the path was safe, so a configuration it then
+  refused could already have changed directories on the host. Both paths are now checked first, and
+  a symlink anywhere in either path is refused: write the real path. Single-archive backups are
+  unchanged.
+
+### Fixed
+- **Backup sets: a set that cannot be opened no longer passes the restore test silently.** When
+  sets existed on disk but none opened with the configured passphrase (the passphrase was changed,
+  or a set header was damaged), the whole-set restore test said "nothing to test" and exited 0. It
+  now fails and shows in System health (*Backup set restore test*, and a warning on the nightly
+  backup), keeping the date of the last successful test.
+- **Backup sets: a backup directory whose name has `[`, `*` or `?` works.** Such a name was read as a
+  pattern, so under `backup[1]` the restore test found no set and never ran.
+- **A backup in progress at gateway shutdown no longer leaves its temporary file behind** until the
+  next start.
+
 ## [3.9.3] — 2026-12-04 · agent (63)
 
 ### Added
