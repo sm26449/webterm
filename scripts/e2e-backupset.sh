@@ -194,14 +194,21 @@ else no "verify-set after the kills"; last 6; fi
 # ── 4. sistem de fişiere mic: spaţiu şi inode-uri ─────────────────────────────────────────────────
 echo "── size- and inode-limited backup filesystem"
 mkdir -p "$SMALL"
-mount -t tmpfs -o size=2m,nr_inodes=4096 tmpfs "$SMALL"
+# mode=0700: rădăcina implicită a unui tmpfs e 1777 (scriibilă de toți, sticky), iar backup.sh refuză
+# un director de backup scriibil de alții (H1, audit 2026-12-05) — fără mode verificările de mai jos
+# treceau prin acel refuz, nu prin cel de spațiu / inode-uri pe care îl caută
+mount -t tmpfs -o mode=0700,size=2m,nr_inodes=4096 tmpfs "$SMALL"
 if WEBTERM_BACKUP_DIR="$SMALL" WEBTERM_BACKUP_STATE_DIR="$WORK/state-small" bk $VOL $APP; then no "a 2 MiB backup fs accepted the set"
-else ok "a 2 MiB backup fs → refused"; last 2; fi
+elif grep -q 'not enough space in the backup directory' "$WORK/last.log"; then ok "a 2 MiB backup fs → refused for space"
+else no "a 2 MiB backup fs refused for another reason"; last 4; fi
 [ -z "$(find "$SMALL" -name 'idx-*' 2>/dev/null)" ] && ok "…no index published there" || no "an index appeared on the small fs"
 umount "$SMALL"
-mount -t tmpfs -o size=512m,nr_inodes=40 tmpfs "$SMALL"
-if WEBTERM_BACKUP_DIR="$SMALL" WEBTERM_BACKUP_STATE_DIR="$WORK/state-small" bk $VOL $APP; then no "a 40-inode backup fs accepted the set"
-else ok "a 40-inode backup fs → refused"; last 2; fi
+# 4 GiB: peste rezerva minimă (HEADROOM_MIN = 1 GiB), ca refuzul să vină de la inode-uri; 20 de
+# inode-uri < INODE_SLACK (16) + directoarele unui set nou + cel puțin un obiect + cele deja folosite
+mount -t tmpfs -o mode=0700,size=4g,nr_inodes=20 tmpfs "$SMALL"
+if WEBTERM_BACKUP_DIR="$SMALL" WEBTERM_BACKUP_STATE_DIR="$WORK/state-small" bk $VOL $APP; then no "a 20-inode backup fs accepted the set"
+elif grep -q 'not enough free inodes in the backup directory' "$WORK/last.log"; then ok "a 20-inode backup fs → refused for inodes"
+else no "a 20-inode backup fs refused for another reason"; last 4; fi
 [ -z "$(find "$SMALL" -name 'idx-*' 2>/dev/null)" ] && ok "…no index published there" || no "an index appeared on the inode-limited fs"
 umount "$SMALL"
 
