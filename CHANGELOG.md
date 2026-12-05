@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.9.4] — 2026-12-05 · agent (63)
+
 ### Security
 - **Backup sets: the backup and state directories are checked before root touches them.** With
   `WEBTERM_BACKUP_LAYOUT=set`, `backup.sh` created and re-moded the backup directory (and the restore
