@@ -1040,12 +1040,19 @@ def cmd_set_list(args):
     """`hostops set-list --root DIR`: the current set and its committed indexes, newest first (the
     whole-set pass's order). Shared lock; prints `set <name>` then `index <name>` lines."""
     try:
-        name, idx = backupstore.committed_indexes(args.root, _passphrase(), unlocked_copy=args.unlocked_copy)
+        cond = {}
+        name, idx = backupstore.committed_indexes(args.root, _passphrase(), unlocked_copy=args.unlocked_copy,
+                                                  condition=cond)
     except backupstore.Refused as e:
         _outcome("skipped-lock" if e.code == "lock" else "structural")
         raise Refused(str(e)) from None
     if name is None:
         print("set: none")
+        # L-a (audit 2026-12-05): de ce — backup.sh deosebește o inițializare abandonată de un set
+        # care există și nu se deschide; o imagine fără liniile astea e tratată ca a doua
+        print("none: %s" % cond.get("none", "unopenable"))
+        if cond.get("detail"):
+            print("none-detail: %s" % cond["detail"])
         return EXIT_OK
     print("set: %s" % name)
     for n in idx:

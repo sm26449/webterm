@@ -2456,7 +2456,8 @@ def test_m1a(e):
         rc, o = e.run("backup.sh", "--verify-set", extra=wrong)
         recs = _records(log)[n:]
         check("M1: manual --verify-set, no set opens → exit 1 and a `backup-verify` error (not a silent pass)",
-              rc == 1 and [r[:2] for r in recs] == [["backup-verify", "error"]] and "none opens" in o, (o[-300:], recs))
+              rc == 1 and [r[:2] for r in recs] == [["backup-verify", "error"]] and "none could be opened" in o
+              and "possible causes" in o, (o[-300:], recs))
         check("…last-ok and verify.json's last_ok are kept",
               (open(last_ok).read(), os.stat(last_ok).st_mtime_ns, json.load(open(vj)).get("last_ok")) == snap, snap)
         # scadent (last-ok vechi) → timerul rulează testul și eșuează la fel
@@ -2473,8 +2474,42 @@ def test_m1a(e):
         check("M1: the nightly with the due test unable to open the set → the `backup` record is warn",
               rc == 0 and [r[:2] for r in recs] == [["backup-verify", "error"], ["backup", "warn"]]
               and "did not pass" in recs[-1][2] and open(last_ok).read() == "1000\n", (o[-300:], recs))
+        # L-a (review): o inițializare abandonată (prima noapte eșuată) nu e „parola schimbată"
+        out2, state2 = os.path.join(base, "out-ab"), os.path.join(base, "state-ab")
+        os.makedirs(os.path.join(out2, "sets", "set-" + "c" * 32, ".tmp"), 0o700)
+        open(os.path.join(out2, "sets", ".webterm-backup.lock"), "w").close()   # scriitorul îl crease
+        os.chmod(out2, 0o700)
+        XA = dict(XS, WEBTERM_BACKUP_DIR=out2, WEBTERM_BACKUP_STATE_DIR=state2)
+        n = len(_records(log))
+        rc, o = e.run("backup.sh", "--verify-set", extra=XA)
+        check("L-a: only an abandoned initialization → nothing to test, exit 0, no error, no passphrase blamed",
+              rc == 0 and "did not finish" in o and "passphrase" not in o
+              and not any(r[1] == "error" for r in _records(log)[n:]), (o[-300:], _records(log)[n:]))
+        rc, o = e.run("backup.sh", "--verify-set", "--if-due", extra=XA)
+        check("L-a: …the due timer too", rc == 0 and "passphrase" not in o
+              and not any(r[1] == "error" for r in _records(log)[n:]), (o[-300:], _records(log)[n:]))
+        rc, o = e.run("backup.sh", extra=XA)
+        recs = _records(log)[n:]
+        check("L-a: the nightly after it: no `backup-verify` error, the set commits, the `backup` record "
+              "does not blame the restore test", rc == 0 and "backup set: committed" in o
+              and not any(r[0] == "backup-verify" and r[1] == "error" for r in recs)
+              and recs and "did not pass" not in recs[-1][2], (o[-300:], recs))
+        # un fișier numit ca un set (nu director) → tot eroare, cu cauzele enumerate
+        out3 = os.path.join(base, "out-nd")
+        os.makedirs(os.path.join(out3, "sets"), 0o700)
+        os.chmod(out3, 0o700)
+        open(os.path.join(out3, "sets", "set-" + "d" * 32), "w").write("x")
+        open(os.path.join(out3, "sets", ".webterm-backup.lock"), "w").close()
+        n = len(_records(log))
+        rc, o = e.run("backup.sh", "--verify-set", extra=dict(XS, WEBTERM_BACKUP_DIR=out3,
+                                                              WEBTERM_BACKUP_STATE_DIR=os.path.join(base, "state-nd")))
+        recs = _records(log)[n:]
+        check("L-a: a set-* entry that is not a directory → error naming it, with the possible causes",
+              rc == 1 and [r[:2] for r in recs] == [["backup-verify", "error"]] and "not a directory" in o
+              and "possible causes" in o, (o[-300:], recs))
     finally:
         os.unlink(os.path.join(e.scripts, "host-health.sh"))
+
 
 def test_glob1(e):
     """Audit 2026-12-05, handoff 1: the configured backup path is never a glob. Under a literal

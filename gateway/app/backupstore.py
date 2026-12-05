@@ -1931,16 +1931,43 @@ def build_bundle(root, passphrase, set_name, index_name, out_dir, *, unlocked_co
         st.close()
 
 
-def committed_indexes(root, passphrase, *, unlocked_copy=False):
+def _no_set_condition(sets, rep):
+    """Why no set opened (committed_indexes): an entry named like a set that is not a directory
+    counts as a set that cannot be opened, never as "empty"."""
+    not_dir = [u for u in rep.unknown if u.endswith(" (not a directory)")
+               and bs._SET_DIR.fullmatch(u[:-len(" (not a directory)")])]
+    damaged = [x for x in sets if x.state == "damaged"]
+    other = [x for x in sets if x.state == "candidate"]
+    if not_dir or damaged or other:
+        parts = []
+        if other:
+            parts.append("%d with a header this passphrase does not open" % len(other))
+        if damaged:
+            parts.append("%d damaged (%s)" % (len(damaged), damaged[0].why))
+        if not_dir:
+            parts.append("%d not a directory" % len(not_dir))
+        return {"none": "unopenable", "detail": "; ".join(parts)}
+    if sets:
+        return {"none": "abandoned", "detail": "%d abandoned initialization(s)" % len(sets)}
+    return {"none": "empty", "detail": ""}
+
+
+def committed_indexes(root, passphrase, *, unlocked_copy=False, condition=None):
     """The current set's committed index names, newest first (for the whole-set pass), under the
-    shared lock. → (set_name, [index names]); no set opens → (None, [])."""
+    shared lock. → (set_name, [index names]); no set opens → (None, []). With `condition` (a dict),
+    a None answer also says why: `empty` (no set-* entry), `abandoned` (only abandoned
+    initializations) or `unopenable` (a set that is not abandoned is there and none opens), with a
+    short `detail` (audit 2026-12-05 L-a: the pass named the passphrase for a failed first night)."""
     st = _Store(root, passphrase, None)
     try:
         st.open()
         st.lock = SetLock(st.root_fd, exclusive=False, unlocked_copy=unlocked_copy)
-        sets, _ = _scan_root(st.root_fd, Report())
+        rep = Report()
+        sets, _ = _scan_root(st.root_fd, rep)
         cur, _sk = _choose(sets, passphrase, Report())
         if cur is None:
+            if condition is not None:
+                condition.update(_no_set_condition(sets, rep))
             return None, []
         st.set_fd = _open_dir(st.root_fd, cur.name)
         idx = _set_names(st.set_fd, Report(), cur.name)

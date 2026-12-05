@@ -615,7 +615,7 @@ set_prepare() {   # H2: $OUT and $STATE_DIR stay root's; the gateway uid gets se
 }
 VS_FAILED=0
 verify_set() {   # the whole-set restore test, newest index first, serially (§12.10.2); read-only
-  local list setname idx priv out rc sha outcome res=() seq run bundle line idxs=()
+  local list setname idx priv out rc sha outcome res=() seq run bundle line idxs=() why detail
   # L4: niciun set încă (prima noapte) → nimic de testat, niciun avertisment
   if ! has_set "$SET_ROOT"; then
     echo "verify-set: no backup set yet — nothing to test"
@@ -630,11 +630,21 @@ verify_set() {   # the whole-set restore test, newest index first, serially (§1
   fi
   setname=$(printf '%s\n' "$list" | sed -n 's/^set: //p')
   if [ -z "$setname" ] || [ "$setname" = none ]; then
-    # M1 (audit 2026-12-05): un set există pe disc (verificat mai sus), dar niciunul nu se deschide
-    # (parolă schimbată, antet stricat): nu e „nimic de testat", e un test care n-a putut verifica
-    # nimic. Eșec înregistrat, propagat la nightly (VS_FAILED); last-ok și verify.json rămân neatinse.
-    echo "verify-set: backup sets exist, but none opens with the configured passphrase (changed passphrase, or a damaged set header) — nothing could be tested" >&2
-    vf_record error "whole-set restore test: no backup set on disk opens with the configured passphrase (changed, or a damaged set header)"
+    why=$(printf '%s\n' "$list" | sed -n 's/^none: //p' | tail -n1)
+    detail=$(printf '%s\n' "$list" | sed -n 's/^none-detail: //p' | tail -n1 | cut -c1-100)
+    case "$why" in
+      empty|abandoned)
+        # L-a (audit 2026-12-05): doar inițializări abandonate (o primă noapte eșuată; scriitorul le
+        # șterge la rularea următoare, iar eșecul lui e în înregistrarea `backup`) = nimic de testat
+        echo "verify-set: no backup set yet${detail:+ ($detail: a first set run did not finish)} — nothing to test"
+        return 0 ;;
+    esac
+    # M1 (audit 2026-12-05): un set care nu e abandonat există pe disc, dar niciunul nu se deschide:
+    # nu e „nimic de testat", e un test care n-a putut verifica nimic. Eșec înregistrat, propagat la
+    # nightly (VS_FAILED); last-ok și verify.json rămân neatinse. Cauza nu se ghicește: se enumeră.
+    # O imagine fără linia `none:` ajunge tot aici (fail closed).
+    echo "verify-set: a backup set is on disk but none could be opened${detail:+ ($detail)} — possible causes: the passphrase was changed, a set header is damaged, or an entry named set-* is not a set — nothing could be tested" >&2
+    vf_record error "whole-set restore test: no backup set on disk could be opened${detail:+ ($detail)}; possible causes: changed passphrase, damaged set header, a stray set-* entry"
     VS_FAILED=1
     return 1
   fi
