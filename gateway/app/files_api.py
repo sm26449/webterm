@@ -254,6 +254,9 @@ async def fs_upload(host_id: int, request: Request, path: str,
     _check_staged_owner(host_id, path, user)    # a staged "move as root" file: its planner only
     if upload_id:
         _check_upload_id(upload_id)              # validează ÎNAINTE de log (anti log-injection) + core
+        length = request.headers.get("content-length", "").lstrip("0")
+        if length.isascii() and length.isdecimal() and (len(length) > 20 or int(length) > core.UPLOAD_CHUNK_MAX):
+            raise ApiError(413, "files.chunkTooLarge", "upload chunk exceeds 16 MiB")
         _log_chunk_start(host_id, upload_id, offset)
     async def source():
         async for chunk in request.stream():
@@ -266,6 +269,8 @@ async def fs_upload(host_id: int, request: Request, path: str,
         return {"ok": True, "written": written, "path": path}
     except core.AgentGone:
         raise ApiError(409, "host.offline", "the host is offline")
+    except core.UploadTooLarge as e:
+        raise ApiError(413, "files.chunkTooLarge", str(e))
     except core.UploadBusy as e:
         # Fereastra de reordonare e plină (upload pipelined: prea multe felii înaintea rândului lor).
         # 429 = backpressure, NU eroare: clientul dă un backoff scurt şi reîncearcă ACEEAŞI felie.

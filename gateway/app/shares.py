@@ -10,6 +10,13 @@ import time
 
 from . import authz, bgtasks, core, db, security, txhub
 
+def _retire_guests(hub, hashes=None):
+    # Toate huburile pierd accesul înainte ca vreun socket lent să poată amâna
+    # revocarea următoare sau eliberarea lockului ţinut de apelant.
+    gone = hub.drop_guests(hashes)
+    bgtasks.spawn(hub.notify_revoked(gone), "share-revoked")
+
+
 # INV-05 (docs/design/INVARIANTS.md): accesul derivat moare odată cu cel care l-a dat (logout, parolă, rol pierdut).
 async def revoke_all_shares(owner_email: str | None = None,
                              owner_id: int | None = None) -> int:
@@ -43,7 +50,7 @@ async def revoke_all_shares(owner_email: str | None = None,
                          " share_writable=0" + where, *args)
         for sid, hub in list(core.hubs.items()):
             if sid in sids:
-                await hub.revoke_shares()      # închide invitaţii deja conectaţi (stop broadcast)
+                _retire_guests(hub)      # închide invitaţii deja conectaţi (stop broadcast)
         return sum(1 for r in rows if (r["share_expires"] or 0) > now)
     # 3.8 (M3, recheck R-M3): gardul şi mutaţia pe ACELAŞI set fix de rânduri, identificate prin
     # (id, tokenul de atunci) ŞI criteriul de cont: un link înlocuit între timp (alt token, poate
@@ -82,11 +89,11 @@ async def revoke_all_shares(owner_email: str | None = None,
     for sid in sorted(revoked):
         hub = core.hubs.get(sid)
         if hub:
-            await hub.revoke_shares()
+            _retire_guests(hub)
     for sid in sorted(set(stale) - revoked):
         hub = core.hubs.get(sid)
         if hub:
-            await hub.revoke_shares(token_hashes=stale[sid])
+            _retire_guests(hub, stale[sid])
     return sum(1 for r in rows if (r["share_expires"] or 0) > now)
 
 
@@ -129,11 +136,12 @@ async def revoke_replay_links(owner_id: int | None = None) -> int:
 async def revoke_unauthorized_derived(uid: int) -> None:
     g = await authz.grants_for_user(uid)
     rows = await db.fetchall(
-        "SELECT id, host_id, share_writable, share_token FROM sessions WHERE share_token IS NOT NULL"
+        "SELECT id, host_id, created_by_id, share_writable, share_token FROM sessions WHERE share_token IS NOT NULL"
         " AND share_by_id=?", uid)
     for r in rows:
         have = await authz.perms_on(g, r["host_id"])
-        if "share.live" not in have or (r["share_writable"] and "share.live_write" not in have):
+        if ("share.live" not in have or (r["share_writable"] and "share.live_write" not in have)
+                or not may_publish_recording(have, r["created_by_id"], uid)):
             # M5: doar linkul evaluat (acelaşi token, acelaşi emitent); un link dat între timp de
             # altcineva pe acelaşi terminal rămâne, cu invitaţii lui
             await _revoke_link(r["id"], r["share_token"], " AND share_by_id=?", uid)
@@ -163,7 +171,8 @@ async def live_share_issuer_ok(row) -> bool:
         return False
     g = await authz.grants_for_user(uid)
     have = await authz.perms_on(g, row["host_id"])
-    return "share.live" in have and (not row["share_writable"] or "share.live_write" in have)
+    return ("share.live" in have and (not row["share_writable"] or "share.live_write" in have)
+            and may_publish_recording(have, row["created_by_id"], uid))
 
 
 async def revoke_shares_of_web_sessions(token_hashes) -> None:
@@ -188,7 +197,7 @@ async def _revoke_link(sid: str, tok: str, cond: str = "", *args) -> bool:
         return False
     hub = core.hubs.get(sid)
     if hub:
-        await hub.revoke_shares(token_hashes={tok})
+        _retire_guests(hub, {tok})
     return True
 
 
@@ -205,6 +214,16 @@ async def sweep_dead_live_links() -> int:
         "SELECT id, share_token, share_by_session FROM sessions WHERE share_token IS NOT NULL")
     alive = await security.valid_web_session_hashes(r["share_by_session"] for r in rows)
     dead = {r["id"]: r["share_token"] for r in rows if r["share_by_session"] not in alive}
+    return await _revoke_live_tokens(dead)
+
+
+async def revoke_links_on_host(host_id: int) -> None:
+    rows = await db.fetchall("SELECT id, share_token FROM sessions WHERE host_id=? AND share_token IS NOT NULL", host_id)
+    await _revoke_live_tokens({r["id"]: r["share_token"] for r in rows})
+    await delete_replay_links(" WHERE sid IN (SELECT id FROM sessions WHERE host_id=?)", host_id)
+
+
+async def _revoke_live_tokens(dead: dict) -> int:
     if not dead:
         return 0
     revoked: set = set()
@@ -220,8 +239,7 @@ async def sweep_dead_live_links() -> int:
     for sid in sorted(revoked):
         hub = core.hubs.get(sid)
         if hub:
-            gone = hub.drop_guests({dead[sid]})
-            bgtasks.spawn(hub.notify_revoked(gone), "share-revoked")
+            _retire_guests(hub, {dead[sid]})
     return len(revoked)
 
 
@@ -239,9 +257,7 @@ async def revoke_derived_on_host(host_id: int) -> None:
 
 
 def may_publish_recording(have: frozenset, created_by_id, issuer_id) -> bool:
-    """Înregistrarea ALTCUIVA rămâne publicată doar cât emitentul are `session.manage` pe host —
-    aceeaşi regulă ca la creare (`sessctl.require_session_control`: sesiunile pre-3.6, fără
-    creator, sunt ale oricui le vede). Folosită la curăţare şi la fiecare deschidere publică."""
-    if created_by_id is None or created_by_id == issuer_id:
+    """Publicarea unei înregistrări cu alt creator sau fără creator cere session.manage."""
+    if issuer_id is not None and created_by_id == issuer_id:
         return True
     return "session.manage" in have

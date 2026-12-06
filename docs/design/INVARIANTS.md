@@ -44,6 +44,8 @@ carried over. Switching to `ask` or to an agent host clears it.
 read it. The first fix still missed two paths: an `agent` row moved to `ssh`, and a move through
 `ask` and back. Both were critical findings in the 3.6.34 review.
 
+Stored SMTP and MQTT credentials are bound to their relay or broker address and port. Moving either endpoint requires a new password or an explicit credential removal where supported.
+
 **Applies equally to** Toolbox database connections, backup SFTP/FTPS destinations (and an OAuth
 hop wipes the direct credentials) and the "Test connection" button, which uses a stored password
 only on the same target.
@@ -96,6 +98,7 @@ whoever answers first receives it.
 - On a `require_2fa` host, opening a terminal and every risky action (`run`, files, update,
   provision) needs a second factor for **that user on that host**. That includes using it as a
   pivot: creating, re-pointing or testing a jump target through it (`hostmodel.validate_host`).
+- Deleting a host clears its windows and unused grants before its numeric ID can be reused.
 - A grant is single-use and lasts 120 s (`STEPUP_TTL`).
 - The window closes after 5 minutes of inactivity (`STEPUP_WINDOW`) and **never lasts more than
   60 minutes** (`STEPUP_WINDOW_MAX`). At 60 minutes, open terminals lock (`core.sweep_stepup_caps`).
@@ -143,6 +146,7 @@ whoever answers first receives it.
 - A **live share link** is a view of someone's terminal. A guest cannot do step-up, so on a
   `require_2fa` host the link works only while a verified operator is attached. When the operator
   leaves, guests lock (`SessionHub.has_operator` / `sync_guests`).
+- Publishing another person’s session or a session without a recorded creator requires ongoing `session.manage` on its host. Enabling Require 2FA revokes existing live and replay links for the host.
 - A link to a session that has ended is refused, and cleared.
 - Live links die when their creator logs out, changes password or loses `share.live` on that host
   (`share.live_write` for a writable link). The issuer's right is re-checked at every open and

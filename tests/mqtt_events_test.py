@@ -1038,6 +1038,10 @@ async def peer_phase2_tests(owner):
         # mutare A → B: retragerea lui A ÎNAINTE de conectarea la B, apoi B
         last_seq_a = doc_of(snaps(pa)[-1])["rev"]["seq"]
         r = await owner.post("/api/settings/mqtt", json=route_body("b.test", pb.port, pb.ca_pem, rev=rev))
+        C("a stored password cannot move to another broker", r.status_code == 400
+          and U.code(r) == "connection.retargetNeedsPassword")
+        r = await owner.post("/api/settings/mqtt", json=route_body("b.test", pb.port, pb.ca_pem, rev=rev,
+                                                                   password=SENTINEL))
         C("move A → B saved", r.status_code == 200, r.text[:300])
         rev = r.json()["rev"]
         hs = await handoffs()
@@ -1087,7 +1091,8 @@ async def peer_phase2_tests(owner):
 
         # o retragere eşuată (vechiul broker inaccesibil): failed, credenţiale şterse, avertisment
         await pb.stop()
-        r = await owner.post("/api/settings/mqtt", json=route_body("a.test", pa.port, pa.ca_pem, rev=rev))
+        r = await owner.post("/api/settings/mqtt", json=route_body("a.test", pa.port, pa.ca_pem, rev=rev,
+                                                                   password=SENTINEL))
         rev = r.json()["rev"]
         acc_a = pa.tcp_accepts
         lk = await start_link()

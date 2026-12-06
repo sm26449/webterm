@@ -130,7 +130,10 @@ def lists_supported() -> bool:
             and int(config.AGENT_RL_IP_DEPTH or 0) == 0)
 
 
-def _hosts_rule() -> str:
+DOMAIN_FILE = "agent-forward-domain.txt"
+
+
+def _hosts_rule(settings_domain: Optional[str] = None) -> str:
     """Routerele din fişier se potrivesc DOAR pe numele nostru şi pe numele de forward (review 3.6.38:
     fără Host() prindeau /agent/ws pe orice domeniu servit de acelaşi Traefik)."""
     import urllib.parse
@@ -140,7 +143,9 @@ def _hosts_rule() -> str:
         parts.append("Host(`%s`)" % host)
     # Ambele domenii de forward: cel din .env (acelaşi ca în routerul din etichete) şi cel din Settings.
     # Altfel, cu Settings ≠ .env, deny-ul de la proxy se ocolea prin numele din .env (review 3.6.38).
-    for fd in sorted({(fwddomain.DEFAULT_DOMAIN or "").lower(), (fwddomain.forward_domain() or "").lower()}):
+    if settings_domain is None:
+        settings_domain = fwddomain.forward_domain()
+    for fd in sorted({(fwddomain.DEFAULT_DOMAIN or "").lower(), (settings_domain or "").lower()}):
         if fd and fwddomain.valid_domain(fd):
             parts.append("HostRegexp(`^[a-z0-9-]+\\.%s$`)" % re.escape(fd).replace("\\-", "-"))
     return "(" + " || ".join(parts) + ")" if parts else ""
@@ -171,6 +176,10 @@ def render(now: Optional[float] = None) -> dict:
     allow_c = sorted({_cidr(k) for k, _ in allow if _cidr(k)})
     deny_c = sorted({_cidr(k) for k, _ in deny if _cidr(k)})
     status.update(allow=len(allow_c), deny=len(deny_c))
+    return render_rules(allow_c, deny_c, hosts)
+
+
+def render_rules(allow_c, deny_c, hosts):
     routers, middlewares = {}, {}
     common = {"entryPoints": ["websecure"], "tls": {}}
     if allow_c:
@@ -253,6 +262,8 @@ def write(now: Optional[float] = None, force: bool = False) -> bool:
         return False
     path = os.path.join(d, FILE_NAME)
     try:
+        # Rendererul izolat nu citeşte baza aplicaţiei; îi transmitem doar numele DNS.
+        atomic_write(DOMAIN_FILE, fwddomain.forward_domain() or "")
         atomic_write(FILE_NAME, text)
     except OSError as e:
         status["error"] = type(e).__name__

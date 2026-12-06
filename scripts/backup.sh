@@ -358,9 +358,11 @@ docker volume inspect "$VOLUME" >/dev/null 2>&1 || {
   exit 1
 }
 
+data_mount="$VOLUME:/data"
+if [ "$OP" != backup ]; then data_mount="$data_mount:ro"; fi
 BK_REASON="the snapshot of the data volume failed"
 BK_RUN=$(docker run --rm -i --init --name "$(helper_name)" "${HL[@]}" --entrypoint python3 \
-  -v "$VOLUME":/data -v "$OUT":/out -e STAMP="$STAMP" -e CLASSIFY_ONLY="$([ "$OP" = backup ] || echo 1)" \
+  -v "$data_mount" -v "$OUT":/out -e STAMP="$STAMP" -e CLASSIFY_ONLY="$([ "$OP" = backup ] || echo 1)" \
   "$IMAGE" - <<'PY'
 import sqlite3, stat, sys, tarfile, os
 stamp = os.environ["STAMP"]
@@ -424,11 +426,48 @@ else:
         print("kind: legacy")
         sys.exit(0)
 tmp = "/tmp/webterm-%s.db" % stamp
-src = sqlite3.connect(os.path.join(D, "webterm.db"))
-dst = sqlite3.connect(tmp)
-with dst:
-    src.backup(dst)                 # online backup API — consistent snapshot
-dst.close(); src.close()
+# sqlite3.connect() nu expune SQLITE_OPEN_NOFOLLOW. Folosim aceeaşi bibliotecă şi API-ul
+# de backup online, cu protecţia la deschidere aplicată de SQLite inclusiv bazei în mod WAL.
+import ctypes
+import time
+import _sqlite3
+lib = ctypes.CDLL(_sqlite3.__file__)
+handle = ctypes.c_void_p
+def bind(name, result, *args):
+    fn = getattr(lib, name)
+    fn.restype, fn.argtypes = result, args
+    return fn
+cstr, cint = ctypes.c_char_p, ctypes.c_int
+db_open = bind("sqlite3_open_v2", cint, cstr, ctypes.POINTER(handle), cint, cstr)
+db_close = bind("sqlite3_close", cint, handle)
+begin = bind("sqlite3_backup_init", handle, handle, cstr, handle, cstr)
+step = bind("sqlite3_backup_step", cint, handle, cint)
+finish = bind("sqlite3_backup_finish", cint, handle)
+if sqlite3.sqlite_version_info < (3, 31, 0):
+    sys.exit("REFUSING: SQLite lacks SQLITE_OPEN_NOFOLLOW")
+src, dst = handle(), handle()
+try:
+    if db_open(os.fsencode(os.path.join(D, "webterm.db")), ctypes.byref(src), 0x01000001, None):
+        sys.exit("REFUSING: could not open the source database read-only without following links")
+    if db_open(os.fsencode(tmp), ctypes.byref(dst), 0x01000006, None):
+        sys.exit("REFUSING: could not create the snapshot database")
+    backup = begin(dst, b"main", src, b"main")
+    if not backup:
+        sys.exit("REFUSING: could not start the SQLite snapshot")
+    bind("sqlite3_busy_timeout", cint, handle, cint)(src, 5000)
+    try:
+        rc = step(backup, -1)
+        # Un scriitor poate ţine baza ocupată şi după busy_timeout; păstrăm snapshotul în curs.
+        while rc in (5, 6):  # SQLITE_BUSY, SQLITE_LOCKED
+            time.sleep(0.25)
+            rc = step(backup, -1)
+    finally:
+        end_rc = finish(backup)
+    if rc != 101 or end_rc:
+        sys.exit("REFUSING: SQLite could not finish the snapshot")
+finally:
+    db_close(dst)
+    db_close(src)
 out = os.path.join(O, "webterm-%s.tar.gz" % stamp)
 with tarfile.open(out, "w:gz") as t:
     t.add(tmp, arcname="webterm.db")            # the consistent copy
@@ -614,6 +653,16 @@ set_prepare() {   # H2: $OUT and $STATE_DIR stay root's; the gateway uid gets se
     "REFUSING: $STATE_W must be a directory (not a symlink) owned by the gateway uid $OWNER — nothing was written."
 }
 VS_FAILED=0
+verify_outcome() {
+  local rc=$1 output=$2 outcome
+  outcome=$(awk '/^outcome:/ { count++; value=substr($0,10) } END { if (count==1) print value }' <<<"$output")
+  case "$rc:$outcome" in
+    0:ok|0:ok-quarantine|3:skipped-lock|3:skipped-space|3:refused-policy|3:needs-original-key)
+      echo "$outcome" ;;
+    *) echo structural ;;
+  esac
+}
+
 verify_set() {   # the whole-set restore test, newest index first, serially (§12.10.2); read-only
   local list setname idx priv out rc sha outcome res=() seq run bundle line idxs=() why detail
   # L4: niciun set încă (prima noapte) → nimic de testat, niciun avertisment
@@ -658,9 +707,9 @@ verify_set() {   # the whole-set restore test, newest index first, serially (§1
     VPRIV="$priv"                   # L2: șters și de trap, dacă rularea moare la mijloc
     owned_child "$priv" w || { res+=("$seq:$run:skipped-space"); rm -rf -- "$priv"; continue; }
     rc=0
-    out=$(KL_EXTRA=(-v "$priv/w:/out"); keyless ro set-bundle --root /backup --set "$setname" --index "$idx" --out /out 2>&1) || rc=$?
+    out=$(KL_EXTRA=(-v "$priv/w:/out"); keyless ro set-bundle --root /backup --set "$setname" --index "$idx" --out /out 2>"$priv/bundle.err") || rc=$?
     if [ "$rc" != 0 ]; then
-      outcome=$(printf '%s\n' "$out" | sed -n 's/^outcome: //p' | tail -n1)
+      outcome=$(verify_outcome "$rc" "$(cat "$priv/bundle.err")")
       res+=("$seq:$run:${outcome:-structural}")
       rm -rf -- "$priv"
       continue
@@ -672,15 +721,16 @@ verify_set() {   # the whole-set restore test, newest index first, serially (§1
       res+=("$seq:$run:structural"); rm -rf -- "$priv"; continue
     fi
     rc=0
-    out=$(hostops "$VMODE" verify --sha256 "$sha" <"$bundle" 2>&1) || rc=$?
-    outcome=$(printf '%s\n' "$out" | sed -n 's/^outcome: //p' | tail -n1)
+    out=$(hostops "$VMODE" verify --sha256 "$sha" <"$bundle" 2>"$priv/verify.err") || rc=$?
+    if [ "$rc" != 0 ]; then out=$(cat "$priv/verify.err"); fi
+    outcome=$(verify_outcome "$rc" "$out")
     res+=("$seq:$run:${outcome:-structural}")
     rm -rf -- "$priv"
   done
   rc=0
-  out=$(KL_EXTRA=(); keyless rw set-verify-record --state /state "${res[@]}" 2>&1) || rc=$?
+  out=$(KL_EXTRA=(); keyless rw set-verify-record --state /state "${res[@]}") || rc=$?
   echo "verify-set: ${res[*]}"
-  if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q '^verify: ok'; then
+  if [ "$rc" = 0 ] && [ "${#res[@]}" -gt 0 ] && [[ "$out" =~ ^verify:\ ok\ known-good\ (none|[0-9]+:[0-9a-f]{32})$ ]]; then
     # momentul ultimei treceri reușite: în starea root-ului (scadența se citește de aici, nu din verify.json)
     date +%s >"$STATE_DIR/last-ok.tmp" && mv -f -- "$STATE_DIR/last-ok.tmp" "$STATE_DIR/last-ok"
     vf_record ok "whole-set restore test passed (${#res[@]} indexes of $setname)" "{\"indexes\":${#res[@]},\"last_ok\":$(date +%s)}"

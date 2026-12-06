@@ -1,7 +1,7 @@
 """Configuraţia Traefik pentru agenţii cu mTLS (3.7.0). Design: docs/design/AGENT-MTLS.md.
 
-Gateway-ul scrie în volumul comun `edge-lists` (citit read-only de Traefik ca director al providerului
-`file`, ca listele allow/deny din edgelists.py):
+Gateway-ul scrie în volumul `edge-lists`. În Compose de producţie, edge_renderer validează datele şi
+generează configuraţia din directorul citit de Traefik:
 
   agent-ca.pem       certificatul PUBLIC al CA-ului agenţilor (agentca.py); cheia nu iese din gateway
   agent-mtls.yaml    opţiunile TLS `webterm-agents` (cere certificat de client semnat de acel CA) şi
@@ -152,6 +152,10 @@ def render() -> dict:
     status.update(enabled=not reason, reason=reason, host=host)
     if reason:
         return {}
+    return render_router(host, _secret)
+
+
+def render_router(host: str, secret: str) -> dict:
     tls = {}
     if config.CERT_RESOLVER:
         tls["certResolver"] = config.CERT_RESOLVER
@@ -175,7 +179,7 @@ def render() -> dict:
                                                         "burst": config.AGENT_ALLOW_BURST, "period": "1m",
                                                         "sourceCriterion": {"ipStrategy": {"ipv6Subnet": 64}}}},
                 "webterm-agent-mtls-cert": {"passTLSClientCert": {"pem": True}},
-                "webterm-agent-mtls-secret": {"headers": {"customRequestHeaders": {"X-Webterm-Mtls-Router": _secret}}},
+                "webterm-agent-mtls-secret": {"headers": {"customRequestHeaders": {"X-Webterm-Mtls-Router": secret}}},
             },
         },
     }

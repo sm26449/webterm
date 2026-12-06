@@ -507,8 +507,17 @@ PE = {"WEBTERM_BACKUP_PASSPHRASE": PASS}
 
 def test_backup(e):
     print("── backup.sh: legacy, protejat (live / oprit), refuzuri")
-    legacy_volume(e, "leg")
-    rc, out = backup_run(e, "leg")
+    import threading
+    directory = legacy_volume(e, "leg")
+    writer = sqlite3.connect(os.path.join(directory, "webterm.db"), check_same_thread=False)
+    writer.execute("BEGIN EXCLUSIVE")
+    # Ţinem baza blocată peste busy_timeout ca snapshotul să aibă nevoie de reîncercare.
+    release = threading.Timer(8, writer.close)
+    release.start()
+    try:
+        rc, out = backup_run(e, "leg")
+    finally:
+        release.join()
     arc = newest(e) if rc == 0 else ""
     check("legacy: arhiva are secret + DB + cheia de semnare, nu .lock",
           rc == 0 and {"webterm.db", "secret", "agent-signing.key", "transcripts"} <= names(arc)

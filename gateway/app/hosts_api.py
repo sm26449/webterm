@@ -680,6 +680,8 @@ async def _commit_require_2fa(host_id: int, enabled: bool, seen: bool) -> None:
             if not enabled and bool(cur["require_2fa"]) and not seen:
                 raise ApiError(409, "host.require2faChanged",
                                "Require 2FA was turned on meanwhile; try again to confirm with your second factor")
+            if enabled and not cur["require_2fa"]:
+                await shares.revoke_links_on_host(host_id)
             await db.execute("UPDATE hosts SET require_2fa=? WHERE id=?", int(enabled), host_id)
             # De aici până la ieşirea din lock: numai paşi SINCRONI. Politica nouă se aplică întreagă
             # sub lock (hub-uri, ferestre, copieri, bilete), iar anunţurile către browsere pleacă în
@@ -698,7 +700,12 @@ async def _commit_require_2fa(host_id: int, enabled: bool, seen: bool) -> None:
             fscopy.require_2fa_changed(host_id)
     # Shield: o cerere anulată (clientul a închis conexiunea) după UPDATE nu mai poate lăsa flagul
     # scris şi restul politicii neaplicat — secţiunea se termină oricum.
-    await asyncio.shield(asyncio.ensure_future(_commit()))
+    commit = asyncio.create_task(_commit())
+    try:
+        await asyncio.shield(commit)
+    except asyncio.CancelledError:
+        await commit
+        raise
 
 
 class CrownJewelIn(BaseModel):

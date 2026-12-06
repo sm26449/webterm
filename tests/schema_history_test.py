@@ -153,14 +153,14 @@ def detections():
     def rebuild(table, transform):
         con = sqlite3.connect(str(config.DB_PATH))
         sql = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()[0]
-        # indexurile explicite pleacă odată cu tabela veche: le refacem, ca singura diferenţă să fie cea testată
-        idx = [r[0] for r in con.execute("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? "
+        # Refacem şi indexurile şi trigger-ele ataşate tabelei originale.
+        ddl = [r[0] for r in con.execute("SELECT sql FROM sqlite_master WHERE type IN ('index','trigger') AND tbl_name=? "
                                          "AND sql IS NOT NULL", (table,))]
         con.close()
         new = transform(sql)
         assert new != sql, "transformarea nu a schimbat nimic"
         return ("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; ALTER TABLE %s RENAME TO _old_t; %s; "
-                "INSERT INTO %s SELECT * FROM _old_t; DROP TABLE _old_t; %s" % (table, new, table, "".join(i + ";" for i in idx)))
+                "INSERT INTO %s SELECT * FROM _old_t; DROP TABLE _old_t; %s" % (table, new, table, "".join(i + ";" for i in ddl)))
 
     for table in ("users", "app_settings"):
         got = attempt(rebuild(table, lambda s: s.replace("(", " (  ", 1).replace("TEXT", "text")))

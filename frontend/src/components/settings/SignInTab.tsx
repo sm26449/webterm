@@ -122,10 +122,10 @@ export default function SignInTab(props: { webauthnAvailable: boolean }) {
     const password = await askSecret(t('settings.totp.enrollPrompt'))
     if (password === null) return
     try {
-      const r = await api<{ secret: string; otpauth_uri: string }>('/api/totp/setup', {
+      const r = await withSecondFactor((extra) => api<{ secret: string; otpauth_uri: string }>('/api/totp/setup', {
         method: 'POST',
-        body: JSON.stringify({ current_password: password }),
-      })
+        body: JSON.stringify({ current_password: password, ...extra }),
+      }))
       setEnrollPw(password)
       setEnroll({ secret: r.secret, uri: r.otpauth_uri })
     } catch (err) {
@@ -137,10 +137,10 @@ export default function SignInTab(props: { webauthnAvailable: boolean }) {
     setTotpErr('')
     setBusy(true)
     try {
-      const r = await api<{ recovery_codes: string[] }>('/api/totp/activate', {
+      const r = await withSecondFactor((extra) => api<{ recovery_codes: string[] }>('/api/totp/activate', {
         method: 'POST',
-        body: JSON.stringify({ code: activateCode.trim(), current_password: enrollPw }),
-      })
+        body: JSON.stringify({ code: activateCode.trim(), current_password: enrollPw, ...extra }),
+      }))
       setRecoveryCodes(r.recovery_codes)
       setEnroll(null)
       setActivateCode('')

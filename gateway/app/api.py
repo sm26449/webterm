@@ -617,9 +617,15 @@ async def update_account(body: AccountUpdate, request: Request, user=Depends(sec
             await _refuse_last_break_glass(user)
         done = await db.execute_returning(
             "UPDATE users SET email=?, password_hash=?, local_password=? WHERE id=?"
+            " AND email IS ? AND password_hash IS ? AND local_password IS ? AND sso_subject IS ?"
             + (" AND COALESCE(scim_managed, 0)=0" if guarded else "") + " RETURNING id",
-            email, pw_hash, local_pw, user["id"])
+            email, pw_hash, local_pw, user["id"], user["email"], user["password_hash"],
+            user["local_password"], user["sso_subject"])
     if done is None:
+        # Verificarea factorului a putut aştepta o conversie SSO sau o altă salvare.
+        current = await db.fetchone("SELECT scim_managed FROM users WHERE id=?", user["id"])
+        if not (guarded and current and current["scim_managed"]):
+            raise ApiError(409, "account.changed", "the account changed while saving; reload and try again")
         raise ApiError(409, "account.scimManaged",
                        "this account is managed by your identity provider (SCIM): change it there")
     if body.new_password:
@@ -663,6 +669,8 @@ async def update_account(body: AccountUpdate, request: Request, user=Depends(sec
                          user["id"], security.sha256_hex(current) if current else "")
         security.clear_stepup_for(user["id"])
         security.bump_forward_epoch(user["id"])
+        await shares.revoke_replay_links(user["id"])
+        await shares.revoke_all_shares(user["email"], user["id"])
         audit.detail(request, "local password removed (SSO-only from now on; passkeys, 2FA and "
                               "other sessions revoked)")
         email_alerts.notify_security_change(
@@ -739,6 +747,8 @@ async def totp_status(user=Depends(security.require_user)):
 
 class TotpSetup(BaseModel):
     current_password: str = ""
+    email_code: str = ""
+    stepup_grant: str = ""
 
 
 # ── [accounts] Conturi + roluri (3.6.0) ─────────────────────────────────────────────────
@@ -2126,12 +2136,15 @@ async def create_token(body: TokenIn, request: Request, user=Depends(authz.perm(
         raise ApiError(400, "token.scopeRequired", "pick at least one scope (read / run)")
     days = min(max(int(body.days), 1), TOKEN_MAX_DAYS)   # expirarea NU e opțională
     raw = security.TOKEN_PREFIX + security.new_token()
-    await db.execute(
+    inserted = await db.execute_returning(
         "INSERT INTO api_tokens(name, token_hash, scopes, created, created_by,"
-        " created_by_id, expires, role_id, scope_kind, scope_value) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        " created_by_id, expires, role_id, scope_kind, scope_value) SELECT ?,?,?,?,?,?,?,?,?,? "
+        "WHERE EXISTS (SELECT 1 FROM users WHERE id=? AND password_hash=?) RETURNING id",
         name, security.sha256_hex(raw), ",".join(scopes), time.time(), user["email"],
         user["id"], time.time() + days * 86400,
-        role.id if role else None, tkind, tvalue)
+        role.id if role else None, tkind, tvalue, user["id"], user["password_hash"])
+    if inserted is None:
+        raise ApiError(401, "auth.wrongCurrentPassword", "account credentials changed; sign in again")
     cap = "%s @ %s" % (_role_label(role), authz.scope_label(tkind, tvalue)) if role else "no role cap"
     log.info("automation token created: %s (%s, %dd, %s) by %s", name, ",".join(scopes), days,
              cap, user["email"])
@@ -2215,8 +2228,16 @@ async def revoke_enroll_group(gid: int, user=Depends(authz.perm('hosts.create'))
 
 # ── [totp] TOTP setup / activate / disable / recovery codes ───────────────────────────────────────
 
+async def _confirm_totp_enrollment(user, request: Request, body: TotpSetup):
+    if await db.fetchone("SELECT 1 FROM webauthn_credentials WHERE user_id=?", user["id"]):
+        if not security.consume_stepup_grant(body.stepup_grant, user["id"], 0):
+            raise ApiError(403, "stepup.passkeyRequired", "confirm with your passkey")
+    else:
+        await webauthn_api.second_gate(user, request, body, "enable two-factor authentication")
+
+
 @router.post("/api/totp/setup")
-async def totp_setup(body: TotpSetup, user=Depends(security.require_user)):
+async def totp_setup(body: TotpSetup, request: Request, user=Depends(security.require_user)):
     """Generează un secret nou (încă neactivat) și întoarce QR-ul de înrolat.
     Nu devine efectiv până nu confirmi un cod prin /activate."""
     # M1: înrolarea unui factor 2FA e schimbare de credențiale — cere re-auth cu parola,
@@ -2225,16 +2246,19 @@ async def totp_setup(body: TotpSetup, user=Depends(security.require_user)):
         raise ApiError(401, "auth.wrongCurrentPassword", "the current password is wrong")
     if user["totp_enabled"]:
         raise ApiError(409, "totp.alreadyOn", "2FA is already on; turn it off first")
+    await _confirm_totp_enrollment(user, request, body)
     secret = totp.new_secret()
-    await db.execute("UPDATE users SET totp_secret_encrypted=?, totp_enabled=0 WHERE id=?",
-                     security.encrypt_secret(secret), user["id"])
+    enrolled = await db.execute_returning(
+        "UPDATE users SET totp_secret_encrypted=? WHERE id=? AND totp_enabled=0 RETURNING id",
+        security.encrypt_secret(secret), user["id"])
+    if enrolled is None:
+        raise ApiError(409, "totp.alreadyOn", "2FA is already on; turn it off first")
     return {"secret": secret,
             "otpauth_uri": totp.provisioning_uri(secret, user["email"])}
 
 
-class TotpActivate(BaseModel):
+class TotpActivate(TotpSetup):
     code: str
-    current_password: str = ""
 
 
 @router.post("/api/totp/activate")
@@ -2248,11 +2272,16 @@ async def totp_activate(body: TotpActivate, request: Request,
         raise ApiError(409, "totp.alreadyOn", "2FA is already enabled")
     if not user["totp_secret_encrypted"]:
         raise ApiError(400, "totp.setupFirst", "run /api/totp/setup first")
+    await _confirm_totp_enrollment(user, request, body)
     secret = security.decrypt_secret(user["totp_secret_encrypted"])
     if not totp.verify(secret, body.code.strip()):
         raise ApiError(400, "totp.badCode", "wrong code — check your phone clock")
     codes = _gen_recovery_codes()
-    await db.execute("UPDATE users SET totp_enabled=1 WHERE id=?", user["id"])
+    activated = await db.execute_returning(
+        "UPDATE users SET totp_enabled=1 WHERE id=? AND totp_enabled=0 AND totp_secret_encrypted=? "
+        "RETURNING id", user["id"], user["totp_secret_encrypted"])
+    if activated is None:
+        raise ApiError(409, "totp.setupFirst", "run /api/totp/setup first")
     await db.execute("DELETE FROM recovery_codes WHERE user_id=?", user["id"])
     for c in codes:
         await db.execute(
@@ -2469,6 +2498,9 @@ async def get_smtp(user=Depends(authz.perm('settings.manage'))):
             "status": await email_alerts.alert_status()}
 
 
+_smtp_save_lock = asyncio.Lock()
+
+
 @router.post("/api/settings/smtp")
 async def save_smtp(body: SmtpIn, request: Request, user=Depends(authz.perm('settings.manage'))):
     # Webhook-ul e un canal prin care gateway-ul TRIMITE date în afară, la o adresă aleasă de
@@ -2506,24 +2538,28 @@ async def save_smtp(body: SmtpIn, request: Request, user=Depends(authz.perm('set
     new_vals = {"smtp_host": sh, "smtp_port": str(body.port), "smtp_user": body.user.strip(),
                 "smtp_from": body.from_addr.strip(), "smtp_to": body.to_addr.strip(),
                 "smtp_starttls": "1" if body.starttls else "0", "alert_webhook": wh}
-    changed = bool(body.password)          # parolă SMTP nouă = schimbare (nu o putem compara)
-    for k, v in new_vals.items():
-        if ((await db.get_setting(k)) or "") != v:
-            changed = True
-            break
-    if changed:
-        await stepup.require_reauth_for_secret(user, body.current_password,
-                                        "changing the alert/SMTP settings")
-    await db.set_setting("smtp_host", sh)
-    await db.set_setting("smtp_port", str(body.port))
-    await db.set_setting("smtp_user", body.user.strip())
-    await db.set_setting("smtp_from", body.from_addr.strip())
-    await db.set_setting("smtp_to", body.to_addr.strip())
-    await db.set_setting("smtp_starttls", "1" if body.starttls else "0")
-    await db.set_setting("alert_webhook", body.webhook.strip())
-    # parola: doar dacă a fost furnizată (gol = păstreaz-o pe cea existentă)
-    if body.password:
-        await db.set_setting("smtp_password_enc", security.encrypt_secret(body.password))
+    async with _smtp_save_lock:
+        changed = bool(body.password)          # parolă SMTP nouă = schimbare (nu o putem compara)
+        for k, v in new_vals.items():
+            if ((await db.get_setting(k)) or "") != v:
+                changed = True
+                break
+        if changed:
+            await stepup.require_reauth_for_secret(user, body.current_password,
+                                            "changing the alert/SMTP settings")
+        cfg = await email_alerts.load_config()
+        moved = ((sh or config.SMTP_HOST).lower(), body.port) != (cfg["host"].lower(), cfg["port"])
+        if moved and not body.password and (cfg["password"] or await db.get_setting("smtp_password_enc")):
+            raise ApiError(400, "connection.retargetNeedsPassword", "re-enter the SMTP password")
+        if body.password:
+            new_vals["smtp_password_enc"] = security.encrypt_secret(body.password)
+        marks = ",".join("(?,?)" for _ in new_vals)
+        await db.execute("INSERT INTO app_settings(key,value) VALUES " + marks
+                         + " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                         *(item for pair in new_vals.items() for item in pair))
+    if moved and cfg["host"]:
+        email_alerts.notify_security_change("SMTP relay changed", security.client_ip(request), user["email"],
+                                            fleet=True, user_id=user["id"], what_key="smtp_relay_changed")
     return {"ok": True}
 
 
@@ -4095,7 +4131,7 @@ async def _split_pane_access(user, sids, web_tok_hash: Optional[str] = None) -> 
     ok_host, open_win = {}, {}
     for h in hosts:
         ok_host[h] = bool(await authz.perms_on(grants, h) & _SPLIT_PANE_PERMS)
-        open_win[h] = h not in gated or security.stepup_window_is_open(user["id"], h)
+        open_win[h] = h not in gated or stepup.real_factor_open(user["id"], h)
     # INV-04 (docs/design/INVARIANTS.md): ca în /api/sessions, panoul la care contul e ataşat deblocat rămâne vizibil după fereastra de 5 min (altfel split-view-ul activ se dezactiva).
     is_token = isinstance(user, dict) and user.get("is_token")
     mine = core.attached_unlocked_sids(user["id"], web_tok_hash) if gated and not is_token else set()
@@ -4439,7 +4475,7 @@ async def add_history(body: HistoryIn, user=Depends(authz.perm('session.open', h
         # comenzi false în istoricul unui host protejat. Refuzul e un 403 opac (fără nume de
         # host, fără „există/nu există"): clientul raportează best-effort şi îl ignoră.
         if row and row["require_2fa"] and not (
-                security.stepup_window_is_open(user["id"], body.host_id)
+                stepup.real_factor_open(user["id"], body.host_id)
                 or _user_has_unlocked_terminal(user["id"], body.host_id)):
             raise ApiError(403, "history.denied", "not recorded")
     await _record_history(body.host_id, hn, body.command, body.exit_code, body.cwd, "session",
@@ -4479,7 +4515,7 @@ async def search_history(request: Request, q: str = "", host_id: int | None = No
     # `/api/search`: un 403 ar transforma căutarea într-un oracol pentru „există comenzi pe X".
     gated = {r["id"] for r in await db.fetchall(
         "SELECT id FROM hosts WHERE require_2fa=1")}
-    blocked = {hid for hid in gated if not security.stepup_window_is_open(user["id"], hid)}
+    blocked = {hid for hid in gated if not stepup.real_factor_open(user["id"], hid)}
     if blocked:
         clauses.append("(host_id IS NULL OR host_id NOT IN (%s))"
                        % ",".join("?" * len(blocked)))
@@ -4549,7 +4585,7 @@ async def audit_list(request: Request, limit: int = 200, before: float = 0.0, q:
     # (păstrăm rândul — că s-a întâmplat o acţiune e metadata utilă — dar nu şi comanda executată).
     # Calea e `/api/hosts/{id}/...`, de unde scoatem host_id-ul. Citire pasivă → `stepup_window_is_open`.
     gated = {r["id"] for r in await db.fetchall("SELECT id FROM hosts WHERE require_2fa=1")}
-    blocked = {hid for hid in gated if not security.stepup_window_is_open(user["id"], hid)}
+    blocked = {hid for hid in gated if not stepup.real_factor_open(user["id"], hid)}
     if blocked:
         for e in entries:
             m = re.search(r"/api/hosts/(\d+)", e.get("path") or "")
@@ -4765,7 +4801,7 @@ async def _search_rows(grants, user_id: int) -> list:
         "SELECT id FROM hosts WHERE require_2fa=1")}
     if gated:
         # read-only: o căutare nu trebuie să prelungească fereastra de step-up pe hosturile potrivite
-        allowed = {hid for hid in gated if security.stepup_window_is_open(user_id, hid)}
+        allowed = {hid for hid in gated if stepup.real_factor_open(user_id, hid)}
         rows = [r for r in rows if r["host_id"] not in gated or r["host_id"] in allowed]
     return rows
 
@@ -5093,7 +5129,7 @@ async def list_sessions(request: Request,
     if gated:
         is_token = isinstance(user, dict) and user.get("is_token")
         allowed = set() if is_token else {
-            hid for hid in gated if security.stepup_window_is_open(user["id"], hid)}
+            hid for hid in gated if stepup.real_factor_open(user["id"], hid)}
         # INV-04 (docs/design/INVARIANTS.md): fereastra de 5 min nu glisează pe tastare, deci fără asta tabul terminalului 2FA folosit dispărea; doar sesiunile la care contul e ataşat deblocat, nu restul hostului.
         mine = set() if is_token else core.attached_unlocked_sids(user["id"], _web_tok_hash(request))
         rows = [r for r in rows
@@ -6582,6 +6618,14 @@ async def shared_ws(ws: WebSocket, token: str):
     await ws.accept()
     writable = bool(row["share_writable"])
     hub = core.get_or_create_hub(row)
+    epoch = hub.guest_revoke_all_epoch if hub else None
+
+    def retired():
+        # O revocare globală nu lasă un hash. Verificăm şi generaţia hubului,
+        # sincron cu emiterea istoricului şi apoi cu intrarea în fan-out.
+        return hub and (epoch != hub.guest_revoke_all_epoch
+                        or client.share_hash in (hub.retired_shares or ()))
+
     client = core.BrowserClient(ws, hub)
     if client:
         client.id = "g_" + security.new_token()[:10]
@@ -6646,7 +6690,7 @@ async def shared_ws(ws: WebSocket, token: str):
             granted = await _guest_still_valid(row["id"], security.sha256_hex(token))
         if hub and (hub.locked or (share_2fa and not hub.has_operator())):
             start_locked = True          # blocată / owner plecat cât aşteptam agentul → nimic scurs
-        elif granted:
+        elif granted and not retired():
             await ws.send_bytes(replay_bytes)
             replay_sent = True
         else:
@@ -6682,6 +6726,15 @@ async def shared_ws(ws: WebSocket, token: str):
         # sesiune care se închide sub el (auditul Codex 3.7.1, constatarea 3)
         if hub.idle_closing:
             await ws.close(code=4410, reason=IDLE_CLOSING_REASON)
+            return
+        # Linkul a fost înlocuit sau revocat cât ne admiteam: `drop_guests` nu ne-a văzut (nu eram
+        # încă în `clients`). Tot SINCRON cu adăugarea, altfel rămâneam până la revalidarea de 60 s.
+        if retired():
+            try:
+                await ws.send_text(json.dumps({"type": "revoked"}))
+                await ws.close(code=4403)
+            except Exception:                    # noqa: BLE001
+                pass
             return
         hub.clients.add(client)
         hub.note_presence()       # igiena sesiunilor (3.7.1): un client ataşat = sesiune folosită
@@ -6737,18 +6790,13 @@ async def shared_ws(ws: WebSocket, token: str):
                     await shares.revoke_unauthorized_derived(r["share_by_id"])
                 r = None
             if not r:
-                try:
-                    if client:
-                        await client.send_text(json.dumps({"type": "revoked"}))
-                    else:
-                        await ws.send_text(json.dumps({"type": "revoked"}))
-                    await ws.close(code=4403)
-                except Exception:                # noqa: BLE001
-                    pass
+                if client:
+                    hub.clients.discard(client)
+                    client.lock()
+                await core.notify_revoked_socket(client or ws, ws, row["id"])
                 return
 
-    reval_task = asyncio.create_task(_revalidate_share())
-    try:
+    async def receive_guest():
         while True:
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":
@@ -6756,23 +6804,33 @@ async def shared_ws(ws: WebSocket, token: str):
             # writable: input-ul vizitatorului merge la PTY (dimensiunea rămâne a
             # owner-ului — vizitatorul nu poate redimensiona). read-only: doar pong.
             if writable and msg.get("bytes") is not None and hub and client:
-                await hub.handle_input(client, msg["bytes"])
+                await client.guest_input(msg["bytes"])
             elif msg.get("text") and hub and client:
                 try:
                     if json.loads(msg["text"]).get("type") == "pong":
                         client.on_pong(json.loads(msg["text"]).get("n", 0))
                 except ValueError:
                     pass
+    # Dacă transportul nu închide socketul, expirarea/revocarea încheie totuşi
+    # handlerul şi eliberează senderul, fără să aşteptăm următorul mesaj al invitatului.
+    tasks = (asyncio.create_task(_revalidate_share()), asyncio.create_task(receive_guest()))
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
     except WebSocketDisconnect:
         pass
     finally:
-        reval_task.cancel()
+        for task in tasks:
+            task.cancel()
         if hub and client:
             hub.clients.discard(client)
             hub.note_presence()   # plecarea porneşte ceasul de inactivitate (3.7.1)
             if client.sender_task:
                 client.sender_task.cancel()
-            await hub.broadcast_roster()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if hub and client:
+            await hub.broadcast_departure_roster()
 
 
 async def _fresh_user(user):
@@ -6835,7 +6893,7 @@ def _ws_user_decider(tok, user_id: int, sid: str, *, live: bool):
         if not live:
             h = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", cur["host_id"])
             if h is None or h["require_2fa"]:
-                if not security.stepup_window_is_open(user_id, cur["host_id"]):
+                if not stepup.real_factor_open(user_id, cur["host_id"]):
                     raise txstore.Revoked("revoked", "step-up window closed")
                 limits.append(txhub.stepup_deadline(user_id, cur["host_id"]))
         return txhub.earliest(limits)
@@ -6953,9 +7011,9 @@ async def browser_ws(ws: WebSocket, sid: str):
         if hub:
             hub.lock_idle = config.IDLE_LOCK_SECS      # 0 = fără idle-lock ÎN sesiune
             hub.stepup_cap = True                      # plafon absolut 60 min (sweep_stepup_caps)
-        opened_at = security.stepup_window_opened_at(user["id"], row["host_id"])
+        opened_at = stepup.real_factor_opened_at(user["id"], row["host_id"])
         start_locked = (hub.locked if hub else False) or opened_at is None
-        if hub and not start_locked:
+        if hub and client.writable and not start_locked:
             # ataşare deblocată = autorizată de factorul care a deschis fereastra (opened_at, NU
             # momentul ataşării — altfel o reataşare ar prelungi plafonul fără niciun factor nou)
             hub.note_authorized(opened_at)
@@ -7187,7 +7245,13 @@ async def browser_ws(ws: WebSocket, sid: str):
                         await client.send_text(json.dumps(
                             {"type": "unlock_failed", "code": getattr(e, "code", "")}))
                     else:
-                        opened = security.stepup_window_opened_at(user["id"], row["host_id"])
+                        opened = stepup.real_factor_opened_at(user["id"], row["host_id"])
+                        if hub.locked and not client.writable:
+                            # hub-ul s-a blocat CÂT se verifica factorul: regula de mai sus se
+                            # aplică stării de ACUM, nu celei de dinaintea await-ului
+                            await client.send_text(json.dumps(
+                                {"type": "unlock_failed", "code": "authz.denied"}))
+                            continue
                         if hub.locked:
                             # factorul tocmai prezentat (fereastră proaspătă) reporneşte plafonul.
                             # 3.6: factorul unui cont NU deblochează clienţii ALTUI cont — cine nu
@@ -7197,7 +7261,7 @@ async def browser_ws(ws: WebSocket, sid: str):
                             uid_ = user["id"]
                             await hub.unlock(opened, allow=lambda c: (
                                 c is client or not c.is_owner or c.user_id == uid_
-                                or security.stepup_window_is_open(c.user_id, hid_)))
+                                or stepup.real_factor_open(c.user_id, hid_)))
                         elif client.locked:
                             # hub-ul merge, doar ACEST client era blocat (watcher sau alt cont fără
                             # fereastră): factorul lui îi deblochează propria vedere
@@ -7208,7 +7272,7 @@ async def browser_ws(ws: WebSocket, sid: str):
                     # DOAR owner-ul (client autentificat) scoate un INVITAT (nu owner).
                     # Închide WS-ul țintei → bucla ei se termină + roster rebroadcast.
                     # 3.6: şi doar dacă poate scrie (un watcher read-only nu dă afară pe nimeni)
-                    if client.is_owner and client.writable:
+                    if client.is_owner and client.writable and not client.locked and not hub.locked:
                         tid = ctl.get("id", "")
                         for c in list(hub.clients):
                             if c.id == tid and not c.is_owner:
@@ -7248,7 +7312,7 @@ async def browser_ws(ws: WebSocket, sid: str):
                         n = 0
                     await client.send_text(json.dumps({"type": "rtt", "n": n}))
                 elif ctl.get("type") == "resize":
-                    if not client.writable:
+                    if not client.writable or client.locked or hub.locked:
                         continue             # 3.6: read-only nu schimbă grila celorlalţi
                     # last-writer-wins, but a viewer that hasn't interacted
                     # recently must not yank the size from the active device.

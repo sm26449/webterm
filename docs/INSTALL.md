@@ -146,7 +146,7 @@ cp .env.prod.example .env
 ```
 
 `deploy.sh` generates the setup token if missing, authenticates to ghcr.io, pulls
-the image and starts the stack (Traefik + docker-socket-proxy + app). It reuses
+the image and starts the stack (Traefik, its discovery proxy, the agent route renderer and the app). It reuses
 the data volume, so moving from a previous Caddy stack keeps SQLite + the
 transcripts. Open `https://your-domain`, enter the setup token (`deploy.sh`
 prints it), create the account + passkey. Secrets (setup token, Cloudflare token, OIDC

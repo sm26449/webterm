@@ -353,10 +353,11 @@ async def main():
         check("L-1: …motivul = 2fa_enabled (textul lui în overlay)", h2.lock_reason == "2fa_enabled")
         # anunţul pleacă în fundal (M1): blocarea e deja aplicată, mesajul vine imediat după
         await settle(lambda: any(m.get("reason") == "2fa_enabled" for m in p.json_msgs("locked"))
-                     and bool(g2.json_msgs("locked")))
+                     and g2.closed == 4403)
         check("L-1: …owner-ul primeşte {type: locked, reason: 2fa_enabled}",
               any(m.get("reason") == "2fa_enabled" for m in p.json_msgs("locked")), p.texts[-3:])
-        check("L-1: …invitatul e blocat şi el", all(x.locked for x in h2.clients) and bool(g2.json_msgs("locked")))
+        check("activarea 2FA revocă linkul şi închide socketul invitatului",
+              g2.closed == 4403 and bool(g2.json_msgs("revoked")) and g2c[0] not in h2.clients)
         check("L-1: …regimul 2FA (plafon + idle-lock), fără autorizare moştenită",
               h2.stepup_cap is True and h2.lock_idle == config.IDLE_LOCK_SECS and h2.authorized_at is None)
         src2 = []
@@ -378,6 +379,26 @@ async def main():
         check("L-1: deblocare cu factor proaspăt (TOTP) → deblocat", h2.locked is False)
         await h2.handle_input(oc2, b"id\n")
         check("L-1: control: după deblocare input-ul owner-ului ajunge la sursă", src2 == [b"id\n"], str(src2))
+        # Verificarea factorului suspendă cererea; între timp hub-ul se blochează.
+        from unittest.mock import patch
+        factor_started, factor_done = asyncio.Event(), asyncio.Event()
+        async def delayed_factor(*args):
+            factor_started.set()
+            await factor_done.wait()
+        oc2.writable = False
+        before_fail = len(p.json_msgs("unlock_failed"))
+        with patch.object(stepup, "require_fresh_factor", delayed_factor):
+            p.push({"type": "unlock"})
+            try:
+                await asyncio.wait_for(factor_started.wait(), 3)
+                await h2.lock("idle")
+            finally:
+                factor_done.set()
+            await settle(lambda: len(p.json_msgs("unlock_failed")) > before_fail)
+        check("watcherul nu deblochează hub-ul blocat în timpul verificării", h2.locked and
+              len(p.json_msgs("unlock_failed")) > before_fail and p.json_msgs("unlock_failed")[-1]["code"] == "authz.denied")
+        oc2.writable = True
+        await h2.unlock(time.time())
         # M8: de acum hub-ul e tratat ca 2FA şi de plafonul de 60 min
         h2.authorized_at = time.time() - security.STEPUP_WINDOW_MAX - 1
         security._stepup_windows.clear()

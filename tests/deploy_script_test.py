@@ -57,6 +57,7 @@ case "$*" in
   # garda 3.8 (H1) şi detecţia instalării noi (M4)
   "volume ls"*) [ -n "${VOL_LS_FAIL:-}" ] && exit 1; [ -n "${VOLUMES-x}" ] && printf '%s\n' "${VOLUMES-proj_webterm-data}"; exit 0 ;;
   # R-H1: planul compose (JSON) şi programul care îl citeşte (rulat aici cu python-ul gazdei)
+  *"config --services"*) exec python3 -c 'import json,sys; print(*json.load(open(sys.argv[1]))["services"], sep="\n")' "$pf" ;;
   *"config --format json"*) [ -n "${CFG_FAIL:-}" ] && exit 1
     case "$pf" in .wt-plan.*) cat "$pf"; exit 0 ;; esac
     echo "render WEBTERM_IMAGE=$img" >> "$CALLS"
@@ -313,6 +314,14 @@ def main():
         (d5 / ".prev-image").write_text(NEW + "\n")
         (d5 / ".prev-image-tag").write_text("ghcr.io/x/webterm:v9.9.9\n")
         r, calls5 = run(d5, "rollback.sh")
+        check("plan vechi: rollback porneşte doar app", any(" up -d " in line and line.endswith(" app") for line in calls5.splitlines()))
+        paired = sandbox(tempfile.mkdtemp(dir=tmp))
+        (paired / ".prev-image").write_text(NEW + "\n")
+        plan = json.loads(DEFAULT_JSON)
+        plan["services"]["edge-renderer"] = {"image": plan["services"]["app"]["image"]}
+        result, paired_calls = run(paired, "rollback.sh", COMPOSE_JSON=json.dumps(plan))
+        check("plan cu renderer: acelaşi rollback porneşte ambele servicii", result.returncode == 0 and
+              any(" up -d " in line and line.endswith(" app edge-renderer") for line in paired_calls.splitlines()), result.stdout[-300:])
         e5 = env_of(d5)
         check("rollback.sh: .env ← .prev-image (digest), .prev-image ← fostul curent",
               r.returncode == 0 and e5.get("WEBTERM_IMAGE") == NEW and (d5 / ".prev-image").read_text().strip() == OLD,

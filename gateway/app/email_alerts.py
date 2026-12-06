@@ -172,7 +172,9 @@ async def load_config() -> dict:
         "host": d.get("smtp_host") or config.SMTP_HOST,
         "port": int(d.get("smtp_port") or config.SMTP_PORT or 587),
         "user": d.get("smtp_user") if d.get("smtp_user") is not None else config.SMTP_USER,
-        "password": password or config.SMTP_PASSWORD,
+        "password": password if d.get("smtp_password_enc") else (
+            config.SMTP_PASSWORD if (d.get("smtp_host") or config.SMTP_HOST).lower() == config.SMTP_HOST.lower()
+            and int(d.get("smtp_port") or config.SMTP_PORT or 587) == int(config.SMTP_PORT or 587) else ""),
         "starttls": (d["smtp_starttls"] == "1") if d.get("smtp_starttls") is not None
                     else config.SMTP_STARTTLS,
         "from": d.get("smtp_from") or config.ALERT_FROM,

@@ -62,6 +62,7 @@ COPY scripts/backup.sh scripts/restore.sh scripts/cert-check.sh scripts/cert-ren
 # `deploy.sh --with-authentik` să poată provisiona OIDC-ul pe host, iar topologia „Authentik
 # central, N WebTerm" să aibă compose-ul separat la îndemână.
 COPY deploy/authentik/ ./deploy-kit/deploy/authentik/
+COPY deploy/docker-discovery.cfg ./deploy-kit/deploy/
 # 3.9: brokerul MQTT inclus (profilul `mqtt`): configuraţia + README, sincronizate de upgrade.sh
 COPY deploy/mosquitto/mosquitto.conf deploy/mosquitto/README.md ./deploy-kit/deploy/mosquitto/
 # Unit-urile systemd (backup + cert-check): fără ele în trusă, pasul 5b din upgrade.sh n-are
@@ -81,7 +82,7 @@ ENV WEBTERM_DATA_DIR=/data \
     PYTHONPATH=/srv/webterm/gateway \
     PYTHONDONTWRITEBYTECODE=1
 
-RUN mkdir -p /data && chown -R webterm:webterm /data /srv/webterm
+RUN mkdir -p /data /edge-rendered && chown -R webterm:webterm /data /edge-rendered /srv/webterm
 VOLUME /data
 EXPOSE 8000
 

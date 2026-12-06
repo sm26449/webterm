@@ -40,7 +40,7 @@ import TranscriptPlayer from './TranscriptPlayer'
 import { shortcutFor } from '../lib/shortcuts'
 import StatusBar from './StatusBar'
 import HostOfflineOverlay from './HostOfflineOverlay'
-import { copyText, readText } from '../lib/clipboard'
+import { copyText, readText, sanitizePaste } from '../lib/clipboard'
 import { showCopyToast } from '../lib/copytoast'
 import { clearAll as clearClipHistory, copySession, history as clipHistory, record as recordClip, remove as removeClip, setLabel as setClipLabel, type ClipEntry } from '../lib/cliphistory'
 import PastePicker from './PastePicker'
@@ -1721,7 +1721,8 @@ export default function SessionView(props: {
       if (!files.length) {
         // Text cu mai multe linii: fără bracketed paste în shell, fiecare linie se EXECUTĂ la lipire,
         // ocolind verificarea de la Enter. Dacă vreo linie atinge o regulă, nu lipim deloc.
-        const text = cd.getData('text/plain')
+        const raw = cd.getData('text/plain')
+        const text = sanitizePaste(raw)
         // CR singur („cmd\r") execută şi el, ca LF (review 3.6.12, L6)
         const hit = submitsLine(text) ? guardedLine(text) : null
         if (hit) {
@@ -1729,6 +1730,10 @@ export default function SessionView(props: {
           e.stopPropagation()
           setGuardMsg(tRef.current('session.pasteGuarded', { cmd: hit.line.slice(0, 70), pattern: hit.pattern }))
           window.setTimeout(() => setGuardMsg(null), 5000)
+        } else if (raw !== text) {
+          e.preventDefault()
+          e.stopPropagation()
+          term.paste(text)
         }
         return
       }
@@ -1740,7 +1745,6 @@ export default function SessionView(props: {
 
     const selSub = term.onSelectionChange(() => setHasSel(term.hasSelection()))
     const onData = term.onData((d) => {
-      lastInputRef.current = Date.now()
       // local + broadcast (App difuzează către CELELALTE panouri din grilă; fără broadcast
       // activ, App ignoră). Un Enter fără keydown (IME mobil) trece şi el prin guardrail.
       ioRef.current.userInput(d)
@@ -1751,7 +1755,11 @@ export default function SessionView(props: {
       ioRef.current.userInput(bytes, true)   // xterm emite binar doar rapoarte de mouse X10
     })
     // mouse-selection copy (tmux → OSC 52) is a pointer gesture; count it too
-    const markInput = () => {
+    const markKey = (event: Event) => {
+      if (event.isTrusted) lastInputRef.current = Date.now()
+    }
+    const markInput = (event: Event) => {
+      if (!event.isTrusted) return
       lastInputRef.current = Date.now()
       // click pe acest dispozitiv = e cel activ → reclamă dimensiunea PTY dacă un
       // alt client (ex. telefonul) ne-a micșorat. Fără asta, dacă fereastra n-a
@@ -1760,6 +1768,7 @@ export default function SessionView(props: {
       safeFit()
       sendResize(true)
     }
+    containerRef.current!.addEventListener('keydown', markKey, true)
     containerRef.current!.addEventListener('pointerdown', markInput)
 
     // Bifa „✓ copiat" apărea şi când copierea EŞUA (origine fără TLS + execCommand
@@ -2016,6 +2025,7 @@ export default function SessionView(props: {
       // `_renderService` deja nul → „undefined (reading 'dimensions')". Oprim bucla întâi.
       try { rendererRef.current?.dispose() } catch { /* deja dispus */ }
       rendererRef.current = undefined
+      container?.removeEventListener('keydown', markKey, true)
       container?.removeEventListener('pointerdown', markInput)
       container?.removeEventListener('paste', onPasteFiles, true)
       registerInsertTarget(session.id, null)
@@ -2665,7 +2675,7 @@ export default function SessionView(props: {
   function termPaste(text: string) {
     const prev = pastingRef.current
     pastingRef.current = true
-    try { termRef.current?.paste(text) } finally { pastingRef.current = prev }
+    try { termRef.current?.paste(sanitizePaste(text)) } finally { pastingRef.current = prev }
   }
 
   async function paste() {

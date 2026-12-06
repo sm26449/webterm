@@ -18,13 +18,13 @@ from webauthn.helpers.structs import (AuthenticatorSelectionCriteria,
                                       ResidentKeyRequirement,
                                       UserVerificationRequirement)
 
-from . import audit, authz, config, db, email_alerts, security
+from . import audit, authz, config, db, email_alerts, oidc, security
 from .errors import ApiError
 
 router = APIRouter(prefix="/api/webauthn", dependencies=[Depends(authz.declared)])
 
 # challenge-uri emise pentru cereri AUTENTIFICATE (înrolare, step-up), legate de contul care le-a cerut
-_challenges = {}          # b64url(challenge) -> (expiry epoch, user_id)
+_challenges = {}          # b64url(challenge) -> (expiry, user_id, binding)
 CHALLENGE_TTL = 300
 
 
@@ -66,32 +66,34 @@ def _b64(challenge: bytes) -> str:
     return base64.urlsafe_b64encode(challenge).rstrip(b"=").decode()
 
 
-def _remember_anon(challenge: bytes) -> None:
+def _remember_anon(challenge: bytes, address: str = "") -> None:
     now = time.time()
-    for key in [k for k, v in _challenges_anon.items() if v < now]:
+    for key in [k for k, (expiry, _) in _challenges_anon.items() if expiry < now]:
         del _challenges_anon[key]
-    # hard cap: drop the oldest if an attacker floods login/options
+    mine = [k for k, (_, owner) in _challenges_anon.items() if owner == address]
+    if len(mine) >= CHALLENGE_PER_USER_MAX:
+        del _challenges_anon[mine[0]]
     while len(_challenges_anon) >= CHALLENGE_MAX:
         _challenges_anon.pop(next(iter(_challenges_anon)))
-    _challenges_anon[_b64(challenge)] = now + CHALLENGE_TTL
+    _challenges_anon[_b64(challenge)] = (now + CHALLENGE_TTL, address)
 
 
-def _remember(challenge: bytes, user_id: int) -> None:
+def _remember(challenge: bytes, user_id: int, binding=None) -> None:
     """Challenge pentru o cerere autentificată, legat de `user_id`. Evacuarea nu atinge NICIODATĂ
     challenge-urile altui cont cât timp contul curent are de unde ceda: întâi plafonul per cont
     (cel mai vechi al lui), iar la plafonul global cel mai vechi al contului care ţine CELE MAI
     MULTE — un grup de conturi ostile nu poate scoate challenge-ul unic al victimei (cât timp
     sunt sub CHALLENGE_MAX conturi active; peste atât memoria rămâne plafonată, iar ceva cedează)."""
     now = time.time()
-    for key in [k for k, (exp, _) in _challenges.items() if exp < now]:
+    for key in [k for k, (exp, _, _) in _challenges.items() if exp < now]:
         del _challenges[key]
-    mine = [k for k, (_, uid) in _challenges.items() if uid == user_id]
+    mine = [k for k, (_, uid, _) in _challenges.items() if uid == user_id]
     while len(mine) >= CHALLENGE_PER_USER_MAX:
         del _challenges[mine.pop(0)]          # dict-ul păstrează ordinea inserării: primul = cel mai vechi
     while len(_challenges) >= CHALLENGE_MAX:
         counts: dict = {}
         first: dict = {}                      # uid -> poziţia celui mai vechi challenge al lui
-        for i, (_, uid) in enumerate(_challenges.values()):
+        for i, (_, uid, _) in enumerate(_challenges.values()):
             counts[uid] = counts.get(uid, 0) + 1
             first.setdefault(uid, i)
         top = max(counts.values())
@@ -102,8 +104,8 @@ def _remember(challenge: bytes, user_id: int) -> None:
             hog = user_id
         else:
             hog = max((u for u, n in counts.items() if n == top), key=first.get)
-        del _challenges[next(k for k, (_, uid) in _challenges.items() if uid == hog)]
-    _challenges[_b64(challenge)] = (now + CHALLENGE_TTL, user_id)
+        del _challenges[next(k for k, (_, uid, _) in _challenges.items() if uid == hog)]
+    _challenges[_b64(challenge)] = (now + CHALLENGE_TTL, user_id, binding)
 
 
 def _client_challenge(credential: dict) -> str:
@@ -125,12 +127,12 @@ def _consume_anon(credential: dict) -> bytes:
     """Login: doar challenge-uri emise de `/login/options` (coada anonimă)."""
     challenge_b64 = _client_challenge(credential)
     expiry = _challenges_anon.pop(challenge_b64, None)
-    if not expiry or expiry < time.time():
+    if not expiry or expiry[0] < time.time():
         raise _expired()
     return base64url_to_bytes(challenge_b64)
 
 
-def _consume(credential: dict, user_id: int) -> bytes:
+def _take(credential: dict, user_id: int, host_id=None):
     """Înrolare / step-up: doar un challenge emis ACESTUI cont. Unul al altui cont e refuzat ca
     necunoscut şi NU e scos din coadă — o cerere străină nu are niciun efect asupra victimei."""
     challenge_b64 = _client_challenge(credential)
@@ -140,7 +142,16 @@ def _consume(credential: dict, user_id: int) -> bytes:
     del _challenges[challenge_b64]
     if entry[0] < time.time():
         raise _expired()
-    return base64url_to_bytes(challenge_b64)
+    binding = entry[2]
+    # Scopul şi marcajul dispar odată cu challenge-ul, inclusiv la expirare sau evacuare.
+    if (binding[0] if binding is not None else None) != host_id:
+        raise _expired()
+    return base64url_to_bytes(challenge_b64), binding[1] if binding is not None else None
+
+
+def _consume(credential: dict, user_id: int) -> bytes:
+    challenge, _ = _take(credential, user_id)
+    return challenge
 
 
 class CredentialBody(BaseModel):
@@ -240,7 +251,8 @@ async def second_gate(user, request: Request, body, what: str) -> None:
     if not body.email_code:
         code = await security.issue_email_challenge(user["id"], "passkey")
         try:
-            await email_alerts.send_account_code(user["email"], code, what)
+            if code is not None:
+                await email_alerts.send_account_code(user["email"], code, what)
         except Exception as e:                       # noqa: BLE001
             raise ApiError(503, "account.codeSendFailed",
                            "could not send the confirmation code by email: %s" % e)
@@ -281,12 +293,12 @@ async def register_verify(body: CredentialBody, request: Request,
 
 
 @router.post("/login/options")
-async def login_options():
+async def login_options(request: Request):
     options = generate_authentication_options(
         rp_id=_rp_id(),
         user_verification=UserVerificationRequirement.REQUIRED,
     )
-    _remember_anon(options.challenge)   # endpoint neautentificat
+    _remember_anon(options.challenge, security.ip_key(security.client_ip(request)))
     return Response(options_to_json(options), media_type="application/json")
 
 
@@ -368,6 +380,8 @@ class StepupVerify(BaseModel):
 async def stepup_options(body: StepupOptions, user=Depends(authz.perm('host.view', host='body:host_id', zero_is_self=True))):
     """La fel ca login/options, dar autentificat și limitat la passkey-urile
     utilizatorului curent (nu e un login nou, ci o re-verificare)."""
+    # Capturăm generaţia înainte de citirea asincronă a cheilor contului (INV-04).
+    binding = (body.host_id, oidc.host_ceremony(body.host_id) if body.host_id else None)
     creds = await db.fetchall(
         "SELECT credential_id FROM webauthn_credentials WHERE user_id=?", user["id"])
     options = generate_authentication_options(
@@ -376,7 +390,7 @@ async def stepup_options(body: StepupOptions, user=Depends(authz.perm('host.view
         allow_credentials=[PublicKeyCredentialDescriptor(id=r["credential_id"])
                            for r in creds] or None,
     )
-    _remember(options.challenge, user["id"])
+    _remember(options.challenge, user["id"], binding)
     return Response(options_to_json(options), media_type="application/json")
 
 
@@ -391,7 +405,7 @@ async def stepup_verify(body: StepupVerify, request: Request,
     # M-1 (audit 3.9.1): locul IP-ului se rezervă sincron, înainte de primul `await`
     with security.hold_attempt(ip):
         await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
-        expected = _consume(body.credential, user["id"])
+        expected, marker = _take(body.credential, user["id"], body.host_id)
         cred_id = base64url_to_bytes(body.credential.get("rawId", ""))
         # legat de utilizatorul curent: un passkey al altcuiva nu deblochează nimic
         row = await db.fetchone(
@@ -416,6 +430,10 @@ async def stepup_verify(body: StepupVerify, request: Request,
     await db.execute("UPDATE webauthn_credentials SET sign_count=? WHERE id=?",
                      result.new_sign_count, row["id"])
     security.record_login_success(ip, security.login_key(user["email"]))
+    # verificat SINCRON cu emiterea (după ultimul await): hostul şters între timp, cu id-ul poate
+    # deja refolosit, nu primeşte grantul ceremoniei pornite pe cel vechi
+    if marker is not None and not marker.valid:
+        raise _expired()
     return {"grant": security.issue_stepup_grant(user["id"], body.host_id)}
 
 

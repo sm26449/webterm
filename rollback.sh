@@ -364,7 +364,13 @@ def without(c, image, env_keys):
     c = json.loads(json.dumps(c))
     app = c["services"]["app"]
     if image:
+        c_renderer_image = app["image"]
         app.pop("image", None)
+        renderer = c["services"].get("edge-renderer")
+        if renderer is not None:
+            if renderer.get("image") != c_renderer_image:
+                refuse("edge-renderer must use the same checked image as app")
+            renderer.pop("image")
     env = app.get("environment")
     if isinstance(env, dict):
         for k in env_keys:
@@ -520,7 +526,9 @@ CHECKED_PLAN="$GUARD_PLAN" CHECKED_ID="$GUARD_ID"
 # RC4-L1: şi la Ctrl-C / TERM (exit din trap rulează trap-ul EXIT)
 trap plan_cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 if ! render_checked "$FILE" "$PREV" "$CHECKED_ID" "${PREV_TAG:-$PREV}" \
-   || ! guard_recheck "$PREV" "$PLAN_FILE" "$CHECKED_PLAN" "$CHECKED_ID"; then
+   || ! guard_recheck "$PREV" "$PLAN_FILE" "$CHECKED_PLAN" "$CHECKED_ID" \
+   || ! services=$(docker compose --profile '*' -p "$PLAN_NAME" -f "$PLAN_FILE" config --services) \
+   || ! grep -Fxq app <<< "$services"; then
   set_env WEBTERM_IMAGE "$CUR"
   set_env WEBTERM_IMAGE_TAG "$CUR_TAG"
   printf '%s\n' "$PREV" > "$PREV_FILE"
@@ -529,7 +537,10 @@ if ! render_checked "$FILE" "$PREV" "$CHECKED_ID" "${PREV_TAG:-$PREV}" \
 fi
 # RC2-H1: porneşte exact ID-ul verificat (fără pull/build): un tag mutabil în .prev-image, re-indicat
 # între verificare şi `up`, nu mai schimbă ce porneşte; .env rămâne pe referinţa umană ($PREV)
-up_checked "$CHECKED_ID" "${PREV_TAG:-$PREV}" "$PLAN_FILE" app || exit 1
+# Rendererul şi aplicaţia folosesc aceeaşi imagine; planurile vechi au doar aplicaţia.
+rollback_services=(app)
+if grep -Fxq edge-renderer <<< "$services"; then rollback_services+=(edge-renderer); fi
+up_checked "$CHECKED_ID" "${PREV_TAG:-$PREV}" "$PLAN_FILE" "${rollback_services[@]}" || exit 1
 
 # wait for the healthcheck verdict, so you do not walk away from the keyboard guessing
 APP_ID=$($COMPOSE -f "$FILE" ps -q app)

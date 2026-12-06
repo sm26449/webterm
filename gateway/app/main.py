@@ -356,6 +356,7 @@ async def lifespan(app: FastAPI):
         log.error("mqtt: the backup records could not be observed (%s)", type(e).__name__)
     await mqttlink.LINK.start()
     yield
+    await audit.flush_on_shutdown()    # refuzurile numărate doar în memorie nu se pierd la restart
     await mqttlink.LINK.stop()    # oprire curată: offline + PUBACK, altfel DISCONNECT 0x04 (Will)
     await mqttevents.stop()
     await mqtthold.WRITER.close()
@@ -514,8 +515,7 @@ async def csrf_guard(request: Request, call_next):
     deci nu trec pe aici — iar cine trimite şi cookie, şi Bearer, primeşte refuz corect."""
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         host = (request.headers.get("host") or "").split(":")[0].lower()
-        fdom = fwddomain.forward_domain()
-        forwarded = bool(host and fdom and host != fdom and host.endswith("." + fdom))
+        forwarded = fwddomain.is_forward_host(host, edgemtls.agent_host())
         # Subdomeniile de forward nu sunt API-ul nostru: cererile lor merg la echipament.
         if not forwarded and request.url.path.startswith(("/api/", "/__wtfwd/")):
             # Poarta se aplică DOAR cererilor care poartă o credenţială AMBIENTALĂ — adică
@@ -563,8 +563,7 @@ async def security_headers(request: Request, call_next):
     # folosește inline scripts + eval). Izolarea rămâne prin subdomeniu + cookie
     # __Host-; echipamentul își aduce propriile headere de securitate.
     host = (request.headers.get("host") or "").split(":")[0].lower()
-    fdom = fwddomain.forward_domain()
-    if host and host != fdom and host.endswith("." + fdom):
+    if fwddomain.is_forward_host(host, edgemtls.agent_host()):
         # F-08: CSP-ul nostru rupe UI-uri de echipamente, dar ASTEA trei nu rup nimic —
         # niciun UI de router nu are nevoie să fie încadrat de alt site sau să scurgă
         # referrer. Fără ele, o pagină forwardată e „iframe-abilă" de oriunde.
@@ -622,11 +621,11 @@ class ForwardWSMiddleware:
         if scope["type"] == "websocket":
             hdrs = dict(scope.get("headers", []))
             host = hdrs.get(b"host", b"").decode("latin1").split(":")[0].lower()
-            main = fwddomain.forward_domain()
+
             # 3.7.0: numele de agenţi (`agents.<domeniu>`, mTLS) e şi el un subdomeniu al domeniului de
             # forward, dar NU e un forward: fără excepţia asta, WebSocket-ul agentului ajungea la un
             # forward inexistent (403) înainte de agent_ws — prins în staging.
-            if host and host != main and host.endswith("." + main) and host != edgemtls.agent_host():
+            if fwddomain.is_forward_host(host, edgemtls.agent_host()):
                 await forward_api.handle_forward_ws(scope, receive, send)
                 return
         await self.app(scope, receive, send)

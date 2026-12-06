@@ -128,7 +128,7 @@ n0 = edgelists._last_write_at
 check("no rewrite within MIN_WRITE", not edgelists.write(now=n0 + 1))
 check("unchanged content is not rewritten before REWRITE", not edgelists.write(now=n0 + edgelists.MIN_WRITE + 1))
 check("…but is rewritten after REWRITE (expiries drop without activity)", edgelists.write(now=n0 + edgelists.REWRITE + 1))
-check("no temporary file left behind", sorted(os.listdir(D)) == [edgelists.FILE_NAME], os.listdir(D))
+check("no temporary file left behind", set(os.listdir(D)) == {edgelists.FILE_NAME, edgelists.DOMAIN_FILE}, os.listdir(D))
 check("readable by Traefik (0644)", oct(os.stat(os.path.join(D, edgelists.FILE_NAME)).st_mode & 0o777) == "0o644")
 
 print("== caps")
@@ -189,6 +189,63 @@ config.TRUST_CF_CONNECTING_IP = True
 edgelists.write(now=T + 3 * 86400 + 90, force=True)
 check("behind a proxy the status says why the lists are off", edgelists.status["supported"] is False and edgelists.status["off_reason"] == "proxy")
 config.TRUST_CF_CONNECTING_IP = False
+
+from app import edge_renderer
+from pathlib import Path
+edge_renderer.INPUT = Path(D)
+proposal = edgelists.render_rules(["192.0.2.1/32"], [], edgelists._hosts_rule())
+with open(os.path.join(D, edgelists.FILE_NAME), "w") as f:
+    json.dump(dict(proposal, unused="ignored metadata"), f)
+_fd._fwd_domain_cache = _fd.DEFAULT_DOMAIN  # procesul renderer porneşte fără Settings
+check("renderer publishes only its independently generated agent routes",
+      edge_renderer.render(edgelists.FILE_NAME) == proposal)
+
+for invalid in ("invalid.example\n", "bad` || Path(`/x`)"):
+    (Path(D) / edgelists.DOMAIN_FILE).write_text(invalid)
+    try:
+        edge_renderer.render(edgelists.FILE_NAME)
+    except ValueError:
+        check("renderer rejects malformed DNS input", True)
+    else:
+        check("renderer rejects malformed DNS input", False)
+
+(Path(D) / edgelists.DOMAIN_FILE).unlink()
+for n, accepted in ((500, True), (501, False)):
+    nets = ["198.18.%d.%d/32" % (i // 256, i % 256) for i in range(n)]
+    with open(os.path.join(D, edgelists.FILE_NAME), "w") as f:
+        json.dump(edgelists.render_rules([], nets, edgelists._hosts_rule()), f)
+    try:
+        out = edge_renderer.render(edgelists.FILE_NAME)
+        got = out["http"]["routers"]["webterm-agent-deny"]["rule"].count("ClientIP(") == n
+    except ValueError:
+        got = False
+    check("renderer accepts a deny list of %d and rejects a longer one whole" % 500, got is accepted)
+
+# Healthcheck-ul semnalează revizia respinsă şi revine pe verde după o publicare validă.
+import tempfile
+with tempfile.TemporaryDirectory() as work:
+    edge_renderer.OUTPUT = Path(work)
+    edge_renderer.STATUS = Path(work) / "policy"
+    route = Path(D) / edgelists.FILE_NAME
+    (Path(D) / edgelists.DOMAIN_FILE).write_text("")
+    (Path(D) / edge_renderer.edgemtls.FILE_NAME).write_text("{}")
+    route.write_text(json.dumps(proposal))
+    edge_renderer.refresh()
+    good = (Path(work) / edgelists.FILE_NAME).read_bytes()
+    deny = edgelists.render_rules([], ["192.0.2.1/32", "invalid"], edgelists._hosts_rule())
+    route.write_text(json.dumps(deny))
+    edge_renderer.refresh()
+    check("politica parţial invalidă păstrează ultima publicare şi indică revizia",
+          edge_renderer.revision(edgelists.FILE_NAME) in edge_renderer.STATUS.read_text() and
+          (Path(work) / edgelists.FILE_NAME).read_bytes() == good)
+    route.write_text(json.dumps({"http": {"routers": []}}))
+    edge_renderer.refresh()
+    check("un document cu routers invalid nu retrage politica",
+          edge_renderer.revision(edgelists.FILE_NAME) in edge_renderer.STATUS.read_text() and
+          (Path(work) / edgelists.FILE_NAME).read_bytes() == good)
+    route.write_text("{}")
+    edge_renderer.refresh()
+    check("politica validă şterge refuzul din healthcheck", edge_renderer.STATUS.read_text() == "healthy")
 
 print("== off")
 edgelists.reset_for_tests()

@@ -560,7 +560,13 @@ def without(c, image, env_keys):
     c = json.loads(json.dumps(c))
     app = c["services"]["app"]
     if image:
+        c_renderer_image = app["image"]
         app.pop("image", None)
+        renderer = c["services"].get("edge-renderer")
+        if renderer is not None:
+            if renderer.get("image") != c_renderer_image:
+                refuse("edge-renderer must use the same checked image as app")
+            renderer.pop("image")
     env = app.get("environment")
     if isinstance(env, dict):
         for k in env_keys:
@@ -826,7 +832,7 @@ if docker run --rm --entrypoint sh "$IMAGE" -c 'cd /srv/webterm/deploy-kit && ta
            deploy/authentik/.env.prod.example deploy/authentik/.env.example \
            deploy/authentik/provision.py deploy/authentik/provision.sh \
            deploy/authentik/blueprints/webterm.yaml \
-           deploy/mosquitto/mosquitto.conf deploy/mosquitto/README.md \
+           deploy/docker-discovery.cfg deploy/mosquitto/mosquitto.conf deploy/mosquitto/README.md \
            deploy/webterm-backup.service deploy/webterm-backup.timer \
            deploy/webterm-cert-check.service deploy/webterm-cert-check.timer \
            deploy/webterm-host-health.service deploy/webterm-host-health.timer \

@@ -252,6 +252,28 @@ async def main():
           all(sc == {row_a["share_token"]} for sc in hm.scopes), hm.scopes)
     core.hubs.pop(sm, None)
 
+    # Retragerea unui singur link poate veni sub lock-ul de rol. Nici acel
+    # apelant nu trebuie să aştepte transportul după retragerea accesului.
+    token_row = await db.fetchone("SELECT share_token FROM sessions WHERE id=?", sm)
+    notified, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    class WaitingHub(FakeHub):
+        async def notify_revoked(self, gone):
+            notified.set()
+            await release.wait()
+            finished.set()
+    waiting = WaitingHub()
+    core.hubs[sm] = waiting
+    try:
+        revoked = await asyncio.wait_for(shares._revoke_link(sm, token_row["share_token"]), 1)
+        await asyncio.wait_for(notified.wait(), 1)
+        check("single-link retirement returns before notification finishes",
+              revoked and waiting.scopes == [{token_row["share_token"]}] and not finished.is_set())
+    finally:
+        release.set()
+        core.hubs.pop(sm, None)
+    await asyncio.wait_for(finished.wait(), 1)
+
+
     # ── audit 3.9.1, L2: dispozitivul unui emitent SSO, mai vechi decât WEBTERM_OIDC_SESSION_MAX_HOURS ──
     from app import config
     hs = await U.add_host(owner, "sso-h", folder="prod")

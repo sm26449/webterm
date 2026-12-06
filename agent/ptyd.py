@@ -47,7 +47,7 @@ import termios
 import threading
 import time
 
-AGENT_VERSION = 63
+AGENT_VERSION = 64
 
 # v62: ce ştie agentul, anunţat în `hello` (docs/design/AGENT-63.md §1). Gateway-ul decide după
 # capabilitate, nu după versiune: build-urile 62 abandonate în 3.7.1 (feat/agent62-autoclose) raportau
@@ -4035,20 +4035,79 @@ class Agent:
                         # moștenește permisiunile TEMP-ului (0644), nu ale țintei.
                         # Păstrăm modul original — altfel o cheie SSH 0600 devine
                         # world-readable la salvare (și SSH o refuză).
-                        keep_mode = None
+                        keep_mode = src_mode = None
+                        fd = undo_mode = None
                         if overwrite:
                             try:
-                                keep_mode = stat.S_IMODE(os.stat(dst).st_mode)
+                                target = os.lstat(dst)
+                                source = os.lstat(src)
+                                if stat.S_ISREG(target.st_mode) and stat.S_ISREG(source.st_mode):
+                                    keep_mode = stat.S_IMODE(target.st_mode) & 0o777
+                                    src_mode = stat.S_IMODE(source.st_mode)
                             except OSError:
                                 keep_mode = None
-                        # os.replace = atomic overwrite (commit upload);
-                        # os.rename pe o destinație inexistentă = mutare/redenumire
-                        os.replace(src, dst) if overwrite else os.rename(src, dst)
-                        if keep_mode is not None:
+                        try:
+                            if keep_mode is not None:
+                                # v64: modul se pune prin descriptor, nu prin nume, în doi paşi, ca
+                                # niciun fişier să nu fie vreodată mai deschis decât trebuie:
+                                #  · ÎNAINTE de mutare doar RESTRÂNGEM sursa la biţii destinaţiei —
+                                #    o sursă privată nu se lărgeşte la vechiul ei nume, iar peste o
+                                #    destinaţie privată nu ajunge niciodată un fişier mai permisiv;
+                                #  · biţii pe care destinaţia îi avea în plus se adaugă DUPĂ mutare.
+                                # Dacă sursa e mai permisivă decât destinaţia şi nu o putem restrânge
+                                # (necitibilă, a altui utilizator, cu mai multe hardlinkuri — fchmod
+                                # le-ar atinge şi pe acelea), REFUZĂM mutarea: altfel o cheie 0600 ar
+                                # fi înlocuită de un fişier citibil de toţi.
+                                must_narrow = bool(src_mode & ~keep_mode)
+                                try:
+                                    fd = os.open(src, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                                    st = os.fstat(fd)
+                                    cur = stat.S_IMODE(st.st_mode)
+                                    if not stat.S_ISREG(st.st_mode):
+                                        raise OSError(errno.EINVAL, "not a regular file")
+                                    if cur & ~keep_mode:
+                                        must_narrow = True
+                                        if st.st_nlink != 1:
+                                            raise OSError(errno.EPERM, "the file has other hard links and "
+                                                          "is more permissive than the one it replaces")
+                                        os.fchmod(fd, cur & keep_mode)
+                                        undo_mode = cur
+                                except OSError:
+                                    # Refuzăm doar când ŞTIM că sursa e mai permisivă decât
+                                    # destinaţia şi n-am putut-o restrânge. Altfel mutăm fără chmod,
+                                    # ca v63: un fişier propriu necitibil (0200) rămâne mutabil.
+                                    if must_narrow:
+                                        raise
+                                    if fd is not None:
+                                        os.close(fd)
+                                        fd = None
                             try:
-                                os.chmod(dst, keep_mode)
+                                os.replace(src, dst) if overwrite else os.rename(src, dst)
                             except OSError:
-                                pass
+                                # mutarea n-a avut loc: sursa îşi recapătă modul (acelaşi descriptor)
+                                if undo_mode is not None:
+                                    try:
+                                        os.fchmod(fd, undo_mode)
+                                    except OSError:
+                                        pass
+                                raise
+                            if fd is not None:
+                                # Mutarea s-a făcut după NUME: biţii destinaţiei se adaugă doar
+                                # dacă la destinaţie a ajuns chiar inode-ul pregătit, şi doar prin
+                                # descriptorul LUI. Dacă intrarea a fost schimbată între timp (de
+                                # cineva cu drept de scriere în director), nu atingem nimic: agentul
+                                # nu face chmod pe un fişier pe care nu l-a pregătit el — ca root
+                                # ar schimba permisiuni asupra cărora apelantul n-are niciun drept.
+                                try:
+                                    ours, now = os.fstat(fd), os.lstat(dst)
+                                    if ((now.st_dev, now.st_ino) == (ours.st_dev, ours.st_ino)
+                                            and ours.st_nlink == 1):
+                                        os.fchmod(fd, keep_mode)
+                                except OSError:
+                                    pass
+                        finally:
+                            if fd is not None:
+                                os.close(fd)
                         ok(path=dst)
                 except OSError as e:
                     err("fs_error", "%s: %s" % (src, e.strerror or e))

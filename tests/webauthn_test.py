@@ -10,6 +10,7 @@ că cerinţele nu pot fi slăbite fără ca ceva să pice aici.
 """
 import asyncio
 import inspect
+import json
 import os
 import sys
 import tempfile
@@ -73,7 +74,7 @@ async def main():
     # expirare
     ch2 = os.urandom(32)
     W._remember(ch2, A)
-    W._challenges[b64(ch2)] = (time.time() - 1, A)      # îl îmbătrânim
+    W._challenges[b64(ch2)] = (time.time() - 1, A, None)      # îl îmbătrânim
     check("challenge expirat → refuzat", refused(W._consume, _cred(b64(ch2)), A))
 
     # ── legat de cont: challenge-ul lui A nu e bun pentru B, şi B nu i-l poate arde ──
@@ -102,7 +103,7 @@ async def main():
         W._remember(os.urandom(32), B)
     check("flood-ul lui B nu evacuează challenge-ul lui A", b64(victim) in W._challenges)
     check("B e ţinut la plafonul per cont",
-          sum(1 for _, u in W._challenges.values() if u == B) <= W.CHALLENGE_PER_USER_MAX)
+          sum(1 for _, u, _ in W._challenges.values() if u == B) <= W.CHALLENGE_PER_USER_MAX)
 
     # multe conturi ostile, fiecare la plafon: tot nu ating challenge-ul unic al victimei. Limita
     # e exactă: CHALLENGE_MAX conturi active (victima inclusă) încap câte unul; peste atât, cineva
@@ -149,6 +150,14 @@ async def main():
     check("cel mai nou challenge al contului supravieţuieşte propriului plafon",
           W._consume(_cred(b64(last)), A) == last)
 
+    first = os.urandom(32)
+    W._remember_anon(first, "192.0.2.1")
+    for _ in range(W.CHALLENGE_PER_USER_MAX + 1):
+        W._remember_anon(os.urandom(32), "192.0.2.2")
+    check("anonymous challenge quotas preserve other sources",
+          W._consume_anon(_cred(b64(first))) == first
+          and sum(owner == "192.0.2.2" for _, owner in W._challenges_anon.values()) == W.CHALLENGE_PER_USER_MAX)
+
     # plafon: o rafală de /login/options nu poate umple memoria
     for _ in range(W.CHALLENGE_MAX + 50):
         W._remember_anon(os.urandom(32))
@@ -157,6 +166,46 @@ async def main():
     check("clientDataJSON cu challenge ne-text → 400, nu 500",
           refused(W._consume, {"response": {"clientDataJSON": base64.urlsafe_b64encode(
               b'{"challenge": 5}').rstrip(b"=").decode()}}, A))
+
+    # ── challenge-ul de step-up e legat de host, în generaţia lui (audit 2026-12-05, M2) ──
+    from unittest.mock import patch
+    from app import oidc
+    import gc
+    import weakref
+    marker = oidc.host_ceremony(77)
+    ref = weakref.ref(marker)
+    ch = os.urandom(32)
+    W._remember(ch, A, (77, marker))
+    del marker
+    gc.collect()
+    check("challenge-ul ţine generaţia în viaţă", ref() is not None)
+    security.clear_stepup_for_host(77)
+    _, old = W._take(_cred(b64(ch)), A, 77)
+    check("un host refolosit nu validează marcajul vechi", not old.valid and oidc.host_ceremony(77) is not old)
+    for issued, requested in ((77, 0), (0, 77), (77, 78)):
+        ch = os.urandom(32)
+        W._remember(ch, A, (issued, oidc.host_ceremony(issued) if issued else None))
+        check("un challenge are exact scopul cerut la emitere", refused(W._take, _cred(b64(ch)), A, requested))
+    ch = os.urandom(32)
+    W._remember(ch, A, (0, None))
+    check("un challenge de cont rămâne utilizabil o dată", W._take(_cred(b64(ch)), A, 0) == (ch, None))
+    ch = os.urandom(32)
+    W._remember(ch, A, (77, oidc.host_ceremony(77)))
+    for _ in range(W.CHALLENGE_PER_USER_MAX):
+        W._remember(os.urandom(32), A)
+    check("evacuarea prin plafon retrage şi legătura", refused(W._take, _cred(b64(ch)), A, 77))
+
+    async def replaced_host(*args):
+        security.clear_stepup_for_host(77)
+        return []
+    with patch.object(db, "fetchall", replaced_host):
+        response = await W.stepup_options(W.StepupOptions(host_id=77), {"id": A})
+    key = json.loads(response.body)["challenge"]
+    _, old = W._take(_cred(key), A, 77)
+    check("înlocuirea în timpul options invalidează ceremonia", not old.valid)
+    src_bind = inspect.getsource(W.stepup_verify)
+    check("generaţia este verificată după ultima suspendare şi înaintea grantului",
+          src_bind.rindex("await ") < src_bind.index("not marker.valid") < src_bind.index("security.issue_stepup_grant"))
 
     # ── parametrii ceruţi bibliotecii: stricţi peste tot ────────────────────
     # Sunt verificaţi pe SURSĂ: dacă cineva scoate `require_user_verification` sau lasă

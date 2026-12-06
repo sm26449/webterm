@@ -168,6 +168,37 @@ async def main():
         r = await anon.get("/api/audit")
         check("GET /api/audit fără sesiune → 401", r.status_code == 401)
 
+    for i in range(22):
+        await audit.record(time.time(), "quota@example.org", "", "POST", "/api/hosts", 403, actor_id=900)
+    await audit.record(time.time(), "quota@example.org", "", "POST", "/api/hosts", 200, actor_id=900)
+    counts = await db.fetchall("SELECT status,count(*) AS n FROM audit_log WHERE actor_id=900 GROUP BY status")
+    check("authenticated refusals are bounded independently of successful writes",
+          {r["status"]: r["n"] for r in counts} == {403: 20, 200: 1, 429: 1})
+    row = await db.fetchone("SELECT detail, path FROM audit_log WHERE actor_id=900 AND status=429")
+    check("suppressed refusals leave one summary row with their count",
+          row["path"] == "(suppressed)" and row["detail"].startswith("2 refused"))
+    # oprire curată cu refuzuri încă nenumărate pe disc: sumarul se scrie fără alt rând al contului
+    for i in range(25):
+        await audit.record(time.time(), "stop@example.org", "", "POST", "/api/hosts", 403, actor_id=901)
+    await audit.flush_on_shutdown()
+    row = await db.fetchone("SELECT detail FROM audit_log WHERE actor_id=901 AND status=429")
+    check("a clean shutdown writes the pending summary",
+          row is not None and row["detail"].startswith("5 refused") and not audit._suppressed)
+
+    # Simulăm o scriere care aşteaptă după DB şi verificăm că termenul eliberează oprirea.
+    from unittest.mock import patch
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    async def stalled():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+    with patch.object(audit, "flush_suppressed", stalled):
+        await asyncio.wait_for(audit.flush_on_shutdown(timeout=0.01), 1)
+        await asyncio.wait_for(cancelled.wait(), 1)
+    check("flush-ul blocat este anulat fără a ţine oprirea", started.is_set())
+
     # ── retenție ──
     await db.execute("UPDATE audit_log SET ts=? WHERE id=(SELECT MIN(id) FROM audit_log)",
                      time.time() - (config.AUDIT_RETENTION_DAYS + 1) * 86400)

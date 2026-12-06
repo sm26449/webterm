@@ -126,6 +126,7 @@ def ua_class(user_agent: str) -> tuple:
 # trimite fiecare loc de apel (tuplul de dispatch, §6.2); orice altă combinaţie = `unmapped`.
 _W, _C, _WC = ("warning",), ("critical",), ("warning", "critical")
 ADMIN_WHAT = {
+    "smtp_relay_changed": ("The SMTP relay changed", _W),
     "account_created": ("An account was created", _W),
     "account_reenabled": ("An account was re-enabled", _W),
     "api_token_created": ("An automation token was created", _W),

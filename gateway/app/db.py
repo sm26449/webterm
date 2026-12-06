@@ -838,6 +838,7 @@ MIGRATIONS = [
     # 3.9.1 (audit 2026-11-29, INV-05): sesiunea WEB (hash-ul cookie-ului) din care s-a creat linkul
     # live — scoaterea dispozitivului sau expirarea lui omoară şi linkurile date de pe el
     "ALTER TABLE sessions ADD COLUMN share_by_session TEXT",
+    "ALTER TABLE sessions ADD COLUMN adopted_at REAL",
 ]
 
 # tabele adăugate ulterior (executeScript de mai sus le creează pe DB-uri noi;
@@ -887,6 +888,15 @@ async def connect() -> None:
             await _conn.close()
             _conn = None
             raise MigrationError("%s: %s (statement: %s)" % (type(e).__name__, e, stmt)) from e
+    # Curăţăm scalarile invalide persistate de agenţi înainte de validarea la intrare.
+    await _conn.execute("UPDATE hosts SET agent_version=NULL WHERE agent_version IS NOT NULL AND "
+                        "(typeof(agent_version)!='integer' OR agent_version NOT BETWEEN 0 AND 2147483647)")
+    await _conn.execute("UPDATE sessions SET created=COALESCE(closed_at,0) WHERE "
+                        "typeof(created) NOT IN ('integer','real') OR created NOT BETWEEN 0 AND 9007199254740991")
+    for field, fallback in (("rows", 24), ("cols", 80), ("exit_status", None)):
+        await _conn.execute(f"UPDATE sessions SET {field}=? WHERE {field} IS NOT NULL AND "
+                            f"(typeof({field})!='integer' OR {field} NOT BETWEEN 0 AND 2147483647)", (fallback,))
+    await _conn.commit()
     # index pt. lookup-ul pe share_token (endpoint PUBLIC /ws/shared/{token} + shared_meta):
     # coloana vine dintr-o migrație, deci indexul se creează DUPĂ. Fără el, fiecare cerere
     # (inclusiv cu token invalid) scanează toată tabela sessions (~120z istoric) — amplificare
@@ -926,6 +936,10 @@ class MaintenanceRefused(RuntimeError):
 # DDL pe care connect() îl rulează DUPĂ migraţii (coloana vine dintr-o migraţie); face parte din
 # schema aşteptată (R-M3), deci o singură listă pentru boot şi pentru amprentă.
 POST_MIGRATION_DDL = (
+    "CREATE TRIGGER IF NOT EXISTS revoke_local_api_tokens AFTER UPDATE OF local_password ON users "
+    "WHEN OLD.local_password=1 AND NEW.local_password=0 BEGIN "
+    "DELETE FROM api_tokens WHERE created_by_id=NEW.id; END",
+    "CREATE INDEX IF NOT EXISTS idx_audit_actor_denied ON audit_log(actor_id,ts) WHERE status BETWEEN 400 AND 499",
     "CREATE INDEX IF NOT EXISTS idx_sessions_share ON sessions(share_token) "
     "WHERE share_token IS NOT NULL",
 )

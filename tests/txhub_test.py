@@ -1230,6 +1230,14 @@ async def g_share_sweep(c, host_id, uid):
     check("R-M3: control — a guest with a valid token joins the hub",
           any(not cl.is_owner for cl in hw.clients) and gws2.closed is None, gws2.closed)
     await shares.revoke_all_shares(None, uid)
+    # accesul e tăiat sincron; anunţul + închiderea pleacă într-un task de fundal, care de la
+    # anunţarea în paralel are nevoie de câteva ture de buclă
+    check("R-M3: control — the revoked guest is out of the hub at once",
+          not any(not cl.is_owner for cl in hw.clients))
+    for _ in range(200):
+        if gws2.closed is not None:
+            break
+        await asyncio.sleep(0.01)
     check("R-M3: control — the joined guest is disconnected by the next revoke", gws2.closed == 4403)
     gws2.leave.set()
     with contextlib.suppress(Exception):

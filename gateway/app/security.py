@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from .errors import ApiError
 from fastapi import Request, WebSocket
 
-from . import bgtasks, config, db, email_alerts, totp
+from . import bgtasks, config, db, email_alerts, oidc, totp
 
 log = logging.getLogger("webterm")
 
@@ -561,16 +561,18 @@ EMAIL_CODE_TTL = 600.0
 EMAIL_CODE_MAX_ATTEMPTS = 5
 
 
-async def issue_email_challenge(user_id: int, purpose: str) -> str:
+async def issue_email_challenge(user_id: int, purpose: str) -> Optional[str]:
     code = "%06d" % secrets.randbelow(1_000_000)
     now = time.time()
-    await db.execute(
+    issued = await db.execute_returning(
         "INSERT INTO email_challenges(user_id, purpose, code_hash, created, expires, attempts)"
         " VALUES(?,?,?,?,?,0) ON CONFLICT(user_id, purpose) DO UPDATE SET"
         " code_hash=excluded.code_hash, created=excluded.created, expires=excluded.expires,"
-        " attempts=0",
-        user_id, purpose, sha256_hex(code), now, now + EMAIL_CODE_TTL)
-    return code
+        " attempts=CASE WHEN email_challenges.expires<=excluded.created THEN 0 ELSE email_challenges.attempts END"
+        " WHERE email_challenges.expires<=excluded.created OR (excluded.created-email_challenges.created>=60"
+        " AND email_challenges.attempts<?) RETURNING user_id",
+        user_id, purpose, sha256_hex(code), now, now + EMAIL_CODE_TTL, EMAIL_CODE_MAX_ATTEMPTS)
+    return code if issued else None
 
 
 async def consume_email_challenge(user_id: int, purpose: str, code: str) -> bool:
@@ -585,9 +587,10 @@ async def consume_email_challenge(user_id: int, purpose: str, code: str) -> bool
         return False
     if not tokens_equal(row["code_hash"], sha256_hex((code or "").strip())):
         return False
-    await db.execute("DELETE FROM email_challenges WHERE user_id=? AND purpose=?",
-                     user_id, purpose)
-    return True
+    consumed = await db.execute_returning(
+        "DELETE FROM email_challenges WHERE user_id=? AND purpose=? AND code_hash=? RETURNING user_id",
+        user_id, purpose, row["code_hash"])
+    return consumed is not None
 
 
 async def user_for_token(token: Optional[str]):
@@ -936,6 +939,7 @@ class AttemptHold:
             self.add(k)
 
     def add(self, key: str) -> None:
+        key = ip_key(key).removeprefix("net64:")
         _in_flight[key] = _in_flight.get(key, 0) + 1
         self._keys.append(key)
 
@@ -965,6 +969,7 @@ def hold_attempt(*keys: str) -> AttemptHold:
 def login_allowed(ip: str) -> tuple:
     """Returns (allowed, retry_after_seconds). Numără şi verificările în curs pe cheie (M-1)."""
     now = time.time()
+    ip = ip_key(ip).removeprefix("net64:")
     unlock = _ip_locked.get(ip)
     if unlock and unlock > now:
         return False, int(unlock - now)
@@ -1011,6 +1016,7 @@ def record_login_failure(ip: str, account: Optional[str] = None) -> tuple:
     `account`: cheia contului încercat (login de pe acest IP), ca un succes pe ALT cont să nu
     şteargă eşecurile (`record_login_success`)."""
     now = time.time()
+    ip = ip_key(ip).removeprefix("net64:")
     if account:
         _ip_fail_accts.setdefault(ip, set()).add(account)
     cap, window = _limits_for(ip)
@@ -1195,6 +1201,7 @@ async def apply_admin_unlock(account: str, ip: str) -> bool:
     if ip and canonical_ip(ip) in _unlock_ips[account]:
         keys.append(ip)                              # L1: forma pe care o vede gateway-ul
     for k in keys:
+        k = ip_key(k).removeprefix("net64:")
         _ip_fails.pop(k, None)
         _ip_locked.pop(k, None)
     log.warning("login locks of an account cleared by `app.admin unlock-login`")
@@ -1212,6 +1219,7 @@ def record_login_success(ip: str, account: Optional[str] = None) -> None:
     a greşit parola şi apoi a nimerit-o). Altfel un cont valid oarecare — chiar fără rol — reseta
     plafonul per IP după fiecare 4 încercări pe contul VICTIMEI: ghicire nelimitată (audit
     2026-11-29 #2). `account=None` (apelanţii vechi, chei interne) = comportamentul de dinainte."""
+    ip = ip_key(ip).removeprefix("net64:")
     tried = _ip_fail_accts.get(ip)
     if account is not None and tried and not tried <= {account}:
         return                     # nici scutirea de frâna globală: IP-ul a încercat şi alte conturi
@@ -1256,6 +1264,7 @@ def consume_stepup_grant(grant: str, user_id: int, host_id: int) -> bool:
 # Fereastră de step-up per (user, host): un grant passkey (sau parola) DESCHIDE fereastra, iar
 # acțiunile sensibile ulterioare pe host (run, fs, sesiune, update) o consultă în loc să ceară
 # re-verificare per-click (altfel file-browser-ul ar cere passkey la fiecare navigare). Ca `sudo`.
+password_windows: dict = {}
 _stepup_windows: dict = {}     # (user_id, host_id) -> (opened_at, expiry)
 # INV-04 (docs/design/INVARIANTS.md): fereastră per (user, host): 5 min inactivitate, plafon absolut 60 min.
 STEPUP_WINDOW = 300            # 5 min inactivitate → se închide (idle timeout, sliding)
@@ -1315,6 +1324,11 @@ def stepup_window_opened_at(user_id: int, host_id: int) -> Optional[float]:
     return opened_at if exp >= time.time() else None
 
 
+def real_factor_opened_at(user_id: int, host_id: int) -> Optional[float]:
+    opened = stepup_window_opened_at(user_id, host_id)
+    return opened if password_windows.get((user_id, host_id)) != opened else None
+
+
 def stepup_window_fresh(user_id: int, host_id: int, max_age: float = 120.0) -> bool:
     """Fereastra e deschisă ŞI a fost deschisă ACUM (≤ max_age s)? Pentru acţiunile din clasa
     „acordare de acces durabil" (deploy de cheie SSH): fereastra glisantă de 5-60 min e prea
@@ -1340,6 +1354,9 @@ def clear_stepup_for_host(host_id: int) -> None:
     """Închide ferestrele de step-up ale TUTUROR pe un host (la activarea `require_2fa`): o fereastră
     deschisă înainte, când hostul nu cerea 2FA, putea fi deschisă cu parola singură — nu e un al
     doilea factor (INV-04) şi nu trebuie să treacă de noua cerinţă."""
+    oidc.invalidate_host(host_id)
+    for k in [k for k in password_windows if k[1] == host_id]:
+        password_windows.pop(k, None)
     for k in [k for k in _stepup_windows if k[1] == host_id]:
         _stepup_windows.pop(k, None)
     for t in [t for t, v in _stepup_grants.items() if len(v) > 1 and v[1] == host_id]:

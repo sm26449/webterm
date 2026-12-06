@@ -247,6 +247,24 @@ async def t_reorder_timeout():
 
 
 async def main():
+    hid, uid, path = 7010, "0" * 32, "/home/u/limited.bin"
+    core.sources[hid] = FakeAgent(hid)
+    limit = core.UPLOAD_CHUNK_MAX
+    core.UPLOAD_CHUNK_MAX = 8
+    try:
+        async def oversized():
+            yield b"12345"
+            yield b"6789"
+            raise AssertionError("continued reading after the limit")
+        try:
+            await core.fs_upload_chunk(hid, path, uid, 0, oversized())
+        except core.UploadTooLarge:
+            check("oversized chunk rejected before writing", not core.sources[hid].files)
+        else:
+            check("oversized chunk rejected", False)
+    finally:
+        core.UPLOAD_CHUNK_MAX = limit
+        _cleanup(hid, uid, path)
     await t_in_order()
     await t_out_of_order()
     await t_bounded_buffer()

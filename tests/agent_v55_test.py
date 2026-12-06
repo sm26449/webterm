@@ -73,6 +73,108 @@ check("antetul binar e >QQH (rid, offset, path_len)", ptyd.FSWRITE_HDR.format in
 
 # ───────────────────────── 1. round-trip binar la offset 0 + append ─────────────────────────
 ag = fake_agent()
+src, dst = (os.path.join(tmp, n) for n in ("replacement", "private"))
+for filename in (src, dst):
+    with open(filename, "wb") as f:
+        f.write(filename.encode())
+os.chmod(dst, 0o600)
+ag.handle_ctrl({"op": "fs_rename", "id": 810, "path": src, "to": dst, "overwrite": True})
+check("commit upload păstrează permisiunile private ale destinației",
+      by_id(ag, 810)["ok"] and os.stat(dst).st_mode & 0o777 == 0o600)
+# sursă cu două nume, mai permisivă decât destinaţia privată: refuz, nimic schimbat
+src, twin = (os.path.join(tmp, n) for n in ("linked", "linked-twin"))
+with open(src, "wb") as f:
+    f.write(b"linked")
+os.chmod(src, 0o644)
+os.link(src, twin)
+before = open(dst, "rb").read()
+ag.handle_ctrl({"op": "fs_rename", "id": 811, "path": src, "to": dst, "overwrite": True})
+check("o sursă cu hardlinkuri, mai permisivă, nu înlocuieşte o destinaţie privată",
+      not by_id(ag, 811)["ok"] and open(dst, "rb").read() == before
+      and os.stat(dst).st_mode & 0o777 == 0o600 and os.stat(twin).st_mode & 0o777 == 0o644)
+# aceeaşi sursă peste o destinaţie la fel de permisivă: se mută, modul celuilalt nume neatins
+os.chmod(dst, 0o644)
+ag.handle_ctrl({"op": "fs_rename", "id": 813, "path": src, "to": dst, "overwrite": True})
+check("o sursă cu hardlinkuri se mută când nu trebuie restrânsă",
+      by_id(ag, 813)["ok"] and open(dst, "rb").read() == b"linked"
+      and os.stat(twin).st_mode & 0o777 == 0o644)
+# sursă privată peste o destinaţie publică: sursa nu e lărgită la vechiul nume, modul vine după mutare
+src = os.path.join(tmp, "private-src")
+with open(src, "wb") as f:
+    f.write(b"private")
+os.chmod(src, 0o600)
+seen = {}
+real_replace = ptyd.os.replace
+def spy_replace(a, b):
+    seen["mode"] = os.stat(a).st_mode & 0o777
+    return real_replace(a, b)
+ptyd.os.replace = spy_replace
+try:
+    ag.handle_ctrl({"op": "fs_rename", "id": 814, "path": src, "to": dst, "overwrite": True})
+finally:
+    ptyd.os.replace = real_replace
+check("o sursă privată rămâne privată până la mutare, apoi ia modul destinaţiei",
+      by_id(ag, 814)["ok"] and seen.get("mode") == 0o600 and os.stat(dst).st_mode & 0o777 == 0o644)
+# intrarea sursei schimbată între verificare şi mutare: ce ajunge la destinaţie nu e mai permisiv
+# decât destinaţia privată, iar inode-ul verificat nu e lărgit
+src, other = (os.path.join(tmp, n) for n in ("checked", "swapped-in"))
+for filename, mode in ((src, 0o600), (other, 0o666)):
+    with open(filename, "wb") as f:
+        f.write(filename.encode())
+    os.chmod(filename, mode)
+os.chmod(dst, 0o640)
+aside = os.path.join(tmp, "checked-aside")
+def swap_then_replace(a, b):
+    os.rename(a, aside)
+    os.rename(other, a)
+    return real_replace(a, b)
+ptyd.os.replace = swap_then_replace
+try:
+    ag.handle_ctrl({"op": "fs_rename", "id": 815, "path": src, "to": dst, "overwrite": True})
+finally:
+    ptyd.os.replace = real_replace
+# agentul nu face chmod pe ce n-a pregătit el: nici fişierul verificat nu e lărgit, nici cel băgat
+# de altcineva nu e atins (rămâne cu modul lui — limita cunoscută, până la staging privat)
+check("la o intrare schimbată sub agent, niciun alt inode nu primeşte chmod",
+      by_id(ag, 815)["ok"] and os.stat(aside).st_mode & 0o777 == 0o600
+      and os.stat(dst).st_mode & 0o777 == 0o666,
+      (oct(os.stat(dst).st_mode), oct(os.stat(aside).st_mode)))
+# sursă proprie care nu poate fi deschisă, dar nu e mai permisivă decât destinaţia: se mută, ca în v63
+src = os.path.join(tmp, "unreadable")
+with open(src, "wb") as f:
+    f.write(b"unreadable")
+os.chmod(src, 0o200)
+os.chmod(dst, 0o644)
+real_open = ptyd.os.open
+def deny_open(path, *a, **k):
+    if path == src:
+        raise OSError(13, "Permission denied")
+    return real_open(path, *a, **k)
+ptyd.os.open = deny_open
+try:
+    ag.handle_ctrl({"op": "fs_rename", "id": 816, "path": src, "to": dst, "overwrite": True})
+finally:
+    ptyd.os.open = real_open
+check("o sursă necitibilă care nu trebuie restrânsă se mută fără chmod",
+      by_id(ag, 816)["ok"] and os.stat(dst).st_mode & 0o777 == 0o200)
+with open(dst, "wb") as f:
+    f.write(b"private")
+# înlocuire eşuată după pregătirea modului: sursa şi destinaţia rămân cum erau
+src = os.path.join(tmp, "failing")
+with open(src, "wb") as f:
+    f.write(b"failing")
+os.chmod(src, 0o644)
+os.chmod(dst, 0o600)
+def refuse_replace(a, b):
+    raise OSError(13, "Permission denied")
+ptyd.os.replace = refuse_replace
+try:
+    ag.handle_ctrl({"op": "fs_rename", "id": 812, "path": src, "to": dst, "overwrite": True})
+finally:
+    ptyd.os.replace = real_replace
+check("o înlocuire eşuată lasă modul şi conţinutul ambelor fişiere neschimbate",
+      not by_id(ag, 812)["ok"] and os.stat(src).st_mode & 0o777 == 0o644
+      and os.stat(dst).st_mode & 0o777 == 0o600 and open(dst, "rb").read() == b"private")
 path = os.path.join(tmp, "up.bin")
 d0 = b"primul-bloc-" * 1000
 ptyd.Agent._handle_fs_write_bin(ag, frame(1, 0, path, d0))
@@ -265,7 +367,43 @@ async def _gw_mismatch(ver):
         core._upload_locks.pop(core._upload_key(hid, dest, uid), None)
 
 
+async def _disk_commit():
+    # Legăm gateway-ul de handlerul agentului: simularea în RAM nu verifică permisiunile pe disc.
+    agent = fake_agent()
+    class LocalAgent(FakeAgent):
+        async def request(self, op, timeout=20.0, **kw):
+            rid = len(agent.replies) + 1
+            agent.handle_ctrl(dict(kw, op=op, id=rid))
+            return by_id(agent, rid)
+
+        async def fs_write_bin(self, path, offset, block, timeout=60.0):
+            rid = len(agent.replies) + 1
+            agent._handle_fs_write_bin(frame(rid, offset, path, block))
+            return by_id(agent, rid)
+
+    hid = 1064
+    core.sources[hid] = LocalAgent(hid, ptyd.AGENT_VERSION)
+    async def body(data):
+        yield data
+    try:
+        for mode in (0o600, 0o644):
+            path = os.path.join(tmp, "commit-%o" % mode)
+            with open(path, "wb") as initial:
+                initial.write(b"old")
+            os.chmod(path, mode)
+            upload_id = "%032x" % mode
+            await core.fs_upload_chunk(hid, path, upload_id, 0, body(b"new"))
+            await core.fs_upload_chunk(hid, path, upload_id, 3, body(b" data"))
+            count = await core.fs_upload_commit(hid, path, upload_id, crc32=zlib.crc32(b"new data"))
+            with open(path, "rb") as result:
+                check("commit real peste %04o păstrează modul şi conţinutul" % mode,
+                      count == 8 and result.read() == b"new data" and os.stat(path).st_mode & 0o777 == mode)
+    finally:
+        core.sources.pop(hid, None)
+
+
 async def _gw_tests():
+    await _disk_commit()
     # v55: FRAME_FSWRITE, zero apeluri base64, zero re-citiri complete la commit
     f, off, landed, written, committed = await _gw_scenario(55)
     check("v55: gateway a folosit FRAME_FSWRITE (write-uri binare)", f.bin_writes > 0 and f.b64_writes == 0,

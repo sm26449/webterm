@@ -139,7 +139,7 @@ async def consume_factor(host_id: int, user, grant: str, password: str,
 # The mark is tied to the window's own `opened_at`: a later passkey / TOTP / SSO window on the
 # same host has a newer timestamp, so the mark no longer matches. Bounded by users × hosts;
 # entries whose window is gone are dropped at every mark.
-_password_windows: dict = {}
+_password_windows = security.password_windows
 
 
 def _mark_password_window(user_id: int, host_id: int) -> None:
@@ -206,10 +206,11 @@ def real_factor_opened_at(user_id: int, host_id: int) -> Optional[float]:
     """`opened_at` al ferestrei de step-up deschise ACUM, doar dacă a deschis-o un factor REAL
     (passkey / TOTP / SSO), nu parola singură — o fereastră de parolă nu autorizează nimic pe un host
     2FA, nici o lucrare de fundal (audit 3.9.1, M3)."""
-    t = security.stepup_window_opened_at(user_id, host_id)
-    if t is None or _window_opened_by_password(user_id, host_id):
-        return None
-    return t
+    return security.real_factor_opened_at(user_id, host_id)
+
+
+def real_factor_open(user_id: int, host_id: int) -> bool:
+    return real_factor_opened_at(user_id, host_id) is not None
 
 
 async def background_stepup_at(user_id: int, host_id: int, authorized_at) -> tuple:

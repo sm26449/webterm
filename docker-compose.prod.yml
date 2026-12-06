@@ -5,7 +5,7 @@
 # Secretele (token de setup, secret OIDC, parolă SMTP, token Cloudflare, cheile Authentik) NU
 # mai stau în mediul containerelor, ci în fişiere sub `./secrets/` (dir 0700, root), montate
 # read-only la /run/secrets. Motivul: `dockerproxy` de mai jos trebuie să lase Traefik să
-# citească containerele (`CONTAINERS=1` — fără asta nu există descoperire de rute), iar
+# citească metadatele de descoperire pentru containere, iar
 # `GET /containers/<id>/json` întoarce `Config.Env`. Deci un Traefik compromis citea TOATE
 # secretele stack-ului fără să atingă nici volumul, nici DB-ul (auditul de deploy, M1). Cu
 # fişiere, în `Config.Env` apare doar calea. `deploy.sh`/`install.sh` scriu fişierele şi mută
@@ -25,13 +25,8 @@ x-logging: &default-logging
     max-file: "5"
 
 services:
-  # Proxy minimal peste Docker API: expune DOAR citirea containerelor/rețelelor
-  # către Traefik. Traefik (expus pe internet) nu mai atinge direct docker.sock,
-  # deci un eventual compromis nu poate controla Docker-ul gazdei (POST=0).
-  # `CONTAINERS=1` e minimul providerului docker din Traefik şi NU poate fi redus: el citeşte
-  # etichetele din `/containers/json` + `/containers/<id>/json`. Acelaşi răspuns conţine
-  # `Config.Env`, de aceea secretele s-au mutat în fişiere (vezi antet): ce rămâne citibil prin
-  # proxy sunt căile `/run/secrets/*`, nu valorile.
+  # Lista de căi din deploy/docker-discovery.cfg permite descoperirea şi evenimentele.
+  # Inspectarea containerelor include mediul procesului, de aceea secretele se montează din fişiere.
   dockerproxy:
     # Pinuit pe digest, ca Dockerfile-ul. Tag-ul rămâne în faţă doar ca etichetă lizibilă:
     # el se poate muta sub tine, digest-ul nu. Dependabot îl ridică la nevoie.
@@ -40,9 +35,8 @@ services:
     logging: *default-logging
     # Întărit ca `app`: fără cap_drop, un RCE aici ar fi avut TOATE capabilităţile unui root
     # de container — pe procesul care ţine socketul Docker al hostului. Verificat pe v0.5.0:
-    # porneşte şi serveşte GET/refuză POST cu ZERO capabilităţi şi rădăcină read-only; scrie
-    # doar haproxy.cfg generat în /tmp şi pidfile-ul în /run (tmpfs; docker.sock rămâne montat
-    # sub /run — Docker montează tmpfs-ul înaintea bind-ului mai adânc).
+    # HAProxy porneşte cu configuraţia statică, zero capabilităţi şi rădăcină read-only.
+    # Socketul se montează peste tmpfs-ul din /run.
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     read_only: true
@@ -51,13 +45,9 @@ services:
       - /run:size=4m
     mem_limit: 128m
     pids_limit: 64
-    environment:
-      CONTAINERS: 1        # citirea etichetelor pentru descoperirea rutelor (minimul necesar)
-      NETWORKS: 1
-      POST: 0              # niciun apel de scriere spre Docker
-      SERVICES: 0
-      TASKS: 0
+    entrypoint: [haproxy, -W, -db, -f, /etc/docker-discovery.cfg]
     volumes:
+      - ./deploy/docker-discovery.cfg:/etc/docker-discovery.cfg:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks: [internal]
 
@@ -70,7 +60,7 @@ services:
     image: traefik:v3.7@sha256:9c3b91d5fb7770853ca5c1124a23c34bf2d9b47ffaebeab2614cbaf410dcb2ac
     restart: unless-stopped
     logging: *default-logging
-    depends_on: [dockerproxy]
+    depends_on: [dockerproxy, edge-renderer]
     # Traefik e procesul EXPUS pe internet şi până acum singurul neîntărit (auditul de deploy,
     # M2): rula cu toate capabilităţile, rădăcină scriibilă, fără plafon de memorie. Scrie un
     # singur loc — /letsencrypt (volum); restul e read-only. NET_BIND_SERVICE pentru :80/:443.
@@ -108,9 +98,7 @@ services:
       - --metrics.prometheus=true
       - --metrics.prometheus.entryPoint=metrics
       - --metrics.prometheus.addRoutersLabels=true
-      # 3.6.38: listele allow/deny pentru /agent/ws, scrise de gateway (edgelists.py) într-un volum comun,
-      # montat aici READ-ONLY. Fişierul conţine doar routere pe calea exactă /agent/ws; lipsă sau
-      # invalid = rămâne limita strictă din etichete. Recitit automat la schimbare.
+      # Doar edge-renderer publică în acest volum. El generează rutele fixe din datele gateway-ului.
       - --providers.file.directory=/edge
       - --providers.file.watch=true
       # DOUĂ căi spre Let's Encrypt. Amândouă sunt definite mereu; routerele aleg una prin
@@ -147,11 +135,42 @@ services:
       - "443:443"
     volumes:
       - traefik-acme:/letsencrypt
-      - edge-lists:/edge:ro
+      - edge-rendered:/edge:ro
     networks: [webterm, internal]
 
+  edge-renderer:
+    image: ${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.10.0}
+    restart: unless-stopped
+    logging: *default-logging
+    entrypoint: [python, -m, app.edge_renderer]
+    network_mode: none
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /run/edge-status:size=64k,uid=10001,gid=10001,mode=0700
+    healthcheck:
+      test: ["CMD-SHELL", "cat /run/edge-status/policy && grep -qx healthy /run/edge-status/policy"]
+      interval: 10s
+      timeout: 3s
+      retries: 2
+    mem_limit: 128m
+    pids_limit: 16
+    environment:
+      WEBTERM_PUBLIC_URL: https://${WEBTERM_DOMAIN}
+      WEBTERM_FORWARD_DOMAIN: ${FORWARD_DOMAIN:-${WEBTERM_DOMAIN}}
+      WEBTERM_AGENT_HOST: ${WEBTERM_AGENT_HOST:-}
+      WEBTERM_CERT_RESOLVER: ${WEBTERM_CERT_RESOLVER:-le}
+      WEBTERM_AGENT_ALLOW_AVERAGE: ${WEBTERM_AGENT_ALLOW_AVERAGE:-}
+      WEBTERM_AGENT_ALLOW_BURST: ${WEBTERM_AGENT_ALLOW_BURST:-}
+      WEBTERM_AGENT_RL_IP_DEPTH: ${WEBTERM_AGENT_RL_IP_DEPTH:-0}
+    volumes:
+      - edge-lists:/input:ro
+      - edge-rendered:/edge-rendered
+
   app:
-    image: ${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.9.4}
+    image: ${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.10.0}
     restart: unless-stopped
     logging: *default-logging
     # Resolve external names (the IdP for SSO, the SMTP relay, GitHub for the update check) through
@@ -219,7 +238,7 @@ services:
       # so the app knows, and shows in the UI, which image it is running. `WEBTERM_IMAGE` e
       # pinuit pe DIGEST de upgrade.sh (imuabil); eticheta lizibilă (vX.Y.Z) stă în
       # WEBTERM_IMAGE_TAG şi e cea afişată, când există.
-      WEBTERM_IMAGE_REF: ${WEBTERM_IMAGE_TAG:-${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.9.4}}
+      WEBTERM_IMAGE_REF: ${WEBTERM_IMAGE_TAG:-${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.10.0}}
       # the "is there a new version?" check: 0 disables it entirely (overrides the UI switch)
       WEBTERM_UPDATE_CHECK: ${WEBTERM_UPDATE_CHECK:-1}
       # optional read-only token, only while the repo is private (empty = works on a public repo)
@@ -592,6 +611,7 @@ volumes:
   traefik-acme:
   # 3.6.38: listele allow/deny pentru /agent/ws (scrise de app, citite read-only de Traefik)
   edge-lists:
+  edge-rendered:
   mosquitto-data:
   authentik-pg:
   authentik-redis:

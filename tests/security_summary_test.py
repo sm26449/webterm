@@ -54,9 +54,14 @@ class FakeHub:
         self.clients = {FakeClient(True)} | {FakeClient(False) for _ in range(guests)}
         self.revoked = 0
 
-    async def revoke_shares(self):
+    def drop_guests(self, hashes=None):
+        gone = [c for c in self.clients if not c.is_owner]
         self.revoked += 1
-        self.clients = {c for c in self.clients if c.is_owner}
+        self.clients.difference_update(gone)
+        return gone
+
+    async def notify_revoked(self, gone):
+        pass
 
 
 async def summary(c) -> dict:

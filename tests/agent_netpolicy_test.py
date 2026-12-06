@@ -186,7 +186,7 @@ check("review L6: fiecare cale tests/… citată în ptyd.py şi în documentul 
       sorted(p for p in _paths if not os.path.exists(os.path.join(HERE, "..", p))))
 
 # ── 4. capabilităţi ──
-check("AGENT_VERSION = 63 şi capabilităţile anunţate", ptyd.AGENT_VERSION == 63
+check("AGENT_VERSION >= 63 şi capabilităţile anunţate", ptyd.AGENT_VERSION >= 63
       and set(ptyd.AGENT_CAPS) == {"fwd_addr_policy", "kill_if_quiet/2"}, (ptyd.AGENT_VERSION, ptyd.AGENT_CAPS))
 src = open(os.path.join(HERE, "..", "agent", "ptyd.py"), encoding="utf-8").read()
 hello = src[src.index('"event": "hello"'):]

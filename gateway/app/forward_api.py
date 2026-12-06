@@ -743,7 +743,7 @@ async def _forward_window_ok(slug: str, ticket: str | None) -> bool:
     if not row or not row["require_2fa"]:
         return True
     uid = security.forward_token_uid(ticket, slug)
-    return uid is not None and security.stepup_window_is_open(uid, row["host_id"])
+    return uid is not None and stepup.real_factor_open(uid, row["host_id"])
 
 
 # INV-06 (docs/design/INVARIANTS.md): biletul de forward e re-verificat pe grant-urile CURENTE la fiecare cerere (și INV-11).
@@ -780,15 +780,8 @@ async def route_forward(request: Request):
     proxy) și întoarce un Response; altfel None (merge la rutele normale).
     Apelat din middleware-ul din main.py, ÎNAINTE de restul rutelor."""
     host = (request.headers.get("host") or "").split(":")[0].lower()
-    if not host or host == fwddomain.forward_domain() or not host.endswith("." + fwddomain.forward_domain()):
+    if not fwddomain.is_forward_host(host, edgemtls.agent_host()):
         return None                            # domeniul principal → app normal
-    # Plasă de siguranţă pentru o instanţă deja configurată greşit (sau pentru o setare care
-    # ajunge în DB pe altă cale decât endpointul validat): domeniul APLICAŢIEI nu poate fi
-    # niciodată tratat ca subdomeniu de forward. Fără asta, un `forward_domain` părinte făcea
-    # ca UI-ul, API-ul şi chiar endpointul de reparare să răspundă 404 — recuperabil doar
-    # editând SQLite pe server.
-    if host == (urlparse(config.PUBLIC_URL).hostname or "").lower():
-        return None
     slug = host[:-(len(fwddomain.forward_domain()) + 1)]
     if not slug or "." in slug:
         return PlainTextResponse("no such forward", status_code=404)
@@ -861,7 +854,7 @@ async def forward_auth(request: Request, slug: str, next: str = "/"):
     next = _safe_next(next)                     # anti open-redirect, ÎNAINTE de orice redirect
     # read-only: o navigare pe forward NU trebuie să prelungească fereastra de step-up (ţinerea
     # unui tab de forward deschis gliseaza altfel „sudo-ul" la nesfârşit — vezi auditul 2026-10)
-    if host and host["require_2fa"] and not security.stepup_window_is_open(user["id"], row["host_id"]):
+    if host and host["require_2fa"] and not stepup.real_factor_open(user["id"], row["host_id"]):
         # Parametrii merg în QUERY, nu după hash: ruta SPA e `^#/h/(\d+)$`, ancorată la final,
         # deci `#/h/5?stepup=...` n-ar mai fi recunoscută şi omul ar ateriza pe dashboard.
         # `next` călătoreşte prin ocol ca să revii pe pagina cerută, nu pe rădăcina forward-ului.

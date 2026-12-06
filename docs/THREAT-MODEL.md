@@ -31,6 +31,8 @@ decisions follow from this.
   gives it root.
   Filesystem operations and commands are NOT sandboxed.
 
+The edge renderer runs without network access. It regenerates the agent routes from bounded gateway inputs, using the public and forwarding domains from the deployment configuration. Traefik reads the renderer’s output volume. Keep `FORWARD_DOMAIN` aligned with the forwarding domain in Settings when changing the wildcard DNS name. Docker discovery permits container inspection, so credentials belong in mounted secret files.
+
 ## What it DEFENDS (invariants to maintain)
 
 - **Authentication & session**: no bypass; constant-time login (no account
@@ -296,6 +298,15 @@ See [design/ARCHITECTURE.md](design/ARCHITECTURE.md) for the agent's resilience
     older authentic copy. An erased recording stays erased across restores only while the erasure
     journal reaches an SFTP/FTPS destination; when that cannot be proven the restored recordings are
     quarantined rather than served. The full matrix: [design/ENCRYPTION-AT-REST.md §2](design/ENCRYPTION-AT-REST.md#2-threat-model-and-what-we-promise).
+11. **The edge policy still trusts two inputs from the gateway.** The edge renderer writes the
+    proxy's routes from fixed templates, so a compromised gateway cannot add routes or services.
+    It can still do two things. It chooses the certificate authority that agent mTLS trusts, so it
+    could make the proxy accept client certificates from an authority of its own. And when the
+    renderer rejects a proposal, the last published policy stays in force with no expiry, so a
+    gateway that stops sending valid proposals freezes the allow and deny lists as they were. Both
+    need code running in the gateway. Accepted for 3.9.x (audit 2026-12-05, H1); a certificate
+    authority provisioned outside the gateway's reach is planned as a separate, install-level
+    change.
 
 ## Outbound connections the gateway makes on its own
 
@@ -329,6 +340,9 @@ External name resolution for all of the above (the IdP, the SMTP relay, GitHub) 
 servers in the `app` service's `dns:` setting — **8.8.8.8 / 1.1.1.1 by default**, overridable with
 `WEBTERM_DNS1`/`WEBTERM_DNS2` to a resolver you control. Docker's embedded resolver still does
 service discovery for `traefik`/`dockerproxy`; only the external hop uses these.
+
+
+Applying a restore invalidates web sessions, live and replay links, API tokens, SCIM credentials and pending agent enrollment tokens. Sign in again and issue fresh credentials for integrations. Already enrolled agents retain their host identities.
 
 The **installer** (not the gateway) makes one more, once: `GET https://api.ipify.org`, to compare
 the machine's public IP with what your domain resolves to and warn you before you discover the

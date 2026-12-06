@@ -119,9 +119,9 @@ Setup token, OIDC client secret, SMTP password, Cloudflare token and the Authent
 files (`secrets/<name>`, directory 0700) mounted read-only at `/run/secrets` — the compose
 file lists them. `deploy.sh` creates the directory, moves any such value it still finds in
 `.env` into its file and blanks the `.env` line; the first `upgrade.sh` after this change
-does that for you and says so. Why: Traefik discovers routes through docker-socket-proxy
-(`CONTAINERS=1`), and that API returns every container's environment — a value in `.env` is
-one `GET` away from the one process exposed to the internet; a file is not. Running
+does that for you and says so. Traefik discovers routes through the Docker socket proxy.
+Its allowlist permits container inspection, which exposes environment variables. Mounted
+secret files keep their contents out of the inspection response. Running
 `docker compose up` by hand before `deploy.sh` has ever run fails with "bind source path does
 not exist": run `./deploy.sh` once (or `mkdir -m 700 secrets && touch secrets/{…}`).
 
@@ -510,7 +510,7 @@ it — which is fine while the host exists, and a disaster the moment you rebuil
 | `webterm.db` — accounts, hosts, sessions, forwards, snippets, audit log | **The archive's own passphrase** (`/etc/default/webterm-backup`) |
 | `secret` — the vault key that decrypts every stored credential (pre-3.8 volume); `keys.wtk` on a protected volume (useless without the master key) | `/opt/webterm/.env` — domain, ACME email, `CF_DNS_API_TOKEN`, `WEBTERM_SETUP_TOKEN`, `FORWARD_DOMAIN`, image pin |
 | `agent-signing.key` / `.pub` — the fleet key | The TLS certificates (a separate `*_traefik-acme` volume) |
-| The agents' CA (3.7.0+, inside `webterm.db`, encrypted with the vault key): agents keep their certificates after a restore | The `edge-lists` volume (Traefik's allow/deny lists and mTLS file): the gateway rewrites it at start |
+| The agents' CA (3.7.0+, inside `webterm.db`, encrypted with the vault key): agents keep their certificates after a restore | The gateway rewrites the `edge-lists` inputs at start. The isolated renderer publishes the agent routes in `edge-rendered`. |
 | `transcripts/` — session recordings | The operator scripts in `/opt/webterm` (they come back with the image, via `upgrade.sh`) |
 | | **The master key** of a protected volume (`secrets/master-key/master.key`, or `/data/master.key` with `WEBTERM_KEY_IN_VOLUME=1`): never archived on purpose |
 
@@ -566,6 +566,8 @@ What comes back by itself, and why:
   and would rightly reject updates signed with a new one).
 - **Certificates re-issue** on first boot, given the domain resolves here and port 80 is
   reachable (HTTP-01) or the Cloudflare token is present (DNS-01).
+
+After a restore, sign in again and issue fresh automation, SCIM and enrollment tokens. Configure the new SCIM token in the identity provider. Create new live or replay links for recordings that still need to be shared. Already enrolled agents keep their identities.
 
 Verify the restore before you trust it: log in, open **Settings → Hosts** and confirm an
 SSH credential still decrypts (a host that connects proves the vault key survived), and

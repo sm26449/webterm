@@ -165,7 +165,7 @@ or empty file means "not set". `docker-compose.prod.yml` uses this for the setup
 secret and the SMTP password.
 
 On an image deploy those files live in `/opt/webterm/secrets/` (0700), mounted at `/run/secrets`:
-Traefik reads container metadata through docker-socket-proxy, and that metadata includes every
+Traefik reads Docker discovery metadata through the path allowlist in `deploy/docker-discovery.cfg`. Container inspection includes every
 container's environment. `deploy.sh` moves any secret it still finds in `.env` into its file.
 
 <a id="agent-side"></a>

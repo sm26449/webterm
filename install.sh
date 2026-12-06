@@ -83,7 +83,7 @@ Options:
   --with-mqtt           also prepare the bundled MQTT broker (event publishing, 3.9);
                         publishing stays off until an Owner turns it on in Settings
   --mqtt-name <name>    an extra name/IP in the broker certificate (repeatable)
-  --image <ref>         the image (default: ghcr.io/sm26449/webterm:v3.9.4)
+  --image <ref>         the image (default: ghcr.io/sm26449/webterm:v3.10.0)
   --dir <path>          installation directory (default: /opt/webterm)
   --repo <url>          repository to take the files from (standalone mode)
   --branch <name>       branch to clone (default: main)
@@ -241,6 +241,7 @@ if [ "$FILES_SRC" != "$INSTALL_DIR" ]; then
   install -m 0755 "$FILES_SRC/deploy.sh" "$FILES_SRC/rollback.sh" \
     "$FILES_SRC/upgrade.sh" "$FILES_SRC/remove.sh" "$INSTALL_DIR/"
   install -d "$INSTALL_DIR/scripts" "$INSTALL_DIR/deploy"
+  install -m 0644 "$FILES_SRC/deploy/docker-discovery.cfg" "$INSTALL_DIR/deploy/"
   install -m 0755 "$FILES_SRC/scripts/backup.sh" "$FILES_SRC/scripts/restore.sh" \
     "$FILES_SRC/scripts/cert-check.sh" "$FILES_SRC/scripts/cert-renew.sh" \
     "$FILES_SRC/scripts/host-health.sh" "$FILES_SRC/scripts/docker-cleanup.sh" \
@@ -329,7 +330,7 @@ case "$DOMAIN" in
   *.*) : ;;
   *) err "Invalid domain: '$DOMAIN' (expected an FQDN, e.g. term.example.com)."; exit 1 ;;
 esac
-IMAGE="${IMAGE:-ghcr.io/sm26449/webterm:v3.9.4}"
+IMAGE="${IMAGE:-ghcr.io/sm26449/webterm:v3.10.0}"
 SETUP_TOKEN="${WEBTERM_SETUP_TOKEN:-}"
 if [ -z "$SETUP_TOKEN" ]; then
   SETUP_TOKEN=$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | cut -c1-32)

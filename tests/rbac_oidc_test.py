@@ -26,11 +26,14 @@ import asyncio
 import os
 import sqlite3
 import tempfile
+import time
 
 os.environ["WEBTERM_OIDC_ISSUER"] = "http://127.0.0.1:9"
 os.environ["WEBTERM_OIDC_CLIENT_ID"] = "wt-client"
 os.environ["WEBTERM_OIDC_CLIENT_SECRET"] = "wt-secret"
 os.environ.pop("WEBTERM_OIDC_ALLOWED_GROUPS", None)
+
+from unittest.mock import patch
 
 import rbac_util as U  # noqa: E402
 from app import authz, config, db, oidc, oidc_api, security, owners  # noqa: E402
@@ -42,12 +45,13 @@ _ABSENT = object()
 
 def idp(sub, email, groups=_ABSENT, intent="login", host_id=None):
     """Înlocuieşte oidc.complete: ce ar întoarce un IdP după un id_token valid."""
+    marker = oidc.host_ceremony(host_id) if intent == "stepup" and host_id else None
     def complete(state, code):
         return {"sub": sub, "email": email, "email_verified": True,
                 "groups": oidc._claims_groups({} if groups is _ABSENT else {"groups": groups}),
                 "groups_present": groups is not _ABSENT,
                 "groups_readable": oidc._groups_readable({} if groups is _ABSENT else {"groups": groups}),
-                "intent": intent, "host_id": host_id}
+                "intent": intent, "host_id": host_id, "host_ceremony": marker}
     oidc.complete = complete
 
 
@@ -137,9 +141,23 @@ async def review_regressions(owner, adm, a, b):
     check("(a) /api/account schimbă doar contul propriu (parola CEO-ului neatinsă)",
           r.status_code == 200 and h0 == h1, r.text[:120])
     await db.execute("UPDATE users SET password_hash=? WHERE id=?", security.hash_password(PW), adm_id)
+    # Conversia se termină după autentificarea cererii, înaintea salvării.
+    write = db.execute_returning
+    async def convert_before_save(sql, *args):
+        if sql.startswith("UPDATE users SET email=?, password_hash="):
+            await db.execute("UPDATE users SET local_password=0,password_hash='converted' WHERE id=?", adm_id)
+        return await write(sql, *args)
+    with patch.object(db, "execute_returning", convert_before_save):
+        stale = await adm.post("/api/account", json={"current_password": PW})
+    stored = await db.fetchone("SELECT local_password,password_hash FROM users WHERE id=?", adm_id)
+    check("salvarea veche nu reface parola după conversie", stale.status_code == 409 and
+          U.code(stale) == "account.changed" and tuple(stored) == (0, "converted"))
+    await db.execute("UPDATE users SET local_password=1,password_hash=? WHERE id=?", security.hash_password(PW), adm_id)
     # passkey „plantat" de cine ştia parola
     await db.execute("INSERT INTO webauthn_credentials(user_id, credential_id, public_key, created)"
                      " VALUES(?,?,?,?)", uid_ceo, b"planted", b"pk", 1.0)
+    await db.execute("INSERT INTO api_tokens(name,token_hash,created,created_by_id,expires) VALUES(?,?,?,?,?)",
+                     "old automation", "test-token-hash", time.time(), uid_ceo, time.time() + 3600)
     # omul îşi scoate parola locală (SSO-only) → abia atunci primeşte rolurile din grupuri
     r = await account_post(ceo, uid_ceo, {"remove_password": True})
     check("scoaterea parolei cere re-auth SSO (403 account.ssoReauth fără fereastră)",
@@ -147,6 +165,8 @@ async def review_regressions(owner, adm, a, b):
     await sso_stepup(ceo, "sub-ceo", "ceo@corp.co", ["wt-owners"])
     r = await account_post(ceo, uid_ceo, {"remove_password": True})
     check("cu fereastra SSO: parola locală scoasă", r.status_code == 200, r.text[:120])
+    check("SSO-only revokes pre-existing automation tokens", not await db.fetchone(
+        "SELECT id FROM api_tokens WHERE created_by_id=?", uid_ceo))
     check("…passkey-ul plantat e revocat odată cu ea", not await db.fetchone(
         "SELECT 1 FROM webauthn_credentials WHERE user_id=?", uid_ceo))
     c = U.client()
@@ -365,6 +385,15 @@ async def main():
     await db.execute("UPDATE hosts SET require_2fa=1 WHERE id=?", a)
     loc = await sso_stepup(alice, "sub-alice", "alice@x.co", ["ops"], host_id=a)
     check("step-up SSO cu grupul încă prezent: fereastra se deschide", "stepup=ok" in loc, loc)
+    # Invalidarea după consumarea state-ului trebuie să ajungă şi la callback-ul în curs.
+    real_perms = authz.perms_on
+    async def cleared_during_check(*args):
+        perms = await real_perms(*args)
+        security.clear_stepup_for_host(a)
+        return perms
+    with patch.object(authz, "perms_on", cleared_during_check):
+        retired = await sso_stepup(alice, "sub-alice", "alice@x.co", ["ops"], host_id=a)
+    check("ceremonia veche nu redeschide fereastra", "denied" in retired and not security.stepup_window_is_open(uid_alice, a))
     loc = await sso_stepup(alice, "sub-alice", "alice@x.co", [], host_id=a)
     check("step-up SSO după scoaterea din grup: legătura sso pleacă ÎNAINTE de fereastră",
           ("operator", "folder", "prod", "sso") not in await sso_set("alice@x.co"))
@@ -463,6 +492,7 @@ async def main():
         await db.close()
         con = sqlite3.connect(config.DB_PATH)
         con.executescript("""
+            DROP TRIGGER revoke_local_api_tokens;
             ALTER TABLE users DROP COLUMN sso_groups;
             ALTER TABLE users DROP COLUMN sso_synced;
             ALTER TABLE users DROP COLUMN local_password;

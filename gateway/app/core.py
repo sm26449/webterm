@@ -13,7 +13,6 @@ import hashlib
 import ipaddress
 import json
 import logging
-import math
 import os
 import re
 import shlex
@@ -125,7 +124,7 @@ async def record_agent_event(host_id: int, event: str, reason: str = "", detail:
     try:
         await db.execute(
             "INSERT INTO agent_events(host_id, ts, event, reason, detail) VALUES(?,?,?,?,?)",
-            host_id, time.time(), event, reason, detail)
+            host_id, time.time(), event, reason[:128], detail[:512])
     except Exception:                     # noqa: BLE001
         pass
 
@@ -900,6 +899,7 @@ class BrowserClient:
         self.hub = hub
         self.queue: asyncio.Queue = asyncio.Queue()
         self.buffered = 0
+        self.guest_input_task: Optional[asyncio.Task] = None
         self.sender_task: Optional[asyncio.Task] = None
         self.last_interaction = 0.0
         # identitate pt. roster + kick (setate de handler-ul WS): owner = clientul
@@ -983,8 +983,24 @@ class BrowserClient:
             # output nou): sentinela a fost drenată, dar nivelul a rămas — retrezim
             self.queue.put_nowait(_RESYNC_WAKE)
 
+    async def guest_input(self, data: bytes) -> None:
+        if self.locked:
+            return
+        # O tastare poate aştepta ataşarea agentului sau lock-ul transportului.
+        # Păstrăm doar scrierea curentă, ca blocarea invitatului să o poată anula.
+        self.guest_input_task = asyncio.create_task(self.hub.handle_input(self, data))
+        try:
+            await self.guest_input_task
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+        finally:
+            self.guest_input_task = None
+
     def lock(self) -> None:
         self.locked = True
+        if self.guest_input_task is not None:
+            self.guest_input_task.cancel()
         self._missed_while_paused = False
         self._drain_queue()             # nu lăsa output vechi în coadă cât e blocat
 
@@ -1254,7 +1270,37 @@ class BrowserClient:
 
 # ── [hub] SessionHub (one session, fan-out to browsers/guests, lock/unlock) ───────────────────────
 
+# Reluarea legitimă e cel mult inelul agentului (ptyd.RING_LIMIT, 2 MiB), trimis câte un cadru per
+# citire de pty — deci multe cadre mici — plus ieşirea vie sosită între timp. Plafonul stă mult
+# peste el: la egalitate, o sesiune cu scrollback plin îşi abandona reataşarea.
+ATTACH_BUFFER_BYTES = 8 * 1024 * 1024
+ATTACH_BUFFER_FRAMES = 65536
+# Cât aşteaptă revocarea după UN invitat (anunţ + închidere); fiecare are termenul lui.
+REVOKE_NOTIFY_TIMEOUT = 3.0
+REVOKE_NOTIFY_WORKERS = 32
+REVOKE_ROSTER_TIMEOUT = 1.0
+
+
+async def notify_revoked_socket(sender, ws, sid) -> None:
+    # Rezervăm timp şi pentru închidere: un anunţ blocat sau refuzat nu trebuie
+    # să sară peste singura încercare de a elibera transportul.
+    try:
+        await asyncio.wait_for(sender.send_text('{"type": "revoked"}'), REVOKE_NOTIFY_TIMEOUT / 2)
+    except asyncio.TimeoutError:
+        log.warning("session %s: revoked guest notice timed out", sid)
+    except Exception:
+        pass
+    try:
+        await asyncio.wait_for(ws.close(code=4403), REVOKE_NOTIFY_TIMEOUT / 2)
+    except asyncio.TimeoutError:
+        log.warning("session %s: revoked guest close timed out", sid)
+    except Exception:
+        pass
+
+
 class SessionHub:
+    guest_revoke_all_epoch = 0  # revocarea tuturor nu are un hash individual de memorat
+    retired_shares = None    # atribut de clasă: hub-urile de test fără __init__
     # 3.8 (PR5b): înregistrarea criptată a sesiunii (txhub.Recording) când txhub e activ; None =
     # fişierele .out/.cast din 3.7, neschimbate. Atribut de clasă: hub-urile de test fără __init__.
     _tx = None
@@ -1269,6 +1315,8 @@ class SessionHub:
         self.created: float = row["created"]
         self.attached = False
         self._attach_lock = asyncio.Lock()
+        self._attach_overflow = False
+        self.retired_shares = None       # hash-urile linkurilor live înlocuite/revocate pe acest hub
         self._attach_buffer: Optional[list] = None   # buffers output during attach
         self._replay_end = asyncio.Event()
         self.clients: Set[BrowserClient] = set()
@@ -1673,6 +1721,20 @@ class SessionHub:
 
     # -- attach / output ------------------------------------------------------
 
+    async def _buffered_attach(self, source, from_offset):
+        self._attach_buffer = []
+        self._attach_bytes = 0
+        self._attach_overflow = False
+        self._replay_end.clear()
+        try:
+            try:
+                response = await source.attach(self.sid, from_offset)
+            except (AgentGone, asyncio.TimeoutError):
+                response = {}
+            return response, None if self._attach_overflow else self._attach_buffer
+        finally:
+            self._attach_buffer = None
+
     async def ensure_attached(self, source: "SessionSource") -> None:
         if self.attached or self.closed:
             return
@@ -1692,19 +1754,16 @@ class SessionHub:
             # replay bytes may start arriving before we processed the attach
             # response (they follow it on the same ws); buffer them so the
             # offset bookkeeping below happens first
-            self._attach_buffer = []
-            self._replay_end.clear()
-            try:
-                resp = await source.attach(self.sid, from_offset)
-            except (AgentGone, asyncio.TimeoutError):
-                resp = {}
-            buffered, self._attach_buffer = self._attach_buffer, None
+            resp, buffered = await self._buffered_attach(source, from_offset)
+            if buffered is None:
+                self._write_gap_marker()
+                return
             if not resp.get("ok"):
                 log.warning("attach %s failed: %s", self.sid, resp.get("code"))
                 for chunk in buffered:
                     await self._process_output(chunk)
                 return
-            replay_start = resp.get("replay_start", 0)
+            replay_start = _agent_int(resp.get("replay_start"), 0, 2**53 - 1)
             if from_offset is not None and replay_start > from_offset:
                 self._write_gap_marker()
             self.agent_epoch = source.epoch
@@ -1741,19 +1800,16 @@ class SessionHub:
             from_offset = None
         else:
             from_offset = self.agent_offset
-        self._attach_buffer = []
-        self._replay_end.clear()
-        try:
-            resp = await source.attach(self.sid, from_offset)
-        except (AgentGone, asyncio.TimeoutError):
-            resp = {}
-        buffered, self._attach_buffer = self._attach_buffer, None
+        resp, buffered = await self._buffered_attach(source, from_offset)
+        if buffered is None:
+            self.osc.gap()
+            return
         if not resp.get("ok"):
             log.warning("attach %s failed: %s", self.sid, resp.get("code"))
             for chunk in buffered:
                 await self._process_output(chunk)
             return
-        replay_start = resp.get("replay_start", 0)
+        replay_start = _agent_int(resp.get("replay_start"), 0, 2**53 - 1)
         if (from_offset is not None and replay_start > from_offset) or source.epoch != self.agent_epoch:
             self.osc.gap()                    # octeţi pierduţi / alt agent: ultimul marcaj nu mai e sigur
         self.agent_epoch = source.epoch
@@ -1789,8 +1845,15 @@ class SessionHub:
     async def on_output(self, data: bytes) -> None:
         if self.closed:
             return
+        if self._attach_overflow:
+            return
         if self._attach_buffer is not None:
-            self._attach_buffer.append(data)
+            self._attach_bytes += len(data)
+            if self._attach_bytes > ATTACH_BUFFER_BYTES or len(self._attach_buffer) >= ATTACH_BUFFER_FRAMES:
+                self._attach_overflow = True
+                self._attach_buffer.clear()
+            elif data:
+                self._attach_buffer.append(data)
             return
         await self._process_output(data)
 
@@ -1999,9 +2062,11 @@ class SessionHub:
 
     # -- browser side ---------------------------------------------------------
 
-    async def broadcast_json(self, obj: dict) -> None:
+    async def broadcast_json(self, obj: dict, *, owners_only: bool = False) -> None:
         payload = json.dumps(obj)
         for client in list(self.clients):
+            if owners_only and not client.is_owner:
+                continue
             try:
                 await client.send_text(payload)   # prin lock-ul per-client: nu se întreţese cu sender()
             except Exception:
@@ -2024,7 +2089,7 @@ class SessionHub:
             "writable": joining.writable, "ip": joining.remote_addr,
             "agent": joining.user_agent[:120], "known": joining.known}})
         for c in list(self.clients):
-            if c is joining:
+            if c is joining or not c.is_owner:
                 continue
             try:
                 await c.send_text(msg)
@@ -2032,7 +2097,7 @@ class SessionHub:
                 pass
 
     async def broadcast_roster(self) -> None:
-        await self.broadcast_json({"type": "roster", "clients": self.roster()})
+        await self.broadcast_json({"type": "roster", "clients": self.roster()}, owners_only=True)
 
     async def revoke_shares(self, token_hashes=None) -> None:
         """Owner-ul a revocat share-ul: notifică invitaţii (`revoked`) şi le închide socketul,
@@ -2047,6 +2112,16 @@ class SessionHub:
         (fără input), toţi deodată, fără niciun `await` (verificare finală 3.9.1, L3). Întoarce
         clienţii scoşi, pentru `notify_revoked`."""
         gone = []
+        if token_hashes is None:
+            self.guest_revoke_all_epoch += 1
+        else:
+            # un invitat aflat încă în admitere (între citirea linkului şi `clients.add`) nu e în
+            # `clients`, deci nu-l prinde bucla de mai jos: shared_ws verifică setul sincron cu adăugarea
+            # mărginit: un hub longeviv cu multe înlocuiri păstrează doar ultimele 256 de hash-uri
+            # (cele mai vechi au trecut demult de revalidarea de 60 s şi nu mai sunt în DB)
+            kept = dict.fromkeys(self.retired_shares or ())
+            kept.update(dict.fromkeys(token_hashes))
+            self.retired_shares = dict.fromkeys(list(kept)[-256:])
         for c in list(self.clients):
             if not c.is_owner and (token_hashes is None or c.share_hash is None
                                    or c.share_hash in token_hashes):
@@ -2057,13 +2132,28 @@ class SessionHub:
 
     async def notify_revoked(self, gone) -> None:
         """Anunţul + închiderea socketurilor celor scoşi de `drop_guests`, apoi roster-ul nou."""
-        for c in gone:
+        # Numărul conexiunilor unui hub nu are plafon. Limităm lucrătorii şi
+        # durata întregului lot, inclusiv când mai mulţi clienţi nu răspund.
+        remaining = iter(gone)
+        async def worker():
+            for client in remaining:
+                await notify_revoked_socket(client, client.ws, self.sid)
+
+        if gone:
+            workers = (worker() for _ in range(min(len(gone), REVOKE_NOTIFY_WORKERS)))
             try:
-                await c.send_text(json.dumps({"type": "revoked"}))
-                await c.ws.close(code=4403)
-            except Exception:                    # noqa: BLE001
-                pass
-        await self.broadcast_roster()
+                await asyncio.wait_for(asyncio.gather(*workers), REVOKE_NOTIFY_TIMEOUT)
+            except asyncio.TimeoutError:
+                log.warning("session %s: guest revocation notification budget expired", self.sid)
+        await self.broadcast_departure_roster()
+
+    async def broadcast_departure_roster(self) -> None:
+        # Şi un operator poate avea transportul blocat. Revocarea directă nu are
+        # termenul exterior al rotaţiei, deci roster-ul are propriul termen.
+        try:
+            await asyncio.wait_for(self.broadcast_roster(), REVOKE_ROSTER_TIMEOUT)
+        except asyncio.TimeoutError:
+            log.warning("session %s: revocation roster timed out", self.sid)
 
     async def lock(self, reason: str = "idle") -> None:
         """Blochează sesiunea (idle-lock 2FA / plafon de step-up): output suprimat + input
@@ -3155,11 +3245,10 @@ class AgentConnection(SessionSource):
             if seq is not None:
                 await self.send_ctrl({"type": "hb_ack", "seq": seq})   # confirmă → agentul măsoară RTT + detectează half-open
             # health de link raportat de agent (pentru panoul Diagnostic)
-            self.link = {"uptime": msg.get("uptime"), "reconnects": msg.get("reconnects"),
-                         "rtt_ms": msg.get("rtt_ms")}
+            self.link = {k: _agent_number(msg.get(k)) for k in ("uptime", "reconnects", "rtt_ms")}
             if event == "hello" and not self._connect_logged:
                 self._connect_logged = True   # jurnal: connect cu versiunea raportată la hello
-                v = msg.get("agent_version")
+                v = _agent_int(msg.get("agent_version"))
                 # 3.7.0: ruta intră în jurnal (mTLS / token), ca istoricul unui host să arate
                 # când a trecut pe certificat sau a căzut înapoi pe token, nu doar starea de acum
                 route = "mTLS" if self.via_mtls else "token"
@@ -3173,7 +3262,7 @@ class AgentConnection(SessionSource):
         elif event == "exit":
             hub = hubs.get(msg.get("sid", ""))
             if hub and hub.host_id == self.host_id:   # doar sesiunile host-ului său
-                self._spawn(hub.on_exit(msg.get("status"), msg.get("signal")),
+                self._spawn(hub.on_exit(_agent_int(msg.get("status")), _agent_int(msg.get("signal"), maximum=255)),
                             survives_shutdown=True)   # vezi _shutdown: nu moare cu conexiunea
         elif event == "replay_end":
             hub = hubs.get(msg.get("sid", ""))
@@ -3572,10 +3661,18 @@ def supervision_summary(diag) -> Optional[dict]:
 
 # ── [reconcile] Reconcile agent sessions on (re)connect ───────────────────────────────────────────
 
+def _agent_number(value, default=None):
+    return value if type(value) in (float, int) and 0 <= value <= 2**53 - 1 else default
+
+
+def _agent_int(value, default=None, maximum=2**31 - 1):
+    return value if type(value) is int and 0 <= value <= maximum else default
+
+
 async def reconcile(conn: AgentConnection, msg: dict) -> None:
-    conn.epoch = msg.get("epoch")
-    conn.backend = msg.get("backend")
-    conn.agent_version = msg.get("agent_version")
+    conn.epoch = clip(msg.get("epoch"))
+    conn.backend = msg.get("backend") if msg.get("backend") in ("tmux", "pty") else None
+    conn.agent_version = _agent_int(msg.get("agent_version"))
     # 3.7.0: serialul certificatului de client pe care agentul ÎL ARE instalat (edgemtls.provision_hook)
     ms = msg.get("mtls_serial")
     conn.mtls_reported = ms if isinstance(ms, str) and len(ms) <= 64 else None
@@ -3593,8 +3690,7 @@ async def reconcile(conn: AgentConnection, msg: dict) -> None:
         raw = msg["metrics"] if isinstance(msg.get("metrics"), dict) else {}
         conn.metrics = {
             k: v for k, v in list(raw.items())[:64]
-            if k in METRIC_KEYS and isinstance(v, (int, float))
-            and not isinstance(v, bool) and math.isfinite(v)}
+            if k in METRIC_KEYS and _agent_number(v) is not None}
         # alerte pe praguri (CPU/RAM/disc) — evaluare la fiecare heartbeat;
         # trimiterea e best-effort și throttled în email_alerts. Pragurile sunt
         # cache-uite, iar numele hostului e memoizat pe conn → zero query-uri DB
@@ -3685,7 +3781,7 @@ async def reconcile(conn: AgentConnection, msg: dict) -> None:
             # drain any output still in the agent ring, then close
             await hub.ensure_attached(conn)
             await hub.wait_replay_end()
-            await hub.on_exit(info.get("exit_status"), info.get("exit_signal"))
+            await hub.on_exit(_agent_int(info.get("exit_status")), _agent_int(info.get("exit_signal"), maximum=255))
             continue
         if row["state"] in ("creating", "lost"):
             # 're-adoptată': readu-o la viață (curăță și motivul de închidere)
@@ -3708,6 +3804,11 @@ async def reconcile(conn: AgentConnection, msg: dict) -> None:
     adopted_room = MAX_SESSIONS_HINT - (await db.fetchone(
         "SELECT COUNT(*) AS c FROM sessions WHERE host_id=? AND state IN ('live','creating')",
         conn.host_id))["c"]
+    budget = await db.fetchone(
+        "SELECT COUNT(*) AS retained, COUNT(CASE WHEN adopted_at>? THEN 1 END) AS recent "
+        "FROM sessions WHERE host_id=? AND adopted_at IS NOT NULL", time.time() - 3600, conn.host_id)
+    adopted_room = min(adopted_room, MAX_SESSIONS_HINT - budget["recent"],
+                       2 * MAX_SESSIONS_HINT - budget["retained"])
     refused = 0
     # Sid-urile pe care le ştim deja, într-o singură interogare. Înainte era un
     # `SELECT ... WHERE id=?` per sesiune raportată, adică N round-trip-uri la DB pentru un
@@ -3755,10 +3856,11 @@ async def reconcile(conn: AgentConnection, msg: dict) -> None:
         # created_by_id rămâne NULL (rând „vechi"). Pentru cwd (sessctl.require_cwd_access) NULL nu
         # e „a ta": cere session.watch — nu inventăm un autor ca să-l deschidem cuiva.
         await db.execute(
-            "INSERT OR IGNORE INTO sessions(id, host_id, title, state, created, rows, cols)"
-            " VALUES(?,?,?,?,?,?,?)",
-            sid, conn.host_id, "Adopted session", "live",
-            info.get("created", time.time()), info.get("rows", 24), info.get("cols", 80))
+            "INSERT OR IGNORE INTO sessions(id, host_id, title, state, adopted_at, created, rows, cols)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            sid, conn.host_id, "Adopted session", "live", time.time(),
+            _agent_number(info.get("created"), time.time()), _agent_int(info.get("rows"), 24, 65535),
+            _agent_int(info.get("cols"), 80, 65535))
         row = await db.fetchone("SELECT * FROM sessions WHERE id=? AND host_id=?", sid, conn.host_id)
         if row is None:
             continue
@@ -4087,6 +4189,7 @@ async def purge_host(host_id: int, *, _depth: int = 0) -> None:
         await db.execute("DELETE FROM oidc_group_roles WHERE scope_kind='host' AND scope_value=?",
                          str(host_id))
         await db.execute("UPDATE audit_log SET host_id=? WHERE host_id=?", -host_id, host_id)
+        security.clear_stepup_for_host(host_id)
         await db.execute("DELETE FROM hosts WHERE id=?", host_id)
         authz.bump_epoch()
 
@@ -4230,7 +4333,7 @@ async def sweep_stepup_caps() -> None:
         for c in list(hub.clients):
             # 3.6: doar un client care poate SCRIE re-autorizează terminalul (nu un watcher)
             if c.is_owner and c.user_id is not None and getattr(c, "writable", True):
-                hub.note_authorized(security.stepup_window_opened_at(c.user_id, hub.host_id))
+                hub.note_authorized(security.real_factor_opened_at(c.user_id, hub.host_id))
         # authorized_at None pe un hub 2FA deblocat n-ar trebui să apară (ataşarea deblocată îl
         # setează) — fail-closed: tratat ca expirat.
         if hub.authorized_at is None or now - hub.authorized_at >= security.STEPUP_WINDOW_MAX:
@@ -6430,7 +6533,8 @@ def _upload_key(host_id: int, path: str, upload_id: str) -> tuple:
 # prelua lock-ul (acolo se petrece urcarea paralelă); vârful tranzitoriu real e deci
 # ~UPLOAD_WINDOW_MAX + concurenţă × felie — mărginit, documentat.
 WINDOW_K = 3                                        # felii concurente aşteptate de la client
-UPLOAD_WINDOW_MAX = WINDOW_K * 16 * 1024 * 1024     # octeţi ţinuţi în reordonare, per upload (48 MiB)
+UPLOAD_CHUNK_MAX = 16 * 1024 * 1024
+UPLOAD_WINDOW_MAX = WINDOW_K * UPLOAD_CHUNK_MAX
 WINDOW_WAIT = 300.0                                 # cât aşteaptă o felie dezordonată să i se umple gap-ul
 
 
@@ -6714,7 +6818,11 @@ async def fs_upload_chunk(host_id: int, path: str, upload_id: str, offset: int, 
     # Citim TOT corpul feliei în memorie ÎNAINTE de a prelua lock-ul. Aici se petrece urcarea
     # browser→gateway — în afara secţiunii critice, K felii urcă în paralel (ascund RTT-ul), iar
     # serializarea de mai jos atinge doar aplicarea la agent (rapidă, blocuri de 1 MiB).
-    block = b"".join([part async for part in source])
+    block = bytearray()
+    async for part in source:
+        if len(part) > UPLOAD_CHUNK_MAX - len(block):
+            raise UploadTooLarge("upload chunk exceeds 16 MiB")
+        block.extend(part)
     win = _upload_window(key, user)            # re-checked: the body read awaited
     stage = _stages.get((host_id, path))
     if stage is not None:
@@ -6907,6 +7015,10 @@ class FileConflict(FileError):
 class UploadForeign(FileConflict):
     """Another user's live upload (same host, path and upload_id): refused, 409 (re-review M1)."""
     pass
+
+
+class UploadTooLarge(FileError):
+    """Corpul feliei depăşeşte dimensiunea maximă acceptată."""
 
 
 class UploadBusy(FileError):

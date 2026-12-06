@@ -415,6 +415,11 @@ export async function withSecondFactor<T>(t: (k: string, v?: Record<string, stri
     return await send({})
   } catch (err) {
     if (!(err instanceof ApiError)) throw err
+    if (err.code === 'stepup.passkeyRequired') {
+      const grant = await accountPasskeyGrant()
+      if (!grant) throw err
+      return await send({ stepup_grant: grant })
+    }
     // totpOnly: apelantul are propriul flux pentru codul de email (câmp inline în formular,
     // ca la schimbarea contului) — interceptăm doar TOTP-ul şi lăsăm restul să treacă la el
     const key = err.code === 'passkey.totpRequired' ? 'totp_code'

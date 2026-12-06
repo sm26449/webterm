@@ -277,7 +277,7 @@ async def _dk_deploy_one(key, target_id: int, from_ip: str, confirmed: bool,
     # fără ea e SĂRITĂ cu un cod stabil — batch/rotate o raportează per-ţintă, nu o scriu tăcut.
     # Ruta single-deploy deschide fereastra pe ţintă chiar înainte (factor proaspăt pe ţintă),
     # deci rămâne consistentă.
-    if target["require_2fa"] and not security.stepup_window_ok(user["id"], target_id):
+    if target["require_2fa"] and not stepup.real_factor_open(user["id"], target_id):
         raise ApiError(403, "sshkey.targetNeeds2fa",
                        "the target requires 2FA — open a step-up window on it first")
     if raw_options is None:
@@ -397,7 +397,7 @@ async def deploy_key_deploy(host_id: int, body: DeployKeyIn, request: Request,
         if isinstance(user, dict) and user.get("is_token"):
             raise ApiError(403, "host.needs2faNoToken",
                            "deploy keys are not reachable with an automation token")
-        if not security.stepup_window_ok(user["id"], key["host_id"]):
+        if not stepup.real_factor_open(user["id"], key["host_id"]):
             raise ApiError(403, "sshkey.sourceNeeds2fa",
                            "the source host requires 2FA — open a step-up window on it first")
     await stepup.require_fresh_factor(host_id, user, body.stepup_grant, body.stepup_password,

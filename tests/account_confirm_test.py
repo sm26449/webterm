@@ -112,6 +112,9 @@ async def main():
 
     # un al doilea „trimite-mi codul" îl invalidează pe primul
     first = await security.issue_email_challenge(uid, "account")
+    check("retrimiterile rapide păstrează codul deja trimis",
+          await security.issue_email_challenge(uid, "account") is None)
+    await db.execute("UPDATE email_challenges SET created=created-61 WHERE user_id=?", uid)
     second = await security.issue_email_challenge(uid, "account")
     check("re-emiterea invalidează codul anterior",
           await security.consume_email_challenge(uid, "account", first) is False
@@ -126,6 +129,9 @@ async def main():
           await security.consume_email_challenge(uid, "account", c3) is False)
 
     # expirare
+    check("reemiterea nu ocoleşte bugetul de încercări",
+          await security.issue_email_challenge(uid, "account") is None)
+    await db.execute("UPDATE email_challenges SET expires=0 WHERE user_id=?", uid)
     c4 = await security.issue_email_challenge(uid, "account")
     await db.execute("UPDATE email_challenges SET expires=? WHERE user_id=? AND purpose=?",
                      time.time() - 1, uid, "account")
@@ -148,6 +154,19 @@ async def main():
     def body(**kw):
         return api.AccountUpdate(current_password="corect-orizontal-capsa", **kw)
 
+    for endpoint, model in ((api.totp_setup, api.TotpSetup()), (api.totp_activate, api.TotpActivate(code="123456"))):
+        model.current_password = "corect-orizontal-capsa"
+        await db.execute("UPDATE users SET totp_secret_encrypted=? WHERE id=?",
+                         security.encrypt_secret("TESTSECRET"), uid)
+        enrolled = await db.fetchone("SELECT * FROM users WHERE id=?", uid)
+        try:
+            await endpoint(model, FakeReq(tok_new), enrolled)
+        except ApiError as e:
+            check("TOTP enrollment on new device needs confirmation", e.code == "account.codeRequired", e.code)
+        else:
+            check("TOTP enrollment on new device needs confirmation", False)
+    mails.clear()
+    await db.execute("DELETE FROM email_challenges WHERE user_id=?", uid)
     # de pe dispozitiv nou, fără cod → refuz + codul pleacă pe adresa CONTULUI
     try:
         await api.update_account(body(new_password="parola-noua-lunga"),

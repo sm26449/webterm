@@ -392,6 +392,8 @@ async def save_mqtt(body: MqttIn, request: Request, user=Depends(authz.perm('set
                     mqttlink.managed_dest_of(host, port))
     else:
         pw_enc = row["password_encrypted"] if row and old_source == "stored" else None
+        if pw_enc and old["dest"] != new["dest"] and not (body.clear_password or body.password):
+            raise ApiError(400, "connection.retargetNeedsPassword", "re-enter the broker password")
         if body.clear_password:
             pw_enc = None
         if body.password:

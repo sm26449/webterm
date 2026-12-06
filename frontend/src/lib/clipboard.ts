@@ -15,6 +15,10 @@
 
 import { showCopyToast } from './copytoast'
 
+export function sanitizePaste(text: string): string {
+  return text.split('\x1b').join('␛').split('\x9b').join('␛[')
+}
+
 export async function copyText(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {

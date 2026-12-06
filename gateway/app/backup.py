@@ -789,6 +789,27 @@ def read_receipt(path=None) -> dict:
     return {"kind": "malformed", "identity": "malformed:" + h.hexdigest()}
 
 
+def _revoke_restored_access():
+    # Sub lock-ul de restore, înainte de servire. Arhivele vechi pot preceda tabelele.
+    con = sqlite3.connect(config.DB_PATH)
+    try:
+        with con:
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ("web_sessions", "api_tokens", "replay_opens", "replay_links", "email_challenges"):
+                if table in tables:
+                    con.execute("DELETE FROM " + table)
+            if "enroll_groups" in tables:
+                con.execute("UPDATE enroll_groups SET revoked=1")
+            if "app_settings" in tables:
+                con.execute("DELETE FROM app_settings WHERE key IN "
+                            "('scim_token_hash','scim_token_created','scim_token_created_by','scim_enabled')")
+            for table, field in (("hosts", "enroll_token"), ("sessions", "share_token")):
+                if field in {r[1] for r in con.execute("PRAGMA table_info(" + table + ")")}:
+                    con.execute("UPDATE " + table + " SET " + field + "=NULL WHERE " + field + " IS NOT NULL")
+    finally:
+        con.close()
+
+
 def write_receipt(apply_id: str, path_kind: str) -> str:
     """INV-15 (docs/design/INVARIANTS.md): the receipt is the MQTT hold of a restored instance.
     At the point where a restore became irreversible (§12.1). An existing receipt of the SAME
@@ -938,6 +959,7 @@ def apply_pending_restore(keys=None, force_without_safety_copy: bool = False) ->
                 " + transcripturi" if (rd / "transcripts").is_dir() else "")
     # 3.9 (§12.1): chitanţa DUPĂ copiile durabile şi ÎNAINTEA ştergerii staging-ului şi a flagului;
     # o eroare aici ridică (boot-ul se opreşte, staging-ul rămâne, reluarea scrie aceeaşi chitanţă)
+    _revoke_restored_access()
     write_receipt(apply_id, "legacy")
     # commit: abia acum, cu totul la loc, eliminăm staging-ul + flagul
     shutil.rmtree(rd, ignore_errors=True)
@@ -4042,6 +4064,7 @@ def _apply_protected(keys=None, force_without_safety_copy: bool = False) -> bool
         if flag["state"] == "committed":
             # 3.9 (§12.1): ramura de reluare scrie chitanţa ca şi cea normală (aceeaşi aplicare =
             # acelaşi `set` → chitanţa deja scrisă se păstrează)
+            _revoke_restored_access()
             write_receipt(gen, "protected")
             _finish_restore(rd)
             log.warning("RESTORE finished (committed before the last restart)")
@@ -4157,6 +4180,7 @@ def _apply_protected(keys=None, force_without_safety_copy: bool = False) -> bool
                 log.warning("RESTORE without proof of erasure continuity: every restored recording "
                             "is quarantined until the erasures after the backup can be proven")
         _step("apply:erasure-quarantine")
+        _revoke_restored_access()
         _write_flag(dict(flag, state="committed"))
         _step("apply:committed")
         # 3.9 (§12.1): restore-ul e ireversibil de aici; `apply` = id-ul setului din flag, niciodată

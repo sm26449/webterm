@@ -127,6 +127,10 @@ async def main():
         check("begin() include PKCE S256", "code_challenge_method=S256" in url)
         state = dict(x.split("=", 1) for x in url.split("?", 1)[1].split("&"))["state"]
         nonce = oidc._TXN[state]["nonce"]
+        for _ in range(18):
+            oidc.begin(address="192.0.2.1")
+        check("one address keeps at most 16 pending flows and preserves other sources",
+              sum(v.get("address") == "192.0.2.1" for v in oidc._TXN.values()) == 16 and state in oidc._TXN)
 
         # ---- 2. complete() cu token valid ----
         _MOCK["next_claims"] = base_claims(issuer, nonce=nonce)
@@ -186,7 +190,9 @@ async def main():
         us2 = oidc.begin(intent="stepup", host_id=7); ss2 = _state(us2)
         _MOCK["next_claims"] = base_claims(issuer, nonce=oidc._TXN[ss2]["nonce"],
                                            auth_time=int(time.time()))
+        oidc.invalidate_host(7)
         info = oidc.complete(ss2, "c")
+        check("ceremonia pornită înainte de invalidare rămâne retrasă", not info["host_ceremony"].valid and oidc.host_ceremony(7).valid)
         check("step-up cu auth_time proaspăt → acceptat, intent/host păstrate",
               info["intent"] == "stepup" and info["host_id"] == 7, str(info))
         # 3.5.13: auth_time LIPSĂ pe un step-up → REFUZ implicit (WEBTERM_OIDC_REQUIRE_AUTH_TIME=1);

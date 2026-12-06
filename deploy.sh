@@ -694,7 +694,13 @@ def without(c, image, env_keys):
     c = json.loads(json.dumps(c))
     app = c["services"]["app"]
     if image:
+        c_renderer_image = app["image"]
         app.pop("image", None)
+        renderer = c["services"].get("edge-renderer")
+        if renderer is not None:
+            if renderer.get("image") != c_renderer_image:
+                refuse("edge-renderer must use the same checked image as app")
+            renderer.pop("image")
     env = app.get("environment")
     if isinstance(env, dict):
         for k in env_keys:

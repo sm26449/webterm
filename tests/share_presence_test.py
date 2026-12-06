@@ -298,6 +298,22 @@ async def main():
         await leave(p, t_p)
         check("host fără 2FA: invitatul rămâne deblocat după plecarea owner-ului",
               len(guests(h2)) == 1 and not guests(h2)[0].locked)
+        from unittest.mock import AsyncMock, patch
+        waiting_input, stopped_input = asyncio.Event(), asyncio.Event()
+        async def paused_attach(source):
+            waiting_input.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped_input.set()
+        source = AsyncMock()
+        with patch.object(h2, "_source", return_value=source), patch.object(h2, "ensure_attached", paused_attach):
+            await g3.inbox.put({"type": "websocket.receive", "bytes": b"fixture"})
+            await asyncio.wait_for(waiting_input.wait(), 1)
+            h2.drop_guests({security.sha256_hex(ptok)})
+            await asyncio.wait_for(stopped_input.wait(), 1)
+            check("retirement cancels guest input pending source attachment",
+                  not source.send_data.await_count and not guests(h2))
         await leave(g3, t_g3)
 
         # ── 7. sesiune ÎNCHEIATĂ: linkul live nu mai livrează nimic ───────────────────────────
@@ -329,6 +345,138 @@ async def main():
         check("link live pe sesiune live (host fără 2FA) → 200", r.status_code == 200
               and "/#/shared/" in r.json().get("url", ""), r.text[:160])
 
+        # Întrerupem citirea după autorizare. Ambele cereri trec prin ruta reală de rotaţie.
+        from app import txhub, txstore
+        for encrypted in (False, True):
+            store = txstore.Store(transcripts_dir=config.TRANSCRIPT_DIR, kwk=os.urandom(32),
+                                  installation_id=os.urandom(16), env={"WEBTERM_TX_RECORDINGS": "1"},
+                                  real_volume=True) if encrypted else None
+            ready, resume = asyncio.Event(), asyncio.Event()
+            async def read_fixture(*args, grant, **kwargs):
+                if encrypted:
+                    await grant.authorize()
+                ready.set()
+                await resume.wait()
+                return b"fixture replay"
+            async def issue_link():
+                response = await c.post(f"/api/sessions/{sid2}/share", json={"writable": True})
+                response.raise_for_status()
+                return response.json()["url"].rsplit("/", 1)[1]
+            try:
+                with patch.object(txhub, "_store", store), patch.object(core, "attach_replay", read_fixture), \
+                        patch.object(h2, "handle_input", new_callable=AsyncMock) as forward:
+                    old = FakeWS()
+                    await db.execute("UPDATE sessions SET share_token=NULL WHERE id=?", sid2)
+                    initial = txhub.snapshot()
+                    old_token = await issue_link()
+                    check(f"prima emitere (encrypted={encrypted}) păstrează contoarele", txhub.snapshot() == initial)
+                    await old.inbox.put({"type": "websocket.receive", "bytes": b"old"})
+                    waiting = start(api.shared_ws(old, old_token))
+                    try:
+                        await asyncio.wait_for(ready.wait(), 4)
+                        new_token = await issue_link()
+                    finally:
+                        resume.set()
+                    await asyncio.wait_for(waiting, 4)
+                    check(f"rotaţie (encrypted={encrypted}): link retras fără replay, input sau admitere",
+                          old.closed == 4403 and not any(old.binary) and not guests(h2) and not forward.await_count)
+                    fresh = FakeWS()
+                    await fresh.inbox.put({"type": "websocket.receive", "bytes": b"new"})
+                    joined = start(api.shared_ws(fresh, new_token))
+                    await settle(lambda: forward.await_count)
+                    check(f"rotaţie (encrypted={encrypted}): noul link primeşte replay şi poate scrie",
+                          b"fixture replay" in fresh.binary and len(guests(h2)) == 1 and
+                          forward.await_count == 1 and forward.await_args.args[1] == b"new")
+                    # Oprim livrarea rezultatului după scriere, cât timp invitatul este încă în hub.
+                    from starlette.requests import Request
+                    from app import share_api, stepup
+                    await db.execute("UPDATE sessions SET created_by_id=? WHERE id=?", uid, sid2)
+                    owner_row = await db.fetchone("SELECT * FROM users WHERE id=?", uid)
+                    request = Request({"type": "http", "headers": [(b"cookie",
+                                      ("%s=%s" % (security.COOKIE_NAME, tok)).encode())]})
+                    host_lock = stepup.require_2fa_toggle_lock(plain)
+                    async def issue_direct():
+                        return await share_api.create_share(sid2, request, share_api.ShareIn(), owner_row)
+                    if not encrypted:
+                        denial = share_api.ApiError(403, "authz.denied", "fixture")
+                        with patch.object(share_api.bgtasks.log, "error") as errors:
+                            with patch.object(stepup, "require_host_stepup", AsyncMock(side_effect=denial)):
+                                try:
+                                    await issue_direct()
+                                except share_api.ApiError as exc:
+                                    check("refuzul de step-up ajunge intact la handler", exc is denial)
+                                else:
+                                    check("refuzul de step-up ajunge intact la handler", False)
+                            with patch.object(db, "execute_returning", AsyncMock(return_value=None)):
+                                try:
+                                    await issue_direct()
+                                except share_api.ApiError as exc:
+                                    check("conflictul ataşat păstrează statusul şi codul", exc.status_code == 409 and exc.code == "share.changed")
+                                else:
+                                    check("conflictul ataşat păstrează statusul şi codul", False)
+                            check("refuzurile cererilor active nu sunt eşecuri de fundal", not errors.called)
+                            entered, finish = asyncio.Event(), asyncio.Event()
+                            async def delayed_conflict(*args):
+                                entered.set()
+                                await finish.wait()
+                                return None
+                            with patch.object(db, "execute_returning", delayed_conflict):
+                                detached = asyncio.create_task(issue_direct())
+                                try:
+                                    await asyncio.wait_for(entered.wait(), 2)
+                                    detached.cancel()
+                                    try:
+                                        await detached
+                                    except asyncio.CancelledError:
+                                        pass
+                                finally:
+                                    finish.set()
+                                await settle(lambda: errors.called)
+                            check("conflictul detaşat are o singură urmă în log",
+                                  errors.call_count == 1 and errors.call_args.kwargs["exc_info"].code == "share.changed")
+                        async def stalled_note(gone):
+                            await asyncio.Event().wait()
+                        with patch.object(h2, "notify_revoked", stalled_note), patch.object(share_api, "NOTIFY_TIMEOUT", 0.01):
+                            await asyncio.wait_for(share_api._notify_rotation(h2, []), 1)
+                        check("notificarea lentă eliberează handlerul", True)
+
+                    committed, release_result = asyncio.Event(), asyncio.Event()
+                    write = db.execute_returning
+                    async def delayed_result(sql, *args):
+                        result = await write(sql, *args)
+                        committed.set()
+                        await release_result.wait()
+                        return result
+                    with patch.object(db, "execute_returning", delayed_result):
+                        rotation = asyncio.create_task(share_api.create_share(sid2, request, share_api.ShareIn(), owner_row))
+                        try:
+                            await asyncio.wait_for(committed.wait(), 4)
+                            # două anulări la rând: operaţia are proprietarul ei (bgtasks), deci
+                            # cererea poate muri oricând — lock-ul şi gardul rămân ale operaţiei
+                            rotation.cancel()
+                            await asyncio.sleep(0)
+                            rotation.cancel()
+                            await asyncio.sleep(0)
+                            check(f"anulare (encrypted={encrypted}): decizia rămâne protejată",
+                                  host_lock.locked() and guests(h2) and
+                                  (not encrypted or sid2 in store._fences))
+                        finally:
+                            release_result.set()
+                        try:
+                            await asyncio.wait_for(rotation, 4)
+                        except asyncio.CancelledError:
+                            pass
+                    await settle(lambda: fresh.closed == 4403)
+                    saved = await db.fetchone("SELECT share_token FROM sessions WHERE id=?", sid2)
+                    check(f"anulare (encrypted={encrypted}): rotaţie finalizată, invitat retras şi lock liber",
+                          rotation.cancelled() and saved["share_token"] != security.sha256_hex(new_token) and
+                          not guests(h2) and fresh.closed == 4403 and not host_lock.locked() and
+                          (not encrypted or sid2 not in store._fences))
+                    await leave(fresh, joined)
+            finally:
+                if store is not None:
+                    store.close()
+
         # ── 9. audit 2026-11-29 #7: revocare în timpul ataşării (txhub inactiv) → invitatul nu intră ──
         rtok = await share(sid2, writable=0)
         hub2 = core.hubs.get(sid2)
@@ -347,6 +495,20 @@ async def main():
         check("#7: link revocat cât invitatul se ataşa → 4403 + mesaj revoked, nu intră în hub",
               g9.closed == 4403 and bool(g9.msgs("revoked")) and after == before, (g9.closed, before, after))
         t_g9.cancel()
+
+        # Invalidarea tuturor nu cunoaşte hash-ul individual. O decizie deja
+        # calculată trebuie totuşi refuzată şi la replay, şi la intrarea în hub.
+        token = await share(sid2, writable=0)
+        async def retire_all(*_):
+            hub2.drop_guests()
+            return True
+        pending = FakeWS(None)
+        with patch.object(api, "_guest_still_valid", retire_all), patch.object(
+                core, "attach_replay", AsyncMock(return_value=b"fixture")):
+            await asyncio.wait_for(api.shared_ws(pending, token), 2)
+        check("whole-hub retirement suppresses pending replay and membership",
+              pending.closed == 4403 and not any(pending.binary)
+              and not any(c.ws is pending for c in hub2.clients))
 
         # ── 9b. review 3.9.1 (L2): revocare în timpul verificării emitentului de dinaintea intrării ──
         rtok2 = await share(sid2, writable=0)
@@ -400,6 +562,7 @@ async def main():
               g10.closed == 4404 and not g10.accepted, (g10.closed, g10.accepted))
         # (b) în bucla de revalidare: dreptul retras DUPĂ ataşare → invitatul primeşte revoked
         await bind_op()
+        await db.execute("UPDATE sessions SET created_by_id=? WHERE id=?", sharer, sid2)
         ltok = await share_by_sharer(sid2)
         old_rv = security.WS_REVALIDATE_SECS
         security.WS_REVALIDATE_SECS = 0.05
@@ -415,17 +578,37 @@ async def main():
             check("L1: dreptul retras → revalidarea îl scoate (4403 + revoked)",
                   g11.closed == 4403 and bool(g11.msgs("revoked")), (g11.closed, g11.texts[-2:]))
             t_g11.cancel()
+
+            # Transportul nu livrează disconnect nici după încercarea de închidere.
+            class StalledClose(FakeWS):
+                async def close(self, code=1000):
+                    await asyncio.Event().wait()
+            await bind_op()
+            authz.bump_epoch()
+            token = await share_by_sharer(sid2)
+            stalled = StalledClose(None)
+            with patch.object(core, "REVOKE_NOTIFY_TIMEOUT", 0.05):
+                handler = start(api.shared_ws(stalled, token))
+                await settle(lambda: any(c.ws is stalled for c in h2.clients))
+                await db.execute("UPDATE sessions SET share_token=NULL WHERE id=?", sid2)
+                await asyncio.wait_for(handler, 2)
+            check("revalidation releases a silent guest even when close stalls",
+                  bool(stalled.msgs("revoked")) and not any(c.ws is stalled for c in h2.clients))
+
         finally:
             security.WS_REVALIDATE_SECS = old_rv
 
     for t in TASKS:
         if not t.done():
             t.cancel()
+    await asyncio.gather(*TASKS, return_exceptions=True)
     for h in list(core.hubs.values()):
         try:
             h.teardown()
         except Exception:                                  # noqa: BLE001
             pass
+    # Ultimele deconectări pot persista activitatea; baza temporară rămâne deschisă până termină.
+    await settle(lambda: not core.bgtasks.pending())
     print(f"\n{ok}/{total} teste trecute")
     return ok == total
 

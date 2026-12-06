@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .errors import ApiError
-from . import (audit, authz, backup, bootkeys, cloudbackup, cmdguard, config, conntypes, core, db, email_alerts,
+from . import (audit, authz, backup, bgtasks, bootkeys, cloudbackup, cmdguard, config, conntypes, core, db, email_alerts,
                erasure, migration, replay, security, sessctl, shares, signing, stepup, txhub, txstore, watermark)
 
 log = logging.getLogger("webterm")
@@ -26,6 +26,17 @@ router = APIRouter(dependencies=[Depends(authz.declared)])
 
 
 # ── [share] Create / revoke a live share link ─────────────────────────────────────────────────────
+NOTIFY_TIMEOUT = 5.0
+
+
+async def _notify_rotation(hub, gone):
+    # Accesul este deja retras. Un transport lent nu trebuie să ţină deschisă cererea de rotaţie.
+    try:
+        await asyncio.wait_for(hub.notify_revoked(gone), NOTIFY_TIMEOUT)
+    except asyncio.TimeoutError:
+        log.warning("share rotation: guest notification timed out")
+
+
 class ShareIn(BaseModel):
     writable: bool = False
     expires_minutes: int = 1440   # 24h implicit
@@ -40,7 +51,7 @@ async def create_share(sid: str, request: Request, body: ShareIn = ShareIn(),
     """Link public, temporizat, către o sesiune. `writable` lasă vizitatorul să și
     TASTEZE (lărgește suprafața de încredere — opt-in per share); altfel doar vizualizare."""
     audit.detail(request, "writable" if body.writable else "read-only")
-    row = await db.fetchone("SELECT id, host_id, origin, state FROM sessions WHERE id=?", sid)
+    row = await db.fetchone("SELECT id, host_id, origin, state, share_token FROM sessions WHERE id=?", sid)
     if not row:
         raise ApiError(404, "session.missing", "no such session")
     # un link LIVE către o sesiune încheiată publica înregistrarea fără `recording.view` /
@@ -51,8 +62,7 @@ async def create_share(sid: str, request: Request, body: ShareIn = ShareIn(),
     if sessctl.session_origin(row) in sessctl.ROOT_TERMINAL_ORIGINS:
         raise ApiError(403, "certs.renewSessionPrivate",
                        "a certificate renewal terminal cannot be shared")
-    # 3.6: link-ul public e o extensie a sesiunii — doar pe a TA (sau pre-3.6, sau cu
-    # session.manage); altfel un Operator ar putea expune / înlocui link-ul altcuiva
+    # Emitentul controlează sesiunea ca autor sau prin session.manage.
     await sessctl.require_session_control(request, sid, user)
     # 3.6: un share WRITABLE dă tastatura unui vizitator anonim → permisiune separată (⚑)
     if body.writable:
@@ -61,18 +71,52 @@ async def create_share(sid: str, request: Request, body: ShareIn = ShareIn(),
     # unui host — pe un host cu require_2fa e o acțiune sensibilă ca `run`/`kill`, deci cere step-up.
     # (Fără asta, un share writable ținea sesiunea trează — inputul invitatului resetează idle-lock-ul
     # — ocolind 2FA-ul care altfel s-ar re-cere.)
-    await stepup.require_host_stepup(row["host_id"], user, body.stepup_grant, body.stepup_password, body.stepup_totp)
+    by_session = security.sha256_hex(request.cookies.get(security.COOKIE_NAME) or "")
     mins = max(1, min(1440, int(body.expires_minutes)))   # 1 min … 24h
-    expires = time.time() + mins * 60
     token = security.new_token()
-    # token-ul de share e stocat HASH-uit (ca token-urile de sesiune) — o scurgere de backup
-    # necriptat nu mai expune URL-uri de terminal live. URL-ul întors conține token-ul în clar.
-    await db.execute(
-        "UPDATE sessions SET share_token=?, share_expires=?, share_writable=?,"
-        " share_by=?, share_by_id=?, share_by_session=?"
-        " WHERE id=?",
-        security.sha256_hex(token), expires, 1 if body.writable else 0,
-        user["email"], user["id"], security.sha256_hex(request.cookies.get(security.COOKIE_NAME) or ""), sid)
+
+    async def _issue():
+        # Toată operaţia — lock-ul hostului, step-up-ul, gardul sesiunii, scrierea şi scoaterea
+        # invitaţilor vechi — are UN proprietar care nu moare cu cererea (`bgtasks.spawn` îl ţine
+        # în viaţă). O cerere anulată, oricâte ori, chiar în timpul commitului, nu mai poate lăsa
+        # tokenul schimbat şi invitaţii linkului vechi în hub: handlerul doar aşteaptă rezultatul.
+        async with stepup.require_2fa_toggle_lock(row["host_id"]):
+            await stepup.require_host_stepup(row["host_id"], user, body.stepup_grant, body.stepup_password, body.stepup_totp)
+            expires = time.time() + mins * 60
+            # token-ul de share e stocat HASH-uit (ca token-urile de sesiune) — o scurgere de backup
+            # necriptat nu mai expune URL-uri de terminal live. URL-ul întors conține token-ul în clar.
+            # Înlocuirea unui link e o REVOCARE a celui vechi: trece prin acelaşi gard ca
+            # `shares._revoke_link` (contorul sesiunii creşte înainte de commit), ca un replay criptat
+            # deja autorizat pe linkul vechi să fie re-decis (`Grant.before_emit`, `_guest_admit_ok`).
+            async with txhub.revoking_many({sid} if row["share_token"] else ()):
+                hit = await db.execute_returning(
+                    "UPDATE sessions SET share_token=?, share_expires=?, share_writable=?,"
+                    " share_by=?, share_by_id=?, share_by_session=?"
+                    " WHERE id=? AND share_token IS ? RETURNING id",
+                    security.sha256_hex(token), expires, 1 if body.writable else 0,
+                    user["email"], user["id"], by_session, sid, row["share_token"])
+                h = core.hubs.get(sid)
+                note = None
+                if hit is not None and h and row["share_token"]:
+                    # SINCRON cu rezultatul scrierii (niciun await între ele); anunţul şi închiderea
+                    # socketurilor pleacă într-un task reţinut, nu în cel al cererii
+                    gone = h.drop_guests({row["share_token"]})
+                    if gone:
+                        note = bgtasks.spawn(_notify_rotation(h, gone), "share-rotation-notify")
+            if hit is None:
+                raise ApiError(409, "share.changed", "the share changed while saving; try again")
+            return expires, note
+
+    # Cât aşteaptă handlerul, acesta deţine taskul şi transmite erorile HTTP. Doar o
+    # operaţie detaşată are nevoie de referinţa şi jurnalizarea din registrul de fundal.
+    issue = asyncio.create_task(_issue())
+    try:
+        expires, note = await asyncio.shield(issue)
+    except asyncio.CancelledError:
+        bgtasks.spawn(issue, "share-issue")
+        raise
+    if note is not None:
+        await asyncio.shield(note)        # răspunsul vine după ce invitaţii vechi au fost anunţaţi
     return {"url": f"{config.PUBLIC_URL}/#/shared/{token}",
             "expires": expires, "writable": bool(body.writable)}
 
@@ -93,7 +137,7 @@ async def share_state(sid: str, user=Depends(authz.perm('session.watch', host='s
     if not row:
         raise ApiError(404, "session.missing", "no such session")
     hrow = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", row["host_id"])
-    if hrow and hrow["require_2fa"] and not security.stepup_window_is_open(user["id"], row["host_id"]):
+    if hrow and hrow["require_2fa"] and not stepup.real_factor_open(user["id"], row["host_id"]):
         return {"active": False}
     active = bool(row["share_token"]) and (row["share_expires"] or 0) > time.time()
     if not active:
@@ -159,7 +203,7 @@ async def _active_shares(user, grants=None) -> tuple[list, int]:
             continue
         if not manage and r["share_by_id"] != user["id"]:
             continue
-        if r["require_2fa"] and not security.stepup_window_is_open(user["id"], r["host_id"]):
+        if r["require_2fa"] and not stepup.real_factor_open(user["id"], r["host_id"]):
             hidden += 1
             continue
         out.append({"sid": r["id"], "title": r["title"] or "", "host_id": r["host_id"],
@@ -708,18 +752,20 @@ async def create_replay_link(sid: str, request: Request, body: ReplayLinkIn = Re
     await shares.delete_replay_links(" WHERE expires <= ?", now)
     token = security.new_token()
     expires = now + body.expires_hours * 3600
-    # audit 2026-11-18: limitele se verifică în ACEEAŞI instrucţiune cu inserarea. Cu COUNT-uri
-    # separate, două cereri simultane vedeau amândouă loc sub plafon şi inserau amândouă.
-    # `expires > now`: plafonul numără doar link-uri active, oricât ar întârzia curăţarea.
-    ins = await db.execute_returning(
-        "INSERT INTO replay_links(token_hash, sid, user_id, label, redact, created, expires)"
-        " SELECT ?,?,?,?,?,?,?"
-        " WHERE (SELECT COUNT(*) FROM replay_links WHERE user_id=? AND expires > ?) < ?"
-        " AND (SELECT COUNT(*) FROM replay_links WHERE user_id=? AND sid=? AND expires > ?) < ?"
-        " RETURNING id",
-        security.sha256_hex(token), sid, user["id"], label, 1 if body.redact else 0, now, expires,
-        user["id"], now, replay.MAX_ACTIVE_PER_USER,
-        user["id"], sid, now, replay.MAX_ACTIVE_PER_SESSION)
+    async with stepup.require_2fa_toggle_lock(row["host_id"]):
+        await stepup.require_host_stepup(row["host_id"], user)
+        # audit 2026-11-18: limitele se verifică în ACEEAŞI instrucţiune cu inserarea. Cu COUNT-uri
+        # separate, două cereri simultane vedeau amândouă loc sub plafon şi inserau amândouă.
+        # `expires > now`: plafonul numără doar link-uri active, oricât ar întârzia curăţarea.
+        ins = await db.execute_returning(
+            "INSERT INTO replay_links(token_hash, sid, user_id, label, redact, created, expires)"
+            " SELECT ?,?,?,?,?,?,?"
+            " WHERE (SELECT COUNT(*) FROM replay_links WHERE user_id=? AND expires > ?) < ?"
+            " AND (SELECT COUNT(*) FROM replay_links WHERE user_id=? AND sid=? AND expires > ?) < ?"
+            " RETURNING id",
+            security.sha256_hex(token), sid, user["id"], label, 1 if body.redact else 0, now, expires,
+            user["id"], now, replay.MAX_ACTIVE_PER_USER,
+            user["id"], sid, now, replay.MAX_ACTIVE_PER_SESSION)
     if ins is None:
         raise ApiError(409, "replay.tooMany",
                        "too many active replay links — revoke some first")
@@ -756,7 +802,7 @@ async def list_replay_links(sid: str = "", user=Depends(security.require_user)):
     for r in rows:
         if r["host_id"] is not None and not authz.in_visible(vis, r["host_id"]):
             continue
-        if r["require_2fa"] and not security.stepup_window_is_open(user["id"], r["host_id"]):
+        if r["require_2fa"] and not stepup.real_factor_open(user["id"], r["host_id"]):
             hidden += 1
             continue
         out.append(_replay_link_json(r))

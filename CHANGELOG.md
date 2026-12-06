@@ -9,6 +9,84 @@ back.
 
 ## [Unreleased]
 
+## [3.10.0] — 2026-12-06 · agent (64)
+
+Fixes from the full security audit of 3.9.4 (25 findings, five independent review rounds). The
+minor version moves because the production stack gains a service: see *Upgrade notes*.
+
+### Upgrade notes
+- **New service `edge-renderer`, new volume `edge-rendered`.** `upgrade.sh` installs both with the
+  new compose file and `deploy/docker-discovery.cfg`; there is nothing to configure. If you keep
+  your own compose file, take the `edge-renderer` service, the `edge-rendered` volume, the
+  `dockerproxy` entrypoint and the Traefik mount from `docker-compose.prod.yml`.
+- **`FORWARD_DOMAIN` in `.env` should match the forward domain in Settings.** The renderer builds
+  the agent routes from the deployment configuration and the domain the gateway publishes.
+- **Agents update to 64** on their own after the upgrade.
+- **After a restore, everyone signs in again** and API, SCIM and enrolment tokens must be issued
+  again (below).
+
+### Security
+- **The app can no longer write the proxy's configuration.** The gateway wrote its agent allow and
+  deny lists straight into the directory Traefik loads as configuration, so code running in the
+  app could have added routes of its own. A separate process with no network now validates what
+  the gateway proposes and writes the routes from fixed templates into a volume the app cannot
+  touch. Docker discovery for Traefik is limited to the read-only calls it needs. Two limits
+  remain and are documented in the threat model: the gateway still chooses the certificate
+  authority for agent mTLS, and the last published policy has no expiry.
+- **A leaked password alone no longer enrols a second factor.** Setting up and activating TOTP now
+  both check the account, and an account that already has a passkey must confirm with it.
+- **Deleting a host ends everything that was unlocked for it.** Step-up windows and grants were
+  keyed by the host's number, which a new host could reuse; a sign-in or passkey confirmation
+  started for the old host could also finish on the new one. Windows, grants and ceremonies in
+  flight are now tied to that host and die with it.
+- **Changing the SMTP or MQTT server asks for the stored password again.** Someone allowed to edit
+  settings could point the saved credentials at a server of their own and read them there.
+- **Moving an account from a local password to SSO revokes its API tokens** in the same step, so a
+  planted local account cannot keep a standing token.
+- **A misbehaving agent can no longer break the host list, fill the disk or exhaust memory.**
+  Values an agent reports are validated before they are stored (one bad value made `/api/hosts`
+  answer 500 for everyone, across restarts). Session adoption is capped per host at 32 an hour and
+  64 kept sessions. Replay on attach is bounded to 8 MiB.
+- **A resumable upload chunk is limited to 16 MiB**, also while reading the stream, so a client
+  with upload rights on one host cannot exhaust the gateway's memory.
+- **Sharing someone else's recording needs `session.manage` on that host**, at creation and every
+  time the link is opened.
+- **Terminal output can no longer write the clipboard without the operator acting.** The short
+  clipboard permission now starts only from a real key press or pointer event, and pasted text
+  shows escape sequences instead of sending them.
+- **A failed backup verification can no longer be recorded as a success.** The nightly script took
+  diagnostic text for a result; it now requires one outcome that matches the exit code.
+- **A restore invalidates what was valid in the backup.** Web sessions, live and replay links, API,
+  SCIM and enrolment tokens and e-mail codes that had been revoked after the backup came back to
+  life. They are all cleared when the restore is applied. Enrolled agents keep their tokens and
+  accounts keep their recovery factors, so the fleet reconnects; rotate those by hand if the
+  restore follows an incident.
+- **Turning on 2FA for a host revokes its existing live and replay links** and disconnects their
+  guests; issuing a link and changing the policy can no longer interleave.
+- **Replacing or revoking a live link removes its guests at once.** A guest still being admitted
+  with the old link, typed input waiting to be sent and a cancelled request are all covered. A
+  guest with a stalled connection no longer delays the others.
+- **Sign-in limits are harder to dodge or to turn against others**: IPv6 addresses share a budget
+  per /64, anonymous passkey and SSO requests have per-source quotas, and e-mail codes have a
+  resend interval.
+- **Refused requests cannot push real changes out of the audit log.** An account's refusals are
+  capped at 20 rows a minute; the rest are counted in one `(suppressed)` row.
+- **Terminal lock and roster**: only a client that may type renews a terminal's shared 2FA
+  authorisation, the participant list goes only to signed-in clients, and resizing or kicking
+  another client respects the lock.
+- **Port forwards**: HTTP, WebSocket, CSP and CSRF now use one rule for what is a forward host.
+- **Host backup script**: the SQLite snapshot opens its source read-only and refuses symlinks.
+- **Agent (64): overwriting a file no longer widens its permissions for a moment.** A move over an
+  existing file applies the destination's mode through the open file, never by name. Known limit
+  for this version: an upload is staged next to the destination with mode 0644, so in a directory
+  another local user can write to, the published file can keep wider permissions than the file it
+  replaced. Private staging comes with the next agent version.
+
+### Known issues
+- **A host that reaches 64 kept adopted sessions stops adopting sessions automatically**, also
+  after their recordings expire. Sessions an operator starts are not affected; deleting old closed
+  sessions of that host frees slots. An operator action for this is planned for the next version.
+
 ## [3.9.4] — 2026-12-05 · agent (63)
 
 ### Security

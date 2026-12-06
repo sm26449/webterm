@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import time
+import weakref
 import urllib.error
 import urllib.request
 from collections import deque
@@ -108,16 +109,41 @@ def _sweep() -> None:
             _TXN.pop(k, None)
 
 
-def begin(intent: str = "login", host_id: Optional[int] = None) -> str:
+class HostCeremony:
+    valid = True
+
+
+# Cererile în curs ţin marcajul viu şi după consumarea state-ului; id-urile anonime nu se acumulează.
+_host_ceremonies = weakref.WeakValueDictionary()
+
+
+def host_ceremony(host_id):
+    marker = _host_ceremonies.get(host_id)
+    if marker is None:
+        marker = _host_ceremonies[host_id] = HostCeremony()
+    return marker
+
+
+def invalidate_host(host_id):
+    marker = _host_ceremonies.pop(host_id, None)
+    if marker is not None:
+        marker.valid = False
+
+
+def begin(intent: str = "login", host_id: Optional[int] = None, address: str = "") -> str:
     """Porneşte un flow: generează state/nonce/PKCE, le ţine server-side, întoarce URL-ul de
     authorize. `intent`='login'|'stepup'; `host_id` pentru step-up."""
+    mine = [k for k, value in _TXN.items() if value.get("address") == address]
+    if len(mine) >= 16:
+        _TXN.pop(mine[0])
     _sweep()
     state = _b64url(os.urandom(24))
     nonce = _b64url(os.urandom(24))
     verifier = _b64url(os.urandom(48))
     challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
     _TXN[state] = {"ts": time.time(), "nonce": nonce, "verifier": verifier,
-                   "intent": intent, "host_id": host_id}
+                   "intent": intent, "host_id": host_id, "address": address,
+                   "host_ceremony": host_ceremony(host_id) if intent == "stepup" and host_id else None}
     params = {
         "response_type": "code",
         "client_id": config.OIDC_CLIENT_ID,
@@ -418,4 +444,4 @@ def complete(state: str, code: str) -> dict:
     return {"sub": str(sub), "email": email, "email_verified": email_verified,
             "groups": groups, "groups_present": "groups" in claims,
             "groups_readable": _groups_readable(claims),
-            "intent": txn["intent"], "host_id": txn["host_id"]}
+            "intent": txn["intent"], "host_id": txn["host_id"], "host_ceremony": txn["host_ceremony"]}

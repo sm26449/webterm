@@ -391,6 +391,14 @@ async def main():
             r = await c.post("/api/settings/webhook/test")
             check("test webhook fără URL → 400 cu cod", r.status_code == 400
                   and r.headers.get("x-webterm-error") == "settings.webhookSendFailed", r.text[:80])
+            smtp = {"host": "first.example", "password": "test-secret", "current_password": "parolabuna1"}
+            first = await c.post("/api/settings/smtp", json=smtp)
+            smtp.update(host="second.example", password="")
+            moved = await c.post("/api/settings/smtp", json=smtp)
+            saved = await email_alerts.load_config()
+            check("SMTP retains the original relay and password on a rejected move",
+                  first.status_code == 200 and moved.status_code == 400
+                  and saved["host"] == "first.example" and saved["password"] == "test-secret")
             # local L5: la salvare, acelaşi clasificator ca hosturile (forme ascunse / necanonice incluse)
             for wh in ("http://0xa9fea9fe/x", "http://[::ffff:a9fe:a9fe]/x", "http://100.100.100.200/x"):
                 r = await c.post("/api/settings/smtp", json={"webhook": wh, "current_password": "parolabuna1"})

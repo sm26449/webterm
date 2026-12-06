@@ -60,7 +60,7 @@ async def login(request: Request, intent: str = "login", host_id: int = 0):
         return RedirectResponse("/?sso=disabled", status_code=303)
     intent = "stepup" if intent == "stepup" else "login"
     try:
-        url = oidc.begin(intent=intent, host_id=host_id or None)
+        url = oidc.begin(intent=intent, host_id=host_id or None, address=security.ip_key(security.client_ip(request)))
     except oidc.OidcError as e:
         # 3.6.8: the IdP's discovery document is unreachable — before, a raw exception → 500.
         # Counted (System health "SSO is broken"), and the person gets the login page back.
@@ -130,6 +130,11 @@ async def callback(request: Request, code: str = "", state: str = ""):
             await audit.record(time.time(), cur["email"], ip, "GET", "/api/oidc/callback", 404,
                                "step-up SSO refuzat: host invizibil sau inexistent",
                                actor_id=cur["id"])
+            resp = _redirect_err("denied")
+            _clear_state_cookie(resp)
+            return resp
+        # Un callback poate fi deja scos din lista OIDC când se reutilizează id-ul.
+        if hid and not (info.get("host_ceremony") and info["host_ceremony"].valid):
             resp = _redirect_err("denied")
             _clear_state_cookie(resp)
             return resp

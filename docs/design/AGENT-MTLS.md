@@ -43,7 +43,7 @@ agent (v61) ──TLS + client cert──▶ Traefik  agents.<domain>   tls.opti
 
 | Piece | Where | What |
 |---|---|---|
-| Agent CA | gateway, `/data` (key encrypted at rest with `security.encrypt_secret`) | ECDSA P-256, 10 years. Its **public** certificate is written to the shared `edge-lists` volume, which Traefik already reads |
+| Agent CA | gateway, `/data` (key encrypted at rest with `security.encrypt_secret`) | ECDSA P-256, 10 years. Its **public** certificate is written to `edge-lists`. The isolated renderer parses the certificate and publishes its PEM to Traefik’s `edge-rendered` volume |
 | Host certificate | issued by the gateway per host | ECDSA P-256 key, 1 year. Subject `CN=webterm-agent`. SAN `URI:urn:webterm:host:<id>`. Random serial, stored on the host row |
 | Agent hostname | `WEBTERM_AGENT_HOST`, default `agents.<WEBTERM_DOMAIN>` | Its own router. For this installation, `agents.wt.safegrid.net` is already covered by the wildcard DNS and certificate |
 | Traefik | file provider (`/edge/agent-mtls.yaml`, written by the gateway) | `tls.options.webterm-agents` with the CA, `clientAuthType: RequireAndVerifyClientCert`, TLS ≥ 1.2. A router `Host(agents.<domain>) && Path(/agent/ws)` uses those options plus `passTLSClientCert` |

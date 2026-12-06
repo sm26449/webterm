@@ -703,7 +703,7 @@ def classify(lock):
         reserved = find_reserved_through_link(lock.dir_fd)
         link = not reserved
     if reserved:
-        return Inventory("ambiguous", staged_restore=staged, reason=f"{reserved} without {MANIFEST}")
+        return Inventory("ambiguous", staged_restore=staged, reason=f"{reserved!r} without {MANIFEST}")
     if has_marker:
         # potrivire structurală (hashuri) doar pentru clasă; migrate_legacy AUTENTIFICĂ tmp-ul
         # cu MK înainte de orice mutație
@@ -731,7 +731,7 @@ def classify(lock):
     other = [n for n in names if n in st and not tolerated(n)]
     if not other:
         return Inventory("empty", in_volume=in_volume, leftovers=leftovers)
-    return Inventory("ambiguous", staged_restore=staged, reason=f"{other[0]} without a key")
+    return Inventory("ambiguous", staged_restore=staged, reason=f"{other[0]!r} without a key")
 
 
 # ── key encodings ────────────────────────────────────────────────────────────

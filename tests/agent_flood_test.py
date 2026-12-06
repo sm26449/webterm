@@ -18,6 +18,7 @@ import math
 import os
 import sys
 import tempfile
+import time
 import uuid
 
 os.environ["WEBTERM_DATA_DIR"] = tempfile.mkdtemp()
@@ -179,6 +180,10 @@ async def main():
     check("plafon strâmt: niciun `adoption_refused` fals", ev_after == ev_before, f"{ev_before} → {ev_after}")
     check("plafon strâmt: tot fără hub pentru sid-ul străin", foreign not in HUBS, str(HUBS[-3:]))
 
+    await db.execute("UPDATE sessions SET state='closed', adopted_at=? WHERE host_id=?", time.time(), hid)
+    await core.reconcile(conn, flood(1))
+    count = await db.fetchone("SELECT COUNT(*) AS n FROM sessions WHERE host_id=? AND state='live'", hid)
+    check("closing sessions does not reset the adoption budget", count["n"] == 0)
     # ── câmpurile raportate de agent sunt mărginite ──
     await core.reconcile(conn, {
         "event": "heartbeat", "epoch": "e1", "sessions": [],
@@ -205,9 +210,109 @@ async def main():
           all(k in core.METRIC_KEYS for k in conn.metrics), str(list(conn.metrics)[:5]))
     check("inf/nan nu ajung în răspuns (ar da 500 la GET /api/hosts/{id})",
           all(math.isfinite(v) for v in conn.metrics.values()), str(conn.metrics))
+    await core.reconcile(conn, {"epoch": "e1", "agent_version": float("inf"), "backend": []})
+    row = await db.fetchone("SELECT backend,agent_version FROM hosts WHERE id=?", hid)
+    check("invalid agent scalars cannot persist", tuple(row) == (None, None))
     import json as _json
     _json.dumps(conn.metrics, allow_nan=False)      # exact ce face JSONResponse
     check("metricile chiar se pot serializa ca JSON strict", True)
+
+    hub = object.__new__(core.SessionHub)
+    hub.closed, hub.sid = False, "test"
+    hub._replay_end = asyncio.Event()
+    class BufferedSource:
+        async def attach(self, sid, offset):
+            for chunk in (b"ab", b"cd", b"ef"):
+                await hub.on_output(chunk)
+            return {"ok": True}
+
+    class Guest:
+        is_owner, share_hash = False, "old"
+        def lock(self):
+            pass
+    hub.clients = {Guest()}
+    gone = hub.drop_guests({"old"})
+    check("a replaced live link drops its guests and stays retired for admissions in flight",
+          len(gone) == 1 and not hub.clients and "old" in hub.retired_shares
+          and "new" not in hub.retired_shares)
+    hub.drop_guests({"h%d" % i for i in range(300)})
+    check("the retired-link memory of a long-lived hub stays bounded", len(hub.retired_shares) == 256)
+
+    # un invitat cu socketul blocat nu amână anunţul celorlalţi şi nici roster-ul operatorilor
+    class NoticeWS:
+        def __init__(self):
+            self.closed = None
+        async def close(self, code=1000):
+            self.closed = code
+    class Notified:
+        def __init__(self, stalled=False):
+            self.ws, self.texts, self.stalled = NoticeWS(), [], stalled
+        async def send_text(self, text):
+            if self.stalled:
+                await asyncio.Event().wait()
+            self.texts.append(text)
+    rosters = []
+    async def roster():
+        rosters.append(1)
+    hub.broadcast_roster = roster
+    stuck, fine = Notified(stalled=True), Notified()
+    from unittest.mock import patch
+    with patch.object(core, "REVOKE_NOTIFY_TIMEOUT", 1.0):
+        group = asyncio.create_task(hub.notify_revoked([stuck, fine]))
+        while fine.ws.closed is None and not group.done():
+            await asyncio.sleep(0)
+        check("healthy guest closes while the slow notice is still pending",
+              fine.ws.closed == 4403 and stuck.ws.closed is None and len(fine.texts) == 1
+              and not rosters and not group.done())
+        await asyncio.wait_for(group, 2)
+        check("stalled notice still gets a close attempt and the roster follows",
+              stuck.ws.closed == 4403 and rosters == [1])
+
+    async def broken_send(text):
+        raise OSError("disconnected")
+    broken = Notified()
+    broken.send_text = broken_send
+    await hub.notify_revoked([broken])
+    check("send failure still attempts close", broken.ws.closed == 4403)
+
+    active = set()
+    started = asyncio.Event()
+    async def stalled_close(code):
+        task = asyncio.current_task()
+        active.add(task)
+        if len(active) == 2:
+            started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            active.remove(task)
+    async def stalled_roster():
+        await asyncio.Event().wait()
+    batch = [Notified() for _ in range(8)]
+    for guest in batch:
+        guest.ws.close = stalled_close
+    with patch.object(core, "REVOKE_NOTIFY_WORKERS", 2):
+        group = asyncio.create_task(hub.notify_revoked(batch))
+        await asyncio.wait_for(started.wait(), 1)
+        group.cancel()
+        await asyncio.gather(group, return_exceptions=True)
+        check("cancelling the batch drains its bounded workers and pending closes",
+              group.cancelled() and not active and sum(bool(g.texts) for g in batch) == 2)
+    with patch.object(core, "REVOKE_NOTIFY_TIMEOUT", 0.05), patch.object(
+            core, "REVOKE_ROSTER_TIMEOUT", 0.05), patch.object(hub, "broadcast_roster", stalled_roster):
+        await asyncio.wait_for(hub.notify_revoked(batch[:1]), 1)
+    check("a stalled close and a stalled owner roster release the notification task", not active)
+
+    limit = core.ATTACH_BUFFER_BYTES
+    try:
+        core.ATTACH_BUFFER_BYTES = 5
+        _, buffered = await hub._buffered_attach(BufferedSource(), 0)
+        check("attach discards the over-budget batch", buffered is None and hub._attach_buffer is None)
+        core.ATTACH_BUFFER_BYTES = 6
+        _, buffered = await hub._buffered_attach(BufferedSource(), 0)
+        check("next attach accepts the exact budget and retains frame order", buffered == [b"ab", b"cd", b"ef"])
+    finally:
+        core.ATTACH_BUFFER_BYTES = limit
 
     await db.close()
     print(f"\n{ok}/{total} teste trecute")

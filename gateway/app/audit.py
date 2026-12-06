@@ -16,11 +16,12 @@ NU se înregistrează corpurile cererilor: acolo trec parole, token-uri de step-
 fișier. Jurnalul e o listă de acțiuni, nu o copie a traficului.
 """
 
+import asyncio
 import logging
 import re
 import time
 
-from . import config, db
+from . import bgtasks, config, db
 
 log = logging.getLogger("webterm")
 
@@ -95,6 +96,48 @@ def actor(request, email: str) -> None:
         pass
 
 
+# Refuzurile peste cota per cont nu dispar fără urmă: le numărăm şi scriem UN rând-sumar înaintea
+# următorului rând al aceluiaşi cont (sau la curăţarea periodică). Altfel 20 de cereri banale
+# ascundeau sondările reale din acelaşi minut. Mărginit de numărul de conturi.
+_suppressed: dict = {}         # actor_id -> [n, email, ip, first_ts]
+
+
+async def _flush_suppressed(actor_id) -> None:
+    hit = _suppressed.pop(actor_id, None)
+    if not hit:
+        return
+    n, email, ip, first = hit
+    await db.execute(
+        "INSERT INTO audit_log(ts, actor, ip, method, path, status, detail, actor_id, host_id, via)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        first, email[:200], ip[:64], "-", "(suppressed)", 429,
+        "%d refused request(s) not recorded: over the per-account cap of 20 per minute" % n,
+        actor_id, None, "")
+
+
+async def flush_suppressed() -> None:
+    """Scrie rândurile-sumar rămase în memorie. Chemat la oprirea curată a gateway-ului (altfel un
+    restart pierdea numărătoarea) şi la curăţarea periodică."""
+    for actor_id in list(_suppressed):
+        try:
+            await _flush_suppressed(actor_id)
+        except Exception:                   # noqa: BLE001 — auditul nu rupe oprirea
+            log.exception("audit: could not write the suppressed-refusals summary")
+
+
+async def flush_on_shutdown(timeout=2.0) -> None:
+    # Un disc blocat sau multe conturi nu trebuie să amâne oprirea tuturor serviciilor.
+    # Anulăm doar scrierea rămasă; registrul îi observă rezultatul până la terminare.
+    task = bgtasks.spawn(flush_suppressed(), "audit-shutdown-flush")
+    try:
+        done, _ = await asyncio.wait((task,), timeout=timeout)
+        if not done:
+            log.warning("audit: shutdown flush timed out; some refusal counts may be lost")
+    finally:
+        if not task.done():
+            task.cancel()
+
+
 async def record(ts: float, actor_email: str, ip: str, method: str, path: str,
                  status: int, det: str = "", actor_id=None, host_id=None, via: str = "") -> None:
     if _skip(method, path):
@@ -109,11 +152,22 @@ async def record(ts: float, actor_email: str, ip: str, method: str, path: str,
     try:
         if host_id is None:
             host_id = host_of_path(path)
-        await db.execute(
+        guard = ""
+        limits = ()
+        if actor_id is not None and via != "scim" and 400 <= status < 500:
+            guard = (" WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE actor_id=? AND status BETWEEN 400 AND 499"
+                     " AND ts>=? LIMIT 1 OFFSET 19)")
+            limits = (actor_id, ts - 60)
+        written = await db.execute_returning(
             "INSERT INTO audit_log(ts, actor, ip, method, path, status, detail, actor_id,"
-            " host_id, via) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            " host_id, via) SELECT ?,?,?,?,?,?,?,?,?,?" + guard + " RETURNING id",
             ts, actor_email[:200], ip[:64], method, path[:400], int(status), det[:500],
-            actor_id, host_id, (via or "")[:64])
+            actor_id, host_id, (via or "")[:64], *limits)
+        if written is None:
+            hit = _suppressed.setdefault(actor_id, [0, actor_email, ip, ts])
+            hit[0] += 1
+        elif actor_id in _suppressed:
+            await _flush_suppressed(actor_id)
     except Exception:                       # noqa: BLE001 — auditul nu rupe cererea…
         # …dar nici nu dispare în tăcere. Se înghiţea complet, deci pista de audit se stingea
         # exact când contează: DB blocat, disc plin, migrare în curs — adică în timpul unui
@@ -126,10 +180,15 @@ async def prune() -> None:
     """Retenție (implicit cât arhiva de transcripturi): un jurnal care crește la infinit
     e o problemă de disc și de confidențialitate, nu o virtute."""
     try:
+        await flush_suppressed()
         await db.execute("DELETE FROM audit_log WHERE ts < ?",
                          time.time() - config.AUDIT_RETENTION_DAYS * 86400)
         # Plafon şi pe NUMĂR de rânduri: retenţia temporală singură nu opreşte o inundare
         # rapidă (un client care bate API-ul umple discul mult înainte de expirare).
+        await db.execute(
+            "DELETE FROM audit_log WHERE status BETWEEN 400 AND 499 AND id NOT IN "
+            "(SELECT id FROM audit_log WHERE status BETWEEN 400 AND 499 ORDER BY ts DESC LIMIT ?)",
+            max(1, MAX_ROWS // 10))
         await db.execute(
             "DELETE FROM audit_log WHERE id NOT IN"
             " (SELECT id FROM audit_log ORDER BY ts DESC LIMIT ?)", MAX_ROWS)

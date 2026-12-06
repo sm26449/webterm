@@ -430,7 +430,6 @@ async def main():
                   r.status_code == 403, r.text[:160])
             await db.execute("UPDATE sessions SET created_by_id=? WHERE id=?", u3, S_OK)
             r = await c.post(f"/api/sessions/{S_OK}/replay-links", json={})
-            await db.execute("UPDATE sessions SET created_by_id=NULL WHERE id=?", S_OK)
             check("Operatorul creează un link de replay pe înregistrarea lui", r.status_code == 200, r.text[:160])
             tok_c, id_c = r.json()["url"].rsplit("/", 1)[1], r.json()["id"]
             # rolul devine temporar şi expiră peste ~1 s — nimic nu-l mai curăţă
@@ -451,7 +450,6 @@ async def main():
             authz.bump_epoch()
             await db.execute("UPDATE sessions SET created_by_id=? WHERE id=?", u3, S_OK)
             r = await c.post(f"/api/sessions/{S_OK}/replay-links", json={})
-            await db.execute("UPDATE sessions SET created_by_id=NULL WHERE id=?", S_OK)
             tok_d = r.json()["url"].rsplit("/", 1)[1]
             r = await anon.get("/api/replay/meta", headers=_pub(tok_d))
             check("rol restaurat → link nou se deschide", r.status_code == 200, r.status_code)
@@ -499,6 +497,10 @@ async def main():
         check("emitent şters (fără rând în users) → 404", await _opens(await _raw_link(S_OK, 987654)) == 404)
 
         # scope restrâns: Operator doar pe ALT host → linkul spre o înregistrare de pe `srv` cade
+        await db.execute("UPDATE sessions SET created_by_id=NULL WHERE id=?", S_OK)
+        check("a link to an authorless session requires session.manage on open",
+              await _opens(await _raw_link(S_OK, u3)) == 404)
+        await db.execute("UPDATE sessions SET created_by_id=? WHERE id=?", u3, S_OK)
         t3 = await _raw_link(S_OK, u3)
         check("Operator pe toate hosturile → se deschide", await _opens(t3) == 200)
         await db.execute("UPDATE role_bindings SET scope_kind='host', scope_value=? WHERE user_id=?",

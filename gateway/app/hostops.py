@@ -112,7 +112,7 @@ class _DirView:
 
 
 def _say(msg):
-    print(msg, file=sys.stderr, flush=True)
+    print(" ".join(str(msg).splitlines()), file=sys.stderr, flush=True)
 
 
 def _refusal(e):

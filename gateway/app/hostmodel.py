@@ -452,6 +452,7 @@ async def insert_host(host: HostIn, user, v: dict):
         int(host.require_2fa), policy, norm_tags(host.tags),
         host.via_host_id if ctype in conntypes.JUMP else None,
         1 if (host.ephemeral and ctype in conntypes.JUMP) else 0, known)
+    security.clear_stepup_for_host(host_id)
     row = await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)
     return row, enroll, pw
 

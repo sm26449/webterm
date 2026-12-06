@@ -34,9 +34,18 @@ def _seed_db(email="a@b.c"):
     con = sqlite3.connect(str(config.DB_PATH))
     con.execute("CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT, created REAL)")
     # RC-M1: verificarea 3.7 trece prin extractorul strict, care cere schema minimă EverShell
-    for t in ("hosts", "sessions"):
+    for t, field in (("hosts", "enroll_token"), ("sessions", "share_token")):
+        con.execute("CREATE TABLE IF NOT EXISTS %s(id INTEGER PRIMARY KEY, %s TEXT)" % (t, field))
+        con.execute("INSERT OR REPLACE INTO %s VALUES(1, 'fixture')" % t)
+    for t in ("web_sessions", "replay_links", "replay_opens", "email_challenges"):
         con.execute("CREATE TABLE IF NOT EXISTS %s(id INTEGER PRIMARY KEY)" % t)
+        con.execute("INSERT OR IGNORE INTO %s VALUES(1)" % t)
+    con.execute("CREATE TABLE IF NOT EXISTS enroll_groups(revoked INTEGER)")
+    con.execute("INSERT INTO enroll_groups VALUES(0)")
     con.execute("CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT)")
+    con.execute("INSERT OR REPLACE INTO app_settings VALUES('scim_token_hash','fixture')")
+    con.execute("CREATE TABLE IF NOT EXISTS api_tokens(token_hash TEXT)")
+    con.execute("INSERT INTO api_tokens VALUES(?)", ("fixture-automation",))
     con.execute("DELETE FROM users")
     con.execute("INSERT INTO users(email, created) VALUES(?, 1000)", (email,))
     con.commit()
@@ -187,6 +196,15 @@ def receipt_tests(blob):
     r = backup.read_receipt()
     check("receipt: scrisă, path legacy, apply = sidecar-ul", r["kind"] == "parsed"
           and r["doc"]["path"] == "legacy" and r["doc"]["apply"] == aid, r)
+    with sqlite3.connect(config.DB_PATH) as restored:
+        for table in ("api_tokens", "web_sessions", "replay_links", "replay_opens", "email_challenges"):
+            check("restore clears " + table, not restored.execute("SELECT 1 FROM " + table).fetchone())
+        check("restore clears enrollment and live links and keeps their hosts and sessions",
+              restored.execute("SELECT enroll_token FROM hosts WHERE id=1").fetchone() == (None,)
+              and restored.execute("SELECT share_token FROM sessions WHERE id=1").fetchone() == (None,))
+        check("restore revokes group enrollment and SCIM",
+              not restored.execute("SELECT 1 FROM enroll_groups WHERE revoked=0").fetchone()
+              and not restored.execute("SELECT 1 FROM app_settings WHERE key='scim_token_hash'").fetchone())
     check("receipt: DB-ul restaurat, staging-ul şi flagul consumate", email() == "a@b.c"
           and not rd.exists() and not backup._restore_flag().exists())
     check("receipt: sidecar-ul existent nu se rescrie (niciun pas legacy:apply-id)",
