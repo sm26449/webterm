@@ -57,7 +57,7 @@ services:
     # niciun container, deci nicio rută (404) și niciun certificat cerut.
     # Pinuit pe digest, ca Dockerfile-ul. Tag-ul rămâne în faţă doar ca etichetă lizibilă:
     # el se poate muta sub tine, digest-ul nu. Dependabot îl ridică la nevoie.
-    image: traefik:v3.7@sha256:9c3b91d5fb7770853ca5c1124a23c34bf2d9b47ffaebeab2614cbaf410dcb2ac
+    image: traefik:v3.8@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
     restart: unless-stopped
     logging: *default-logging
     depends_on: [dockerproxy, edge-renderer]
@@ -454,7 +454,7 @@ services:
   mosquitto:
     # Pinuit pe digest, ca restul: tag-ul doar ca etichetă lizibilă (calea pluginului şi formatul
     # fişierului Dynamic Security sunt verificate pe exact această imagine în poarta `mqtt`)
-    image: docker.io/library/eclipse-mosquitto:2.0.22@sha256:81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279
+    image: docker.io/library/eclipse-mosquitto:2.0.23@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9
     profiles: [mqtt]
     restart: unless-stopped
     logging: *default-logging
@@ -489,7 +489,7 @@ services:
   # securitate ale bazei fără schimbare de tag), adică un PR pe săptămână de zgomot; pentru
   # Postgres/Redis/Authentik versiunea de minor e contractul care contează la upgrade.
   authentik-postgresql:
-    image: docker.io/library/postgres:16.15-alpine
+    image: docker.io/library/postgres:16.16-alpine
     profiles: [authentik]
     restart: unless-stopped
     logging: *default-logging
@@ -520,7 +520,7 @@ services:
     networks: [akinternal]
 
   authentik-redis:
-    image: docker.io/library/redis:7.4.11-alpine
+    image: docker.io/library/redis:7.4.12-alpine
     profiles: [authentik]
     restart: unless-stopped
     logging: *default-logging
@@ -551,7 +551,7 @@ services:
   # de configurare (valoarea se citeşte din fişier la pornire). `${X:-file://…}`: dacă .env încă
   # are valoarea (instalare veche, deploy.sh nerulat), ea câştigă; altfel fişierul.
   authentik-server:
-    image: ghcr.io/goauthentik/server:2026.8.3
+    image: ghcr.io/goauthentik/server:2026.11.0
     profiles: [authentik]
     restart: unless-stopped
     logging: *default-logging
@@ -584,7 +584,7 @@ services:
       - traefik.http.services.authentik.loadbalancer.server.port=9000
 
   authentik-worker:
-    image: ghcr.io/goauthentik/server:2026.8.3
+    image: ghcr.io/goauthentik/server:2026.11.0
     profiles: [authentik]
     restart: unless-stopped
     logging: *default-logging
