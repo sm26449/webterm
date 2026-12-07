@@ -184,6 +184,31 @@ async def main():
     await core.reconcile(conn, flood(1))
     count = await db.fetchone("SELECT COUNT(*) AS n FROM sessions WHERE host_id=? AND state='live'", hid)
     check("closing sessions does not reset the adoption budget", count["n"] == 0)
+
+    # ── o sesiune CUNOSCUTĂ care revine nu consumă din plafonul de adopţie ──
+    # Hostul e la plafon (mai sus). O sesiune creată din gateway (fără `adopted_at`), marcată
+    # 'lost' la căderea agentului şi raportată din nou vie, revine pe rândul ei existent.
+    back = uuid.uuid4().hex
+    await db.execute(
+        "INSERT INTO sessions(id, host_id, title, state, created, rows, cols) VALUES(?,?,?,?,?,?,?)",
+        back, hid, "known", "lost", 0, 24, 80)
+    budget_sql = ("SELECT COUNT(*) AS retained, COUNT(CASE WHEN adopted_at>? THEN 1 END) AS recent"
+                  " FROM sessions WHERE host_id=? AND adopted_at IS NOT NULL")
+    before = tuple(await db.fetchone(budget_sql, time.time() - 3600, hid))
+    refused_before = (await db.fetchone(
+        "SELECT COUNT(*) AS c FROM agent_events WHERE host_id=? AND event='adoption_refused'", hid))["c"]
+    await core.reconcile(conn, {"event": "heartbeat", "epoch": "e1", "agent_version": 38,
+                                "sessions": [{"sid": back, "alive": True, "rows": 24, "cols": 80}]})
+    row = await db.fetchone("SELECT state, adopted_at FROM sessions WHERE id=?", back)
+    after = tuple(await db.fetchone(budget_sql, time.time() - 3600, hid))
+    refused_after = (await db.fetchone(
+        "SELECT COUNT(*) AS c FROM agent_events WHERE host_id=? AND event='adoption_refused'", hid))["c"]
+    check("a known session that comes back is live again although the host is at its adoption cap",
+          row["state"] == "live", str(tuple(row)))
+    check("a returning known session uses none of the adoption budget",
+          row["adopted_at"] is None and after == before and refused_after == refused_before,
+          f"{before} → {after}, refused {refused_before} → {refused_after}")
+    await db.execute("UPDATE sessions SET state='closed' WHERE id=?", back)
     # ── câmpurile raportate de agent sunt mărginite ──
     await core.reconcile(conn, {
         "event": "heartbeat", "epoch": "e1", "sessions": [],
