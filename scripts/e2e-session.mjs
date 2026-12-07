@@ -888,8 +888,12 @@ try {
   await page.waitForTimeout(800)
   await page.keyboard.press('Escape')
   // un ESC singur n-are ecou (readline aşteaptă în prefixul meta, fără timeout): e „aşezat" abia după
-  // ECHO_SETTLE_MIN_MS (1 s) — sub 1 s verdictul ar fi „Can't check this line yet", nu regula
-  await page.waitForTimeout(1500)
+  // ECHO_SETTLE_MIN_MS (1 s) — sub 1 s verdictul ar fi „Can't check this line yet", nu regula.
+  // Fereastra reală e max(1 s, 4 × RTT), cu plafon ECHO_SETTLE_MAX_MS (5 s), iar RTT-ul e O SINGURĂ
+  // măsurătoare, luată la conectare (următoarea vine abia după 30 s). Pagina tocmai a fost reîncărcată:
+  // proba cade peste replay-ul istoricului şi iese 390–490 ms pe un host ocupat → fereastră de 1,5–1,9 s,
+  // peste cei 1,5 s aşteptaţi aici înainte (3.10.1: pasul a picat de 3 ori din 4). Aşteptăm peste plafon.
+  await page.waitForTimeout(5200)
   await page.keyboard.press('a')
   const escAGuarded = await visible(guardDlg, 5000)
   const escATitle = escAGuarded ? ((await guardDlg.locator('#wt-guard-title').textContent()) ?? '') : ''
@@ -897,7 +901,14 @@ try {
   await page.keyboard.press('Escape')
   const escAClosed = await hidden(guardDlg, 3000)
   await page.waitForTimeout(500)
-  await page.keyboard.type('echo ESCA_$((40+4))\n')
+  // Textul şi Enter-ul separat, cu aşteptare peste plafonul de „aşezare" (5 s): Ctrl+U ×2 de la „Cancel &
+  // clear" e o tastă ne-text în coada de ecou, iar Enter-ul lipit de text are doar ECHO_GRACE_MS (150 ms)
+  // ca ecourile să sosească şi fluxul să tacă. Pe un host cu ecou lent (3.10.1: ultimul ecou la 160 ms
+  // după ultima tastă, deşi RTT-ul era 17 ms) verdictul era „Can't check this line yet" — corect pentru
+  // produs (fail-closed), dar aici verificăm doar că linia s-a golit şi terminalul e viu.
+  await page.keyboard.type('echo ESCA_$((40+4))')
+  await page.waitForTimeout(5200)
+  await page.keyboard.press('Enter')
   const escALive = await waitScreen('ESCA_44')
   check('SV-01: Escape apoi `a` (două taste = `ESC a`) pe o linie `rm -rf /…` deschide dialogul regulii, Escape goleşte linia şi cu shell-ul în prefix meta (Ctrl+U ×2), terminalul rămâne viu',
     escAGuarded && escATitle.includes('Potentially dangerous command') && escAText.includes('wt_esca_') && escAClosed && escALive,

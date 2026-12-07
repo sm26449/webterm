@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.10.1] — 2026-12-07 · agent (64)
+
 ### Fixed
 - **Installing the agent on a server without curl and wget.** On a minimal Debian 13 the install
   command found neither tool, downloaded nothing and still reported success; over SSH the gateway
