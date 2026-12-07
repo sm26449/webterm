@@ -47,7 +47,7 @@ async def main():
     plain = hostmodel.install_command("TOK123")
     ded = hostmodel.install_command_dedicated("TOK123")
 
-    check("varianta simplă e un one-liner care se termină în | sh", plain.endswith("| sh"))
+    check("varianta simplă e un one-liner care se termină în | sh)", plain.endswith("| sh)"))
     # comanda trebuie să meargă şi pe imagini minimale fără curl: scriptul adus are deja
     # fallback curl→wget, dar comanda care îl aduce nu avea şi murea cu „curl: not found"
     check("are fallback pe wget (imagini fără curl)",
@@ -82,9 +82,60 @@ async def main():
     # „curl" apare de două ori: o dată în `command -v curl`, o dată ca descărcare.
     # Ce contează e să existe UN SINGUR fetch pe fiecare ramură.
     check("o singură descărcare efectivă pe fiecare ramură",
-          ded.count("curl -fsS") == 1 and ded.count("wget ") == 1, ded)
-    check("aceeaşi adresă în ambele ramuri", ded.count("/install/TOK123.sh") == 2, ded)
+          ded.count("curl -fsS") == 1 and ded.count("wget -qO-") == 1 and ded.count("python3 -c") == 1, ded)
+    check("adresa apare o singură dată (toate ramurile o iau din $U)", ded.count("/install/TOK123.sh") == 1, ded)
+    check("fără apostrofuri: varianta dedicată îl pune între apostrofuri", "'" not in plain and "'" not in with_pw)
     check("fără newline (rămâne un one-liner de copiat)", "\n" not in ded and "\n" not in plain)
+
+    # ── comanda RULATĂ: aduce scriptul cu ce există pe host şi spune ce lipseşte ──
+    # Pe un Debian 13 minimal (nici curl, nici wget) forma veche nu aducea nimic şi ieşea cu 0.
+    import http.server, shutil, subprocess, threading
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("X-Enroll-Pass"))
+            ok_path = self.path.startswith("/install/GOOD")
+            self.send_response(200 if ok_path else 404)
+            self.end_headers()
+            if ok_path:
+                self.wfile.write(b"echo RAN-OK\n")
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    old_url = config.PUBLIC_URL
+    config.PUBLIC_URL = "http://127.0.0.1:%d" % srv.server_address[1]
+
+    def run_with(tools, cmd):
+        bindir = tempfile.mkdtemp()
+        for tool in ("sh",) + tools:
+            os.symlink(shutil.which(tool), os.path.join(bindir, tool))
+        p = subprocess.run([os.path.join(bindir, "sh"), "-c", cmd], env={"PATH": bindir, "HOME": bindir},
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        return p.returncode, (p.stdout + p.stderr).decode()
+    try:
+        good = hostmodel.install_command("GOOD", "s3cret")
+        for tools in (("python3",), ("wget",), ("curl",)):
+            if not all(shutil.which(x) for x in tools):
+                continue
+            seen.clear()
+            code, text = run_with(tools, good)
+            check("doar %s pe host: scriptul e adus şi rulat, cu parola ca header" % tools[0],
+                  code == 0 and "RAN-OK" in text and seen == ["s3cret"], (code, text[-200:], seen))
+        code, text = run_with((), good)
+        check("nici curl, nici wget, nici python3: eroare clară şi cod nenul, nu un succes gol",
+              code == 1 and "none of curl, wget or python3" in text and "RAN-OK" not in text, (code, text[-200:]))
+        code, text = run_with(("python3",), hostmodel.install_command("MISSING"))
+        check("descărcare eşuată: eroare clară şi cod nenul",
+              code == 1 and "could not be downloaded" in text, (code, text[-300:]))
+        code, text = run_with(("python3",), "sh -c '%s'" % good)
+        check("merge şi pusă între apostrofuri, ca în varianta cu user dedicat",
+              code == 0 and "RAN-OK" in text, (code, text[-200:]))
+    finally:
+        config.PUBLIC_URL = old_url
+        srv.shutdown()
 
     # ── insecure: -k şi în varianta dedicată ──
     config.AGENT_INSECURE = True
@@ -101,7 +152,7 @@ async def main():
     check("grup: identic cu cel per-host în afară de cale",
           grp == with_pw.replace("/install/TOK123.sh", "/install/group/GTOK.sh"), grp)
     urls = [w for w in grp.split() if "/install/" in w]
-    check("grup: parola tot ca header, în niciun URL (curl şi wget)", len(urls) == 2 and not any("s3cret" in u for u in urls), grp)
+    check("grup: parola tot ca header, în niciun URL", len(urls) == 1 and not any("s3cret" in u for u in urls), grp)
 
     # ── API: ambele variante ajung la UI, pe crearea de host şi pe re-enroll ──
     transport = httpx.ASGITransport(app=app)
@@ -111,7 +162,7 @@ async def main():
         h = (await c.post("/api/hosts", json={"name": "nou"})).json()
         check("crearea hostului întoarce ambele variante",
               "/install/" in h.get("install_command", "")
-              and h.get("install_command", "").endswith("| sh")
+              and h.get("install_command", "").endswith("| sh)")
               and h.get("install_command_dedicated", "").startswith("sudo useradd"),
               str(h.get("install_command_dedicated"))[:60])
         r = (await c.post(f"/api/hosts/{h['id']}/enroll")).json()
@@ -120,6 +171,37 @@ async def main():
         check("re-enroll schimbă tokenul în AMBELE variante",
               r["install_command"] != h["install_command"]
               and r["install_command_dedicated"] != h["install_command_dedicated"])
+
+        # ── instalarea prin SSH: installerul care iese cu cod nenul opreşte imediat, cu textul lui ──
+        from unittest.mock import patch
+        from app import conntypes, core, errors, hosts_api, stepup
+
+        class _Res:
+            exit_status, stdout = 1, ""
+            stderr = "ERROR: this server has none of curl, wget or python3, so the installer cannot be downloaded."
+
+        class _Conn:
+            async def run(self, cmd, check=False):
+                return _Res()
+        src = object.__new__(core.SshSource)
+        src._conn = _Conn()
+        await db.execute("UPDATE hosts SET connection_type=? WHERE id=?", conntypes.SSH, h["id"])
+
+        async def _noop(*a, **k):
+            return None
+        started = __import__("time").time()
+        raised = None
+        with patch.object(hostmodel, "connect_direct", _noop), patch.object(stepup, "require_host_stepup", _noop), \
+                patch.dict(core.sources, {h["id"]: src}):
+            try:
+                await hosts_api.provision_agent(h["id"], None, {"id": 1, "email": "a@b.co"})
+            except errors.ApiError as e:
+                raised = e
+        check("SSH: installer eşuat → 502 imediat, cu mesajul installerului (nu 40 s de aşteptare)",
+              raised is not None and raised.status_code == 502 and raised.code == "provision.installFailed"
+              and "none of curl, wget or python3" in str(raised.detail) and __import__("time").time() - started < 5,
+              repr(raised))
+        await db.execute("UPDATE hosts SET connection_type=NULL WHERE id=?", h["id"])
 
         # ── TTL configurabil + parolă opţională pe link ──────────────────────
         import re as _re
@@ -149,6 +231,25 @@ async def main():
         r3 = await c.get(f"/install/{tok}.sh", headers={"X-Enroll-Pass": "instalare123"})
         check("install cu parola corectă → 200 + script",
               r3.status_code == 200 and "ptyd" in r3.text.lower(), str(r3.status_code))
+        # ── scriptul adus: fără curl şi wget descarcă agentul cu python3 ──
+        text3 = r3.text
+        a3 = text3.index("if command -v curl >/dev/null 2>&1; then\n  CURL=")
+        pick = text3[a3:text3.index("\nfi\n", a3) + 4]
+        srv2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv2.serve_forever, daemon=True).start()
+        outdir = tempfile.mkdtemp()
+        try:
+            snippet = ("INSECURE=false\n" + pick + '$CURL "http://127.0.0.1:%d/install/GOOD" $FETCH_OUT "%s/got"\n'
+                       % (srv2.server_address[1], outdir))
+            code, text = run_with(("python3",), snippet)
+            got = open(os.path.join(outdir, "got")).read() if os.path.exists(os.path.join(outdir, "got")) else ""
+            check("scriptul de instalare aduce fişierele cu python3 când lipsesc curl şi wget",
+                  code == 0 and got == "echo RAN-OK\n", (code, text[-300:], got))
+            code, text = run_with((), "INSECURE=false\n" + pick)
+            check("scriptul spune ce lipseşte când nu există niciun mijloc de descărcare",
+                  code == 1 and "none of curl, wget or python3" in text, (code, text[-200:]))
+        finally:
+            srv2.shutdown()
         r4 = await c.get(f"/install/{tok}.sh", headers={"X-Enroll-Pass": "instalare123"})
         check("tokenul e single-use (a 2-a oară → 404)", r4.status_code == 404, str(r4.status_code))
 

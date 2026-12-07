@@ -531,7 +531,7 @@ What a host needs to run the agent, and what happens when it has less:
 | Network | outbound TCP 443 to the gateway's domain; **from agent 61 (3.7.0) also to `agents.<domain>`** | the agents name unreachable or behind a TLS-intercepting proxy → the agent stays on its token route ([Client certificates](HOSTS.md#client-certificates-mtls)) |
 | Clock (agent 61+) | within a few minutes of the real time | the client certificate fails its validity check; the agent falls back to its token, which a host already on mTLS refuses |
 | Shell | `/bin/sh` for the installer; any login shell for sessions | shell integration (OSC 133) is wired for **bash** and **zsh** |
-| Fetching | `curl` or `wget`, `sha256sum` or `shasum`, `tar` | the installer says which one is missing |
+| Fetching | `curl`, `wget` or `python3`, `sha256sum` or `shasum`, `tar` | the installer says which one is missing |
 | Fetching the portable Python | `curl`, or GNU `wget` | BusyBox `wget` (minimal Alpine) can send the host's token only on its command line, which other users can read in `/proc` — the installer stops and asks for `apk add curl` |
 
 Known to work: Debian 10–13, Ubuntu 18.04–24.04, RHEL/Rocky/Alma 8–9, Fedora, openSUSE, Arch,

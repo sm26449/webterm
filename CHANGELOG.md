@@ -9,6 +9,16 @@ back.
 
 ## [Unreleased]
 
+### Fixed
+- **Installing the agent on a server without curl and wget.** On a minimal Debian 13 the install
+  command found neither tool, downloaded nothing and still reported success; over SSH the gateway
+  then waited 40 seconds and said only that the agent "did not connect in time". The command and
+  the install script now also download with `python3`, which the agent needs anyway. When nothing
+  can download, or the download fails, the command says so and stops, and an install over SSH
+  shows the installer's own message at once.
+- **An install link with a password now works through wget.** The password header was glued to the
+  next option, so the download failed.
+
 ## [3.10.0] — 2026-12-06 · agent (64)
 
 Fixes from the full security audit of 3.9.4 (25 findings, five independent review rounds). The

@@ -335,7 +335,7 @@ def install_command(enroll_token: str, password: str = "", group: bool = False) 
     one) cannot land in only one of them."""
     # self-signed gateway: the one-liner itself must skip cert verification
     flags = "-fsSk" if config.AGENT_INSECURE else "-fsS"
-    wflags = "--no-check-certificate " if config.AGENT_INSECURE else ""
+    wflags = " --no-check-certificate" if config.AGENT_INSECURE else ""
     url = "%s/install/%s%s.sh" % (config.PUBLIC_URL, "group/" if group else "", enroll_token)
     # Parola temporară călătoreşte ca HEADER, nu în URL: un proxy/access-log înregistrează
     # metoda+URL-ul, nu anteturile, deci un URL scurs acolo NU conţine parola. Ambele mijloace
@@ -343,12 +343,29 @@ def install_command(enroll_token: str, password: str = "", group: bool = False) 
     # (generată/validată), fără ghilimele — dar o punem între ghilimele oricum.
     ch = ' -H "X-Enroll-Pass: %s"' % password if password else ""
     wh = ' --header="X-Enroll-Pass: %s"' % password if password else ""
-    # Fallback pe wget: scriptul PE CARE îl aducem are deja fallback curl→wget, dar comanda
-    # care îl aduce nu avea, deci pe o imagine minimală fără curl (debian-slim, alpine)
-    # înrolarea murea cu `sh: 1: curl: not found` înainte să apuce să ruleze ceva. Ironia e
-    # că exact acel caz e explicat într-un comentariu din scriptul nelivrat.
-    return ("(command -v curl >/dev/null && curl %s%s %s || wget %s%s-qO- %s) | sh"
-            % (flags, ch, url, wflags, wh, url))
+    # Trei mijloace de aducere, în ordine: curl, wget, python3. Pe un Debian minimal nu există
+    # niciunul din primele două, iar forma veche (`curl || wget) | sh`) nu aducea nimic, îi dădea
+    # lui `sh` o intrare goală şi ieşea cu 0: instalarea „reuşea" în 47 ms fără să fi făcut nimic
+    # (2026-12-07, Debian 13). python3 e oricum cerut de agent, deci e acolo aproape mereu.
+    # Scriptul se aduce ÎNTÂI într-o variabilă: dacă lipseşte tot sau descărcarea eşuează, comanda
+    # spune ce lipseşte şi iese cu 1, în loc să ruleze nimic cu succes.
+    # Fără apostrofuri în text: `install_command_dedicated` îl pune între apostrofuri.
+    pyssl = ("import ssl;ssl._create_default_https_context=ssl._create_unverified_context;"
+             if config.AGENT_INSECURE else "")
+    pycode = (pyssl + "import sys,urllib.request as u;a=sys.argv;r=u.Request(a[1]);"
+              "[r.add_header(*[x.strip() for x in h.partition(chr(58))[::2]]) for h in a[2:]];"
+              "sys.stdout.buffer.write(u.urlopen(r,timeout=60).read())")
+    ph = ' "X-Enroll-Pass: %s"' % password if password else ""
+    return ('(U="%s"; if command -v curl >/dev/null 2>&1; then S=$(curl %s%s "$U");'
+            ' elif command -v wget >/dev/null 2>&1; then S=$(wget -qO-%s%s "$U");'
+            ' elif command -v python3 >/dev/null 2>&1; then S=$(python3 -c "%s" "$U"%s);'
+            ' else echo "ERROR: this server has none of curl, wget or python3, so the installer cannot'
+            ' be downloaded. Install one of them (Debian/Ubuntu: apt install curl) and try again." >&2;'
+            ' exit 1; fi;'
+            ' [ -n "$S" ] || { echo "ERROR: the installer could not be downloaded from %s'
+            ' (check DNS, the firewall and the clock on this server)." >&2; exit 1; };'
+            ' printf "%%s\\n" "$S" | sh)'
+            % (url, flags, ch, wflags, wh, pycode, ph, config.PUBLIC_URL))
 
 
 def install_command_dedicated(enroll_token: str, password: str = "") -> str:

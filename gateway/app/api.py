@@ -5551,8 +5551,17 @@ elif command -v wget >/dev/null 2>&1; then
   CURL="wget -q"
   [ "$INSECURE" = "true" ] && CURL="wget -q --no-check-certificate"
   FETCH_OUT="-O"
+elif command -v python3 >/dev/null 2>&1; then
+  # Nici curl, nici wget (Debian minimal): python3 e oricum cerut de agent, deci aducem cu el.
+  wt_fetch() {{
+    WT_INSECURE="$INSECURE" python3 -c 'import os,ssl,sys,urllib.request as u
+c=ssl._create_unverified_context() if os.environ.get("WT_INSECURE")=="true" else None
+open(sys.argv[2],"wb").write(u.urlopen(sys.argv[1],timeout=120,context=c).read())' "$1" "$3"
+  }}
+  CURL=wt_fetch
+  FETCH_OUT="-o"
 else
-  echo "ERROR: neither curl nor wget is available on this server."
+  echo "ERROR: none of curl, wget or python3 is available on this server."
   echo "       Install one of them and run the command again:"
   echo "          apt install curl    (Debian/Ubuntu)"
   echo "          yum install curl    (RHEL/CentOS)"

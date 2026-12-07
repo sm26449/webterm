@@ -783,8 +783,14 @@ async def provision_agent(host_id: int, request: Request, user=Depends(authz.per
         result = await asyncio.wait_for(src._conn.run(hostmodel.install_command(enroll), check=False), 150)
     except Exception as e:
         log.warning("install over SSH failed on host %s: %s: %s", host_id, type(e).__name__, e)
-        raise ApiError(502, "provision.installFailed", f"install over SSH failed: {e}")
+        raise ApiError(502, "provision.installFailed", f"{type(e).__name__}: {e}")
     out = ((result.stdout or "") + (result.stderr or ""))[-1200:]
+    # Installerul spune singur ce lipseşte (curl/wget/python3, interpretor nepotrivit…) şi iese
+    # cu cod nenul. Fără verificarea asta aşteptam 40 s un agent care nu avea cum să vină şi
+    # arătam „nu s-a conectat la timp" în loc de motivul real.
+    if result.exit_status:
+        raise ApiError(502, "provision.installFailed",
+                       out.strip() or "the installer exited with status %s" % result.exit_status)
     # 3) TEST: așteaptă agentul să sune acasă (dovada că merge)
     connected = False
     for _ in range(40):
@@ -793,8 +799,7 @@ async def provision_agent(host_id: int, request: Request, user=Depends(authz.per
             connected = True
             break
     if not connected:
-        raise ApiError(504, "provision.agentNotConnected",
-                       "the installed agent did not connect in time.\n\n" + out)
+        raise ApiError(504, "provision.agentNotConnected", out.strip() or "no output from the installer")
     # 4) succes: mod agent + ștergere credențiale după politică
     delete_creds = row["credential_policy"] == "ephemeral"
     await db.execute("UPDATE hosts SET connection_type=? WHERE id=?", conntypes.AGENT, host_id)
