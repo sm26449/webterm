@@ -148,8 +148,13 @@ export default function HealthTab(props: { onJump?: (cat: string, section?: stri
         await api(`/api/hosts/${hostId}/update`, { method: 'POST' })
         setMsg(t('health.updateSent'))
       } else if (c.action === 'autostart') {
-        await api(`/api/hosts/${hostId}/autostart`, { method: 'POST', body: JSON.stringify({ enable: true }) })
-        setMsg(t('health.autostartOn'))
+        const r = await api<{ supervision: { boot: boolean; mode: string; linger: boolean } | null }>(
+          `/api/hosts/${hostId}/autostart`, { method: 'POST', body: JSON.stringify({ enable: true }) })
+        // „Pornit" ar fi fals când systemd porneşte agentul abia după un login (fără linger):
+        // agentul nu-şi poate activa singur linger fără root — spunem comanda, ca în Host overview
+        const s2 = r.supervision
+        if (s2 && !s2.boot && s2.mode === 'systemd' && !s2.linger) setErr(t('health.autostartLinger'))
+        else setMsg(t('health.autostartOn'))
       }
     } catch (e) { setErr(errText(e, t)) } finally { setHostBusy(0) }
   }

@@ -409,16 +409,35 @@ export default function Sidebar(props: {
   }
 
   async function provision(host: Host) {
+    let installTmux = true
     if (!(await confirm({
       title: t('sidebar.installAgentSsh'), message: t('sidebar.confirmProvision', { name: host.name }),
       confirmLabel: t('sidebar.dlgInstall'),
+      check: { label: t('sidebar.provisionInstallTmux'), checked: true, onChange: (v) => { installTmux = v } },
     }))) return
     setProvisioning(host.name)
     try {
-      const r = await api<{ credentials_deleted: boolean }>(`/api/hosts/${host.id}/provision`, { method: 'POST' })
-      // Rezultatul e un toast (nu alert): omul vede oricum hostul trecând online în listă.
-      notify(t('sidebar.provisionDoneTitle', { name: host.name }),
-        t('sidebar.provisionDoneBody') + (r.credentials_deleted ? ' ' + t('sidebar.provisionCredsRemoved').trim() : ''), 'info')
+      const r = await api<{ credentials_deleted: boolean; boot?: string; tmux?: boolean | null; agent_user?: string }>(
+        `/api/hosts/${host.id}/provision`, { method: 'POST', body: JSON.stringify({ install_tmux: installTmux }) })
+      // Ce a spus installerul şi omul nu vede la o instalare reuşită: fără tmux sesiunile nu
+      // supravieţuiesc, fără linger agentul nu porneşte la boot (Debian 13 minimal, 3.10.1).
+      const who = r.agent_user || 'USER'
+      const warns = [
+        r.tmux === false ? t('sidebar.provisionNoTmux') : '',
+        r.boot === 'login' ? t('sidebar.provisionBootLogin', { user: who }) : '',
+        r.boot === 'manual' ? t('sidebar.provisionBootManual') : '',
+      ].filter(Boolean)
+      const done = t('sidebar.provisionDoneBody') + (r.credentials_deleted ? ' ' + t('sidebar.provisionCredsRemoved').trim() : '')
+      if (warns.length) {
+        // Cu avertismente: dialog, nu toast. Un toast dispare în 6 s (iar cu notificările de OS
+        // permise nici nu apare în pagină) — exact cum se pierdea nota installerului; aici e o
+        // comandă de copiat, deci rămâne până o închide omul (review 3.10.2).
+        void confirm({ title: t('sidebar.provisionDoneTitle', { name: host.name }),
+          message: [done, ...warns].join('\n\n'), confirmLabel: t('sidebar.close'), cancelLabel: t('sidebar.close') })
+      } else {
+        // Rezultatul e un toast (nu alert): omul vede oricum hostul trecând online în listă.
+        notify(t('sidebar.provisionDoneTitle', { name: host.name }), done, 'info')
+      }
       props.onChanged()
     } catch (e) {
       notifyError(t('sidebar.provisionFailed').replace(/:\s*$/, ''), errText(e, t) || t('sidebar.error'))

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../lib/i18n'
 import { useFocusTrap } from '../lib/useFocusTrap'
 import { navigateDialogButtons } from '../lib/dialogNav'
@@ -11,11 +11,14 @@ export default function ConfirmModal(props: {
   confirmLabel?: string
   cancelLabel?: string
   danger?: boolean        // buton de confirmare roşu pentru acţiuni distructive
+  // o opţiune a acţiunii confirmate (ex. „instalează tmux dacă lipseşte"); valoarea ajunge la apelant
+  check?: { label: string; checked: boolean; onChange: (v: boolean) => void }
   onConfirm: () => void
   onCancel: () => void
 }) {
   const { t } = useI18n()
   const dialogRef = useRef<HTMLDivElement>(null)
+  const [checked, setChecked] = useState(props.check?.checked ?? false)
   useFocusTrap(dialogRef, props.onCancel)
   // Tab / Shift+Tab şi ← / → mută focusul între cele două butoane, explicit (lib/dialogNav: Tab-ul
   // nativ sare peste butoane în Safari, iar săgeţile nu făceau nimic). În CAPTURE pe dialog, ca să
@@ -42,7 +45,14 @@ export default function ConfirmModal(props: {
         onClick={(e) => e.stopPropagation()}
       >
         <h2 className="text-lg font-semibold leading-tight">{props.title}</h2>
-        <p className="mt-3 text-sm leading-relaxed text-slate-300">{props.message}</p>
+        <p className="mt-3 whitespace-pre-line text-sm leading-relaxed text-slate-300">{props.message}</p>
+        {props.check && (
+          <label className="mt-4 flex items-start gap-2 text-sm text-slate-300">
+            <input type="checkbox" className="mt-0.5" checked={checked}
+              onChange={(e) => { setChecked(e.target.checked); props.check?.onChange(e.target.checked) }} />
+            <span>{props.check.label}</span>
+          </label>
+        )}
         <div className="mt-6 flex justify-end gap-2">
           {/* Focusul iniţial: pe Anulează când acţiunea e distructivă — un Enter reflex (sau
               Enter-ul care tocmai a trimis formularul de dinainte) nu trebuie să şteargă ceva;

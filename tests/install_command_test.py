@@ -310,6 +310,214 @@ async def main():
         check("scriptul oferă opt-in-ul prin env (nu-l forţează)",
               "WEBTERM_AGENT_HARDENED" in script)
 
+        # ── pornirea la boot: systemd doar cu linger, altfel cron (Debian 13, 2026-12-07) ──
+        # Fără linger, `systemd --user` porneşte agentul abia la primul login al userului: după un
+        # reboot hostul rămânea offline. Rulăm CHIAR blocul de supraveghere din script, cu unelte
+        # false (systemctl, loginctl, sudo, crontab) a căror stare o controlăm prin fişiere.
+        check("unit-ul nu mai conţine apostrofuri inverse (heredoc necitat: shell-ul le EXECUTA la instalare)",
+              "`" not in script[script.index('webterm-agent.service" <<UNIT'):script.index("\nUNIT\n")])
+        sup_block = script[script.index("# Supervision: restart on kill AND on reboot."):
+                           script.index('\n# Sub systemd agentul scrie în jurnal')]
+        FAKES = {
+            "id": '[ -e "$STATE/id_fails" ] && exit 1; echo wtfake\n',
+            "systemctl": 'echo "systemctl $*" >> "$STATE/log"\n'
+                         'case "$*" in *show-environment*) [ -e "$STATE/sysd" ];;\n'
+                         '  *"enable --now"*) [ ! -e "$STATE/enable_fails" ];; *) exit 0;; esac\n',
+            "loginctl": 'case "$1" in\n'
+                        '  show-user) [ -e "$STATE/linger" ] && echo Linger=yes || echo Linger=no ;;\n'
+                        '  enable-linger) [ -e "$STATE/linger_allowed" ] && touch "$STATE/linger" || exit 1 ;;\n'
+                        'esac\n',
+            "sudo": 'echo "sudo $*" >> "$STATE/log"\n[ -e "$STATE/sudo_ok" ] && touch "$STATE/linger" || exit 1\n',
+            "crontab": 'if [ "$1" = "-l" ]; then\n'
+                       '  [ -e "$STATE/cron_unreadable" ] && { echo "crontab: permission denied" >&2; exit 1; }\n'
+                       '  [ -e "$STATE/crontab" ] && cat "$STATE/crontab" || { echo "no crontab for wtfake" >&2; exit 1; }\n'
+                       'else [ -e "$STATE/cron_ro" ] && exit 1; cat > "$STATE/crontab"; fi\n',
+            "fakepy": 'echo "agent $2" >> "$STATE/log"\n',
+        }
+
+        def run_sup(state, tools, shell="sh", crontab0=None):
+            """state = fişiere-steag (sysd, linger, linger_allowed, sudo_ok, cron_ro, cron_unreadable,
+            enable_fails, id_fails); tools = uneltele false prezente; crontab0 = crontab-ul de dinainte."""
+            bindir, st = tempfile.mkdtemp(), tempfile.mkdtemp()
+            for real in ("grep", "mkdir", "cat", "touch", "rm"):
+                os.symlink(shutil.which(real), os.path.join(bindir, real))
+            os.symlink(shutil.which(shell), os.path.join(bindir, "sh"))
+            if crontab0 is not None:
+                with open(os.path.join(st, "crontab"), "w") as f:
+                    f.write(crontab0)
+            for name in tuple(tools) + ("id", "fakepy"):
+                fp = os.path.join(bindir, name)
+                with open(fp, "w") as f:
+                    f.write("#!%s\n%s" % (os.path.join(bindir, "sh"), FAKES[name]))
+                os.chmod(fp, 0o755)
+            for flag in state:
+                open(os.path.join(st, flag), "w").close()
+            wrapper = ('set -eu\nPY="%s/fakepy"\nAGENT=/opt/ptyd.py\n' % bindir) + sup_block + '\necho "R sup=$SUP boot=$BOOT"\n'
+            pr = subprocess.run([os.path.join(bindir, "sh"), "-c", wrapper],
+                                env={"PATH": bindir, "HOME": st, "STATE": st},
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+            log = open(os.path.join(st, "log")).read() if os.path.exists(os.path.join(st, "log")) else ""
+            cron = open(os.path.join(st, "crontab")).read() if os.path.exists(os.path.join(st, "crontab")) else ""
+            return pr.returncode, pr.stdout.decode(), log, cron
+
+        ALL = ("systemctl", "loginctl", "sudo", "crontab")
+        code, text, log, cron = run_sup(("sysd", "linger"), ALL)
+        check("boot: linger deja pornit → systemd, fără cron",
+              code == 0 and "R sup=systemd boot=ok" in text and not cron and "enable --now" in log, (code, text[-300:], log))
+        code, text, log, cron = run_sup(("sysd", "linger_allowed"), ALL)
+        check("boot: linger pornit de installer (loginctl) → systemd, fără sudo",
+              "R sup=systemd boot=ok" in text and "sudo" not in log and not cron, (text[-300:], log))
+        code, text, log, cron = run_sup(("sysd", "sudo_ok"), ALL)
+        check("boot: loginctl refuzat, sudo fără parolă merge → systemd",
+              "R sup=systemd boot=ok" in text and "sudo -n loginctl enable-linger wtfake" in log and not cron, (text[-300:], log))
+        code, text, log, cron = run_sup(("sysd",), ALL)
+        check("boot: fără linger şi fără root → cron (@reboot + watchdog), unit-ul vechi dezactivat, agentul pornit O dată",
+              code == 0 and "R sup=cron boot=ok" in text and "@reboot" in cron and "webterm-watchdog" in cron
+              and "disable --now webterm-agent.service" in log and "enable --now" not in log
+              and log.count("agent start") == 1 and "uses cron, not systemd" in text, (code, text[-400:], log, cron))
+        code, text, log, cron = run_sup(("sysd",), ("systemctl", "loginctl"))
+        check("boot: fără linger şi fără crontab → systemd, cu avertismentul şi comanda exactă",
+              "R sup=systemd boot=login" in text and "loginctl enable-linger wtfake" in text and "enable --now" in log,
+              (text[-400:], log))
+        code, text, log, cron = run_sup(("sysd", "cron_ro"), ALL)
+        check("boot: crontab nu se poate scrie → systemd fără linger; agentul NU e pornit de două ori",
+              "R sup=systemd boot=login" in text and "agent start" not in log and "enable --now" in log, (text[-400:], log))
+        code, text, log, cron = run_sup((), ())
+        check("boot: nici systemd, nici crontab → manual, cu avertisment, agentul pornit o dată",
+              code == 0 and "R sup= boot=manual" in text and "will NOT restart by itself" in text
+              and log.count("agent start") == 1, (code, text[-300:], log))
+        code, text, log, cron = run_sup((), ("crontab",))
+        check("boot: fără systemd, cu crontab → cron (ca înainte)",
+              "R sup=cron boot=ok" in text and "@reboot" in cron and "systemctl" not in log, (text[-300:], log))
+        # ── cazurile din revizuirea independentă (3.10.2) ──
+        mine = "0 3 * * * /usr/local/bin/backup.sh\n\n# comentariul meu\n"
+        old_ours = "@reboot '/old/py' '/home/x/.webterm/ptyd.py' start # webterm\n* * * * * '/old/py' '/x/ptyd.py' start # webterm-watchdog\n"
+        code, text, log, cron = run_sup(("sysd",), ALL, crontab0=mine + old_ours)
+        check("cron: liniile omului rămân (şi cea goală), ale noastre vechi nu se dublează",
+              "R sup=cron boot=ok" in text and cron.startswith(mine) and cron.count("# webterm\n") == 1
+              and cron.count("webterm-watchdog") == 1 and "/old/py" not in cron, (text[-200:], cron))
+        code, text, log, cron = run_sup(("sysd", "cron_unreadable"), ALL, crontab0=mine)
+        check("cron: crontab care NU se poate citi rămâne neatins (nu devine doar liniile noastre) → systemd",
+              cron == mine and "R sup=systemd boot=login" in text and "left untouched" in text
+              and "agent start" not in log, (text[-300:], cron, log))
+        code, text, log, cron = run_sup(("sysd", "linger"), ALL, crontab0=mine + old_ours)
+        check("systemd câştigă: liniile noastre de cron dispar, ale omului rămân",
+              "R sup=systemd boot=ok" in text and cron == mine, (text[-200:], cron))
+        code, text, log, cron = run_sup(("sysd", "linger", "enable_fails"), ALL)
+        check("linger pornit, dar `enable --now` refuzat → cron, agentul pornit o dată",
+              "R sup=cron boot=ok" in text and "@reboot" in cron and log.count("agent start") == 1, (text[-300:], log))
+        code, text, log, cron = run_sup(("sysd", "id_fails"), ALL)
+        check("`id -un` eşuat (UID fără nume): scriptul NU se opreşte şi nu crede că linger e pornit",
+              code == 0 and "R sup=cron boot=ok" in text and "enable-linger" not in log, (code, text[-300:], log))
+        if shutil.which("bash"):
+            code, text, log, cron = run_sup(("sysd",), ALL, shell="bash")
+            check("acelaşi bloc rulează şi sub bash (nu doar dash)",
+                  code == 0 and "R sup=cron boot=ok" in text and log.count("agent start") == 1, (code, text[-300:]))
+
+        # ── tmux instalat la cerere (3.10.2): doar ca root / sudo fără parolă, cu managerul hostului ──
+        tmux_block = script[script.index("# tmux: without it the agent falls back"):
+                            script.index("\nif ! path_ok \"$HOME/.webterm/ptyd.py\"")]
+        check("blocul tmux e în script şi poate fi refuzat", "WEBTERM_NO_TMUX_INSTALL" in tmux_block)
+
+        def run_tmux(state, tools, env=None, shell="sh"):
+            """Unelte false: `id -u` (root_uid → 0), sudo (sudo_ok), apt-get/dnf (pm_ok → apare tmux;
+            apt_needs_update → install merge abia după `update`)."""
+            bindir, st = tempfile.mkdtemp(), tempfile.mkdtemp()
+            os.symlink(shutil.which(shell), os.path.join(bindir, "sh"))
+            for real in ("touch", "env", "cat"):
+                os.symlink(shutil.which(real), os.path.join(bindir, real))
+            mk_tmux = 'printf "#!%s\\n" "$BIN/sh" > "$BIN/tmux"; chmod 755 "$BIN/tmux"' if False else \
+                      'echo "#!$BIN/sh" > "$BIN/tmux"; "$BIN/chmod" 755 "$BIN/tmux"'
+            os.symlink(shutil.which("chmod"), os.path.join(bindir, "chmod"))
+            fakes = {
+                "id": 'if [ "$1" = "-u" ]; then [ -e "$STATE/root_uid" ] && echo 0 || echo 1000; else echo wtfake; fi\n',
+                "sudo": 'echo "sudo $*" >> "$STATE/log"\n[ -e "$STATE/sudo_ok" ] || exit 1\n[ "$1" = "-n" ] && shift\n"$@"\n',
+                "timeout": 'echo "timeout $*" >> "$STATE/log"\nshift\n"$@"\n',
+                # un manager de pachete care CITEŞTE stdin (cum fac apt/dpkg/yum): dacă stdin-ul lui e
+                # scriptul, restul scriptului dispare
+                "apt-get": 'cat >/dev/null\necho "apt-get $*" >> "$STATE/log"\n'
+                           'case "$*" in *" update") touch "$STATE/updated"; exit 0;; esac\n'
+                           '[ -e "$STATE/pm_ok" ] || exit 100\n'
+                           '[ -e "$STATE/apt_needs_update" ] && [ ! -e "$STATE/updated" ] && exit 100\n' + mk_tmux + '\n',
+                "dnf": 'echo "dnf $*" >> "$STATE/log"\n[ -e "$STATE/pm_ok" ] || exit 1\n' + mk_tmux + '\n',
+                "true": 'exit 0\n',
+            }
+            for name in tuple(tools) + ("id", "true"):
+                fp = os.path.join(bindir, name)
+                with open(fp, "w") as f:
+                    f.write("#!%s\n%s" % (os.path.join(bindir, "sh"), fakes[name]))
+                os.chmod(fp, 0o755)
+            for flag in state:
+                open(os.path.join(st, flag), "w").close()
+            e = {"PATH": bindir, "HOME": st, "STATE": st, "BIN": bindir}
+            e.update(env or {})
+            # scriptul intră pe STDIN, ca la `curl … | sh` şi ca la instalarea prin SSH
+            pr = subprocess.run([os.path.join(bindir, "sh")], input=("set -eu\n" + tmux_block + "\necho DONE\n").encode(),
+                                env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+            log = open(os.path.join(st, "log")).read() if os.path.exists(os.path.join(st, "log")) else ""
+            return pr.returncode, pr.stdout.decode(), log, os.path.exists(os.path.join(bindir, "tmux"))
+
+        code, text, log, has = run_tmux(("root_uid", "pm_ok"), ("apt-get",))
+        check("tmux: root + apt → instalat, fără sudo",
+              code == 0 and has and "tmux: installed with apt-get" in text and "sudo" not in log
+              and "install -y tmux" in log and "DONE" in text, (code, text[-300:], log))
+        code, text, log, has = run_tmux(("root_uid", "pm_ok", "apt_needs_update"), ("apt-get",))
+        check("tmux: apt fără liste → `update`, apoi instalare; scriptul continuă după (stdin neatins)",
+              has and "Timeout=20 update" in log and "DONE" in text, (text[-300:], log))
+        code, text, log, has = run_tmux(("sudo_ok", "pm_ok"), ("sudo", "dnf"))
+        check("tmux: user cu sudo fără parolă + dnf → instalat prin `sudo -n`",
+              has and "tmux: installed with dnf" in text and "sudo -n dnf install -y tmux" in log, (text[-300:], log))
+        code, text, log, has = run_tmux(("sudo_ok", "pm_ok"), ("sudo", "timeout", "apt-get"))
+        check("tmux: cu `timeout` pe host, ordinea e `sudo -n timeout …` (altfel limita nu poate omorî procesul root)",
+              has and "sudo -n timeout 60 env DEBIAN_FRONTEND=noninteractive apt-get" in log and "DONE" in text, (text[-300:], log))
+        if shutil.which("bash"):
+            code, text, log, has = run_tmux(("root_uid", "pm_ok", "apt_needs_update"), ("timeout", "apt-get"), shell="bash")
+            check("tmux: acelaşi bloc şi sub bash, cu scriptul pe stdin",
+                  code == 0 and has and "DONE" in text and "apt-get -o DPkg::Lock::Timeout=20 update" in log, (code, text[-300:], log))
+        code, text, log, has = run_tmux(("pm_ok",), ("sudo", "apt-get"))
+        check("tmux: user fără root şi fără sudo → NU rulează managerul de pachete; avertisment clar, scriptul continuă",
+              code == 0 and not has and "apt-get" not in log and "cannot install packages" in text and "DONE" in text,
+              (code, text[-300:], log))
+        code, text, log, has = run_tmux(("root_uid",), ("apt-get",))
+        check("tmux: managerul de pachete eşuează → avertisment, scriptul continuă (instalarea agentului nu pică)",
+              code == 0 and not has and "apt-get could not install it" in text and "DONE" in text, (code, text[-300:]))
+        code, text, log, has = run_tmux(("root_uid",), ())
+        check("tmux: niciun manager de pachete cunoscut → avertisment, scriptul continuă",
+              code == 0 and "no known package manager" in text and "DONE" in text, (code, text[-300:]))
+        code, text, log, has = run_tmux(("root_uid", "pm_ok"), ("apt-get",), env={"WEBTERM_NO_TMUX_INSTALL": "1"})
+        check("tmux: WEBTERM_NO_TMUX_INSTALL=1 → nu instalează nimic",
+              code == 0 and not has and log == "" and "not installed: WEBTERM_NO_TMUX_INSTALL=1" in text, (text[-300:], log))
+        off = hostmodel.install_command("TOK", install_tmux=False)
+        check("comanda de instalare: bifa scoasă → variabila de refuz, la început; implicit lipseşte",
+              off.startswith("(export WEBTERM_NO_TMUX_INSTALL=1; U=") and "WEBTERM_NO_TMUX_INSTALL" not in hostmodel.install_command("TOK")
+              and "'" not in off, off[:80])
+
+        # ── rezumatul pentru instalarea prin SSH: din ce raportează AGENTUL, nu din ieşirea installerului ──
+        # (la conectarea agentului gateway-ul închide conexiunea SSH, deci ieşirea installerului se pierde)
+        check("scriptul nu mai tipăreşte o linie-maşină pe care nimeni n-o poate citi", "WT-RESULT" not in script)
+
+        def _fake_agent(backend, sup):
+            a = object.__new__(core.AgentConnection)
+            a.backend, a.diagnostics = backend, ({"supervision": sup} if sup else {})
+            return a
+        await db.execute("UPDATE hosts SET agent_user=? WHERE id=?", "stefanm", h["id"])
+        cases = [
+            ("pty", {"mode": "systemd", "linger": False, "boot": False}, {"boot": "login", "tmux": False, "agent_user": "stefanm"}),
+            ("tmux", {"mode": "cron", "linger": False, "boot": True}, {"boot": "ok", "tmux": True, "agent_user": "stefanm"}),
+            ("tmux", {"mode": "none", "linger": False, "boot": False}, {"boot": "manual", "tmux": True, "agent_user": "stefanm"}),
+        ]
+        for backend, sup, want in cases:
+            with patch.dict(core.sources, {h["id"]: _fake_agent(backend, sup)}):
+                got = await hosts_api._install_summary(h["id"])
+            check("rezumat din agent: %s / %s → %s" % (backend, sup["mode"], want["boot"]), got == want, str(got))
+        with patch.dict(core.sources, {h["id"]: _fake_agent(None, {"mode": "bogus", "boot": "da"})}), \
+                patch.object(asyncio, "sleep", _noop):
+            got = await hosts_api._install_summary(h["id"])
+        check("rezumat: agent vechi / diagnostic invalid → necunoscut, fără avertismente (şi fără să atârne)",
+              got["boot"] == "" and got["tmux"] is None, str(got))
+        got = await hosts_api._install_summary(h["id"])
+        check("rezumat: agentul a dispărut între timp → necunoscut", got["boot"] == "" and got["tmux"] is None, str(got))
+
     # ── digestul agentului în scriptul de instalare (F-11) ──────────────────
     # Capcana: `/agent/ptyd.py` NU serveşte fişierul din repo. Cu o cheie de flotă — pe care
     # gateway-ul şi-o generează singur, deci cazul obişnuit — `UPDATE_PUBKEY` e substituit.

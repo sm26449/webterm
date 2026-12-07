@@ -175,6 +175,7 @@ container's environment. `deploy.sh` moves any secret it still finds in `.env` i
 |---|---|
 | `WEBTERM_INSTANCE_ID` | overrides the per-machine id the agent derives from `/etc/machine-id` (the gateway fences each host token to that id) — set it on cloned VMs or containers that share a machine-id |
 | `WEBTERM_NO_SHELL_INTEGRATION` | `1` before the install one-liner: don't append the shell-integration line to `~/.bashrc` / `~/.zshrc` ([SHELL-INTEGRATION.md](SHELL-INTEGRATION.md)) |
+| `WEBTERM_NO_TMUX_INSTALL` | `export WEBTERM_NO_TMUX_INSTALL=1` on its own line before the install one-liner: don't install `tmux` when it is missing (the installer otherwise does, as root or through passwordless sudo, with the host's package manager) |
 | `WEBTERM_UPDATES_CHECK_SECS` | how often the agent counts pending OS updates (default 21600 = 6 h; `0` turns the badge off) |
 | `WEBTERM_PYTHON` | path to the interpreter the agent runs under (must be 3.6+); set it at install time when the host's own `python3` is too old. See [INSTALL.md → Supported hosts](INSTALL.md#supported-hosts) for the root-ownership rule |
 | `WEBTERM_PORTABLE_PYTHON` | `1` at install time: always use the downloaded portable Python, even when the host `python3` is new enough (equivalent to `sh -s -- --portable-python`) |

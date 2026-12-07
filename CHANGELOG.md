@@ -9,6 +9,40 @@ back.
 
 ## [Unreleased]
 
+### Added
+- **The installer installs tmux when it is missing.** A minimal Debian 13 has no tmux, and
+  without it sessions do not survive an agent restart or a network drop. The installer now adds
+  it with the host's package manager (apt, dnf, yum, zypper, apk, pacman) when it runs as root
+  or has passwordless sudo, and says what to run when it cannot. Opt out with the checkbox in
+  the **Install agent** dialog or `export WEBTERM_NO_TMUX_INSTALL=1` before the install command.
+
+### Security
+- **DOMPurify 3.5.1** (was 3.4.17), for two `SAFE_FOR_TEMPLATES` bypasses (GHSA-qm7q-q8h9-jg8q,
+  GHSA-hrxw-jjj6-2g2j). Neither EverShell nor the Monaco editor uses that option, so this was
+  not exploitable here; the weekly dependency scan was red until the bump. The built bundle was
+  checked to contain only 3.5.1.
+
+### Fixed
+- **An agent installed without root now starts again after a reboot.** The installer set up a
+  systemd user service, which starts only when that user logs in unless "linger" is on, and
+  turning linger on needs root. The installer printed a note about it, but an install over SSH
+  hid that note on success, so the host simply stayed offline after its next reboot. The
+  installer now tries to turn linger on (also through passwordless sudo) and, when it cannot,
+  uses cron, which needs neither. A service that starts only after a login is the last resort.
+- **A successful install over SSH now says what is still missing.** "No tmux, so sessions do not
+  survive an agent restart" and "starts only after a login" were printed by the installer and
+  never shown: the gateway closes the SSH connection as soon as the new agent connects, so the
+  installer's output is lost exactly when the install succeeds. The result now comes from what
+  the agent itself reports, in a dialog that stays open, with the command to run.
+- **System health → Enable no longer reports "turned on" when linger is missing.** It shows the
+  command to run as root, as the host page already did.
+- **The installer no longer runs two words of a comment as commands.** The systemd unit was
+  written through an unquoted here-document whose comment contained backticks, so the shell
+  executed `systemctl --user restart` and `process` during every install. Both failed without
+  effect, but the comment in the installed unit was left with holes.
+- **Error messages point at the right agent log.** Under systemd the agent logs to the journal
+  (`journalctl --user -u webterm-agent`); `~/.webterm/ptyd.log` exists only under cron.
+
 ## [3.10.1] — 2026-12-07 · agent (64)
 
 ### Fixed

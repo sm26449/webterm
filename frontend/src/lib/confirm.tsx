@@ -23,6 +23,8 @@ export type ConfirmOptions = {
   confirmLabel?: string
   cancelLabel?: string
   danger?: boolean          // acţiune distructivă: buton roşu, focusul iniţial pe Anulează
+  // o bifă în dialog: `onChange` primeşte fiecare schimbare, apelantul ţine valoarea
+  check?: { label: string; checked: boolean; onChange: (v: boolean) => void }
 }
 export type PromptOptions = {
   title: string
@@ -80,11 +82,13 @@ export function ConfirmProvider(props: { children: ReactNode }) {
       {props.children}
       {current?.kind === 'confirm' && (
         <ConfirmModal
+          key={current.o.title + '\n' + current.o.message}   /* dialog nou din coadă = stare nouă (bifa) */
           title={current.o.title}
           message={current.o.message}
           confirmLabel={current.o.confirmLabel}
           cancelLabel={current.o.cancelLabel}
           danger={current.o.danger}
+          check={current.o.check}
           onConfirm={() => finish(() => current.resolve(true))}
           onCancel={() => finish(() => current.resolve(false))}
         />

@@ -486,6 +486,12 @@ does not have. **Enable** tries anyway, without prompting. If it is refused, you
 command to run as root, and the row shows **Only after a login (no linger)**. The dedicated-user
 install command (`useradd … && loginctl enable-linger webterm`) already does this.
 
+**What the installer picks.** It first tries to turn linger on (directly, then with
+passwordless `sudo`). With linger on it uses systemd. If linger cannot be turned on and
+`crontab` exists, it uses cron instead, which starts at boot without root. Only when neither
+works does it leave a systemd service that starts after a login, and says so. After an install
+over SSH, the result message names what is still missing (tmux, start at boot).
+
 **Changing it from the UI.** On an online agent host (v57+), use the button on the row:
 
 - **Enable** sets up what the installer would. It uses systemd if a user service manager is

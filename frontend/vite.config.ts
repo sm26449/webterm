@@ -9,7 +9,7 @@ import { defineConfig, type Plugin } from 'vite'
 // (npm audit / Trivy erau verzi, editorul rula tot 3.4.15) — de aici redirecţionarea importului
 // spre pachetul `dompurify` pinuit în overrides. Fail closed: dacă monaco mută fişierul şi
 // redirecţionarea nu se mai aplică, build-ul PICĂ, nu livrează tăcut copia veche. Când o versiune
-// monaco aduce DOMPurify >= 3.4.17, scoateţi plugin-ul şi intrarea din overrides împreună.
+// monaco aduce DOMPurify >= 3.5.1 (pinul de acum; 3.5.0 repară GHSA-qm7q-q8h9-jg8q), scoateţi plugin-ul şi intrarea din overrides împreună.
 // Aceleaşi două teste în ambele plugin-uri (rollup pentru build, esbuild pentru dev).
 const MONACO_IMPORTER = /[\\/]monaco-editor[\\/]/
 const VENDORED_DOMPURIFY = /(^|\/)dompurify\/dompurify\.js$/

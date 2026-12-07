@@ -48,7 +48,10 @@ export function dialogNavTarget(count: number, current: number, nav: Nav): numbe
 export function navigateDialogButtons(e: KeyboardEvent, dialog: HTMLElement): boolean {
   const nav = dialogNavKey(e)
   if (!nav) return false
-  const buttons = Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled])'))
+  // şi bifa unui dialog (ConfirmModal `check`): altfel Tab-ul, prins aici, n-ar ajunge niciodată la
+  // ea — din tastatură opţiunea ar rămâne mereu pe valoarea implicită (review 3.10.2)
+  const buttons = Array.from(dialog.querySelectorAll<HTMLElement>(
+    'button:not([disabled]), input[type="checkbox"]:not([disabled])'))
   if (buttons.length === 0) {
     if (e.key !== 'Tab') return false
     e.preventDefault()

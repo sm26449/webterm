@@ -508,13 +508,16 @@ server, **as the user you want to work as** (the agent's user = the sessions'
 shell). (Onboarding many machines at once? Use a **group enrollment token** instead — create one
 from **+ host → "Many machines"**: a single reusable one-liner, each machine self-registers as its
 own host. See [Bulk enrollment](FLEET.md#bulk-enrollment).) The script downloads the agent into `~/.webterm/`, starts it and sets up
-automatic restart (systemd `--user` with Restart=always, otherwise cron `@reboot`
-+ watchdog). It also **appends one line to `~/.bashrc` and `~/.zshrc`** so shell integration
+automatic restart (systemd `--user` with Restart=always when it will start at boot, otherwise
+cron `@reboot` + watchdog; see [Starting at boot](HOSTS.md#starting-at-boot)). It also **appends one line to `~/.bashrc` and `~/.zshrc`** so shell integration
 (OSC 133) works — the commands panel, per-command exit codes and `cd` tracking depend on it.
 Set `WEBTERM_NO_SHELL_INTEGRATION=1` before running the command to skip that; everything else
 works without it. Requires **Python ≥ 3.6** — a host whose `python3` is missing or older gets a
 portable Python automatically (see [Supported hosts](#supported-hosts)); **`tmux` is what makes
 sessions persistent** — without it the agent runs on a plain PTY and sessions die with it.
+When `tmux` is missing, the installer installs it with the host's package manager if it runs as
+root or has passwordless sudo (`export WEBTERM_NO_TMUX_INSTALL=1` on its own line before the command skips that; the
+**Install agent** dialog has the same choice as a checkbox). Otherwise it says what to run.
 On-server diagnostics: `python3 ~/.webterm/ptyd.py info`.
 
 ### Supported hosts

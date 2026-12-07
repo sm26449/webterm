@@ -757,8 +757,14 @@ async def set_crown_jewel(host_id: int, body: CrownJewelIn, request: Request,
     return {"ok": True, "crown_jewel": want, "changed": True, "exposure": exposure}
 
 
+class ProvisionIn(BaseModel):
+    # bifa „instalează tmux dacă lipseşte" din dialogul de instalare prin SSH (implicit: da)
+    install_tmux: bool = True
+
+
 @router.post("/api/hosts/{host_id}/provision")
-async def provision_agent(host_id: int, request: Request, user=Depends(authz.perm('host.admin', host='host_id'))):
+async def provision_agent(host_id: int, request: Request, user=Depends(authz.perm('host.admin', host='host_id')),
+                          body: Optional[ProvisionIn] = None):
     """Instalează agentul pe un host SSH: se conectează prin SSH, rulează
     installer-ul, AȘTEAPTĂ ca agentul să se conecteze (test), apoi trece host-ul
     în mod agent și șterge credențialele dacă politica e `ephemeral`."""
@@ -780,7 +786,9 @@ async def provision_agent(host_id: int, request: Request, user=Depends(authz.per
     await db.execute("UPDATE hosts SET enroll_token=?, enroll_expires=?, instance_id=NULL WHERE id=?",
                      enroll, time.time() + 3600, host_id)
     try:
-        result = await asyncio.wait_for(src._conn.run(hostmodel.install_command(enroll), check=False), 150)
+        # 240 s: installerul poate instala tmux (cel mult 60 s per comandă de pachete, trei la apt)
+        cmd = hostmodel.install_command(enroll, install_tmux=body.install_tmux if body else True)
+        result = await asyncio.wait_for(src._conn.run(cmd, check=False), 240)
     except Exception as e:
         log.warning("install over SSH failed on host %s: %s: %s", host_id, type(e).__name__, e)
         raise ApiError(502, "provision.installFailed", f"{type(e).__name__}: {e}")
@@ -808,7 +816,37 @@ async def provision_agent(host_id: int, request: Request, user=Depends(authz.per
             "UPDATE hosts SET credential_encrypted=NULL, credential_policy='stored' WHERE id=?",
             host_id)
         await _drop_ssh_credential_in_memory(host_id)   # vezi helperul: DB-ul singur nu ajunge
-    return {"ok": True, "credentials_deleted": delete_creds}
+    return {"ok": True, "credentials_deleted": delete_creds, **(await _install_summary(host_id))}
+
+
+async def _install_summary(host_id: int) -> dict:
+    """{"boot": "ok"|"login"|"manual"|"", "tmux": True|False|None, "agent_user": str}: ce spune
+    AGENTUL proaspăt conectat despre pornirea la boot şi despre tmux, pentru mesajul de succes.
+
+    La o instalare prin SSH reuşită omul nu vedea avertismentele installerului („fără tmux",
+    „porneşte abia după un login"): hostul rămânea offline după primul reboot (Debian 13,
+    2026-12-07). Sursa NU e ieşirea installerului: când agentul se conectează, `register_agent`
+    închide conexiunea SSH a hostului, deci `run()` se întoarce cu ieşirea goală (verificat pe un
+    host real) — iar textul de pe host ar fi oricum nedemn de încredere. Agentul raportează
+    backend-ul la conectare şi supravegherea în primul diagnostic; aşteptăm puţin după el.
+    Câmp gol / None = necunoscut (agent vechi, diagnostic întârziat) → fără avertisment."""
+    conn, sup = None, None
+    for _ in range(20):                     # cel mult ~10 s: diagnosticul vine în primele secunde
+        conn = core.sources.get(host_id)
+        if not isinstance(conn, core.AgentConnection):
+            break
+        sup = core.supervision_summary(getattr(conn, "diagnostics", None))
+        if sup and conn.backend:
+            break
+        await asyncio.sleep(0.5)
+    backend = getattr(conn, "backend", None)
+    boot = ""
+    if sup:
+        boot = ("ok" if sup["boot"] else
+                "login" if sup["mode"] == "systemd" and not sup["linger"] else "manual")
+    row = await db.fetchone("SELECT agent_user FROM hosts WHERE id=?", host_id)
+    return {"boot": boot, "tmux": {"tmux": True, "pty": False}.get(backend),
+            "agent_user": core.clip((row["agent_user"] if row else "") or "", 64)}
 
 
 async def _drop_ssh_credential_in_memory(host_id: int) -> bool:

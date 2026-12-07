@@ -328,7 +328,8 @@ def host_online(row) -> bool:
 AGENT_USER = "webterm"          # userul dedicat propus în varianta cu privilegii minime
 
 
-def install_command(enroll_token: str, password: str = "", group: bool = False) -> str:
+def install_command(enroll_token: str, password: str = "", group: bool = False,
+                    install_tmux: bool = True) -> str:
     """The install one-liner for one host (`/install/<token>.sh`) or, with `group=True`, for a
     group enrolment token (`/install/group/<token>.sh`: run it on N machines, the gateway
     creates one host per run). One builder for both, so a fix (the wget fallback below was
@@ -356,7 +357,10 @@ def install_command(enroll_token: str, password: str = "", group: bool = False) 
               "[r.add_header(*[x.strip() for x in h.partition(chr(58))[::2]]) for h in a[2:]];"
               "sys.stdout.buffer.write(u.urlopen(r,timeout=60).read())")
     ph = ' "X-Enroll-Pass: %s"' % password if password else ""
-    return ('(U="%s"; if command -v curl >/dev/null 2>&1; then S=$(curl %s%s "$U");'
+    # installerul instalează tmux când lipseşte şi poate (root / sudo fără parolă); refuzul
+    # operatorului (bifa din „Install agent") călătoreşte ca variabilă de mediu a scriptului
+    opt = "" if install_tmux else "export WEBTERM_NO_TMUX_INSTALL=1; "
+    return ('(' + opt + 'U="%s"; if command -v curl >/dev/null 2>&1; then S=$(curl %s%s "$U");'
             ' elif command -v wget >/dev/null 2>&1; then S=$(wget -qO-%s%s "$U");'
             ' elif command -v python3 >/dev/null 2>&1; then S=$(python3 -c "%s" "$U"%s);'
             ' else echo "ERROR: this server has none of curl, wget or python3, so the installer cannot'

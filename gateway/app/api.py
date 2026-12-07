@@ -5712,7 +5712,66 @@ fi
 # compromise of the gateway or of your account then owns the machine. Prefer a dedicated user
 # (`useradd -m webterm && su - webterm`), with sudo only where you genuinely need it.
 [ "$(id -u)" = 0 ] && echo "WARNING: you are installing the agent as ROOT — it will have root on this host. Prefer a dedicated user."
-command -v tmux >/dev/null 2>&1 || echo "WARNING: tmux is missing — sessions will not survive an agent restart. Install it (apt install tmux / yum install tmux)."
+# tmux: without it the agent falls back to a plain pseudo-terminal and sessions die with every
+# agent restart or network drop. A minimal Debian 13 has no tmux, and the warning printed here
+# was not seen after an install over SSH (2026-12-07). So we install it when we can: as root, or
+# through passwordless sudo, with the host's own package manager. Never a prompt, never a
+# password; refuse with `export WEBTERM_NO_TMUX_INSTALL=1` before the install command.
+if ! command -v tmux >/dev/null 2>&1; then
+  if [ "${{WEBTERM_NO_TMUX_INSTALL:-0}}" = "1" ]; then
+    echo "WARNING: tmux is missing (not installed: WEBTERM_NO_TMUX_INSTALL=1) — sessions will not survive an agent restart."
+  else
+    AS_ROOT=""
+    if [ "$(id -u)" = 0 ]; then
+      AS_ROOT="root"
+    elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+      AS_ROOT="sudo"
+    fi
+    if [ -z "$AS_ROOT" ]; then
+      echo "WARNING: tmux is missing and this user cannot install packages (not root, no passwordless sudo) —"
+      echo "         sessions will not survive an agent restart. As root: apt install tmux / dnf install tmux, then restart the agent."
+    else
+      # Rulează comanda ca root, fără ieşire, cel mult 60 s (un manager de pachete blocat nu ţine
+      # instalarea pe loc; apt face cel mult trei apeluri = 180 s, sub cele 240 s ale gateway-ului).
+      #  · `</dev/null`: scriptul ÎNSUŞI e stdin-ul shell-ului (`… | sh`); un apt/dpkg/dnf care
+      #    citeşte stdin ar înghiţi restul scriptului — tmux instalat, agentul nu, cod de ieşire 0.
+      #  · `sudo -n timeout …`, nu invers: `timeout` pornit ca user nu poate omorî un proces
+      #    devenit root (EPERM), deci limita n-ar ţine tocmai pe calea cu sudo.
+      pkg() {{
+        if command -v timeout >/dev/null 2>&1; then set -- timeout 60 "$@"; fi
+        if [ "$AS_ROOT" = "sudo" ]; then set -- sudo -n "$@"; fi
+        "$@" </dev/null >/dev/null 2>&1
+      }}
+      PM=""
+      if command -v apt-get >/dev/null 2>&1; then
+        PM="apt-get"
+        # pe un sistem proaspăt listele de pachete lipsesc: încă o încercare după `update`
+        # DPkg::Lock::Timeout: un alt apt în lucru (unattended-upgrades) e aşteptat puţin, nu la nesfârşit
+        pkg env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=20 install -y tmux || {{
+          pkg apt-get -o DPkg::Lock::Timeout=20 update
+          pkg env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=20 install -y tmux; }} || true
+      elif command -v dnf >/dev/null 2>&1; then
+        PM="dnf"; pkg dnf install -y tmux || true
+      elif command -v yum >/dev/null 2>&1; then
+        PM="yum"; pkg yum install -y tmux || true
+      elif command -v zypper >/dev/null 2>&1; then
+        PM="zypper"; pkg zypper --non-interactive install tmux || true
+      elif command -v apk >/dev/null 2>&1; then
+        PM="apk"; pkg apk add tmux || true
+      elif command -v pacman >/dev/null 2>&1; then
+        PM="pacman"; pkg pacman -S --noconfirm --needed tmux || true
+      fi
+      if command -v tmux >/dev/null 2>&1; then
+        echo "tmux: installed with $PM (sessions survive an agent restart)."
+      elif [ -n "$PM" ]; then
+        echo "WARNING: tmux is missing and $PM could not install it (package manager busy, no network, or no such package) —"
+        echo "         sessions will not survive an agent restart. Install tmux by hand, then restart the agent."
+      else
+        echo "WARNING: tmux is missing and no known package manager was found — sessions will not survive an agent restart."
+      fi
+    fi
+  fi
+fi
 
 if ! path_ok "$HOME/.webterm/ptyd.py"; then
   echo "ERROR: the home folder $HOME has characters that cannot be written safely into the service"
@@ -5882,10 +5941,37 @@ else
   echo "WARNING: shell integration was not installed (download or hash check failed) — you can enable it from the UI, inside a session."
 fi
 
-# Supervision: restart on kill AND on reboot. We prefer systemd --user
-# (Restart=always), altfel cron @reboot + watchdog la fiecare minut.
+# Supervision: restart on kill AND on reboot. We prefer systemd --user (Restart=always), but
+# ONLY when it really starts at boot: without linger, systemd starts a user's services at that
+# user's first LOGIN, so after a reboot the host stayed offline until somebody logged in over
+# SSH (Debian 13, 2026-12-07: the note below was printed, nobody saw it). So: try to turn
+# linger on (directly, then with passwordless sudo); if that fails, use cron @reboot + a
+# watchdog every minute, which needs neither root nor linger; systemd without linger is the
+# last resort, with the exact command to run.
 SUP=""
+BOOT="manual"
+# `|| true`: sub `set -e` o atribuire goală dintr-un `id` eşuat (UID fără nume în passwd) ar opri
+# scriptul AICI, după ce agentul vechi a fost oprit — fără agent şi fără supraveghere (review 3.10.2)
+U="$(id -un 2>/dev/null || true)"
+HAVE_SYSD=0
 if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+  HAVE_SYSD=1
+fi
+linger_on() {{
+  # fără nume: `/var/lib/systemd/linger/` există ca director şi ar citi „linger pornit"
+  [ -n "$U" ] || return 1
+  [ -e "/var/lib/systemd/linger/$U" ] || loginctl show-user "$U" -p Linger 2>/dev/null | grep -q '=yes'
+}}
+LINGER=0
+if [ "$HAVE_SYSD" = 1 ] && [ -n "$U" ]; then
+  linger_on || loginctl enable-linger "$U" >/dev/null 2>&1 || true
+  if ! linger_on && command -v sudo >/dev/null 2>&1; then
+    sudo -n loginctl enable-linger "$U" >/dev/null 2>&1 || true
+  fi
+  if linger_on; then LINGER=1; fi
+fi
+
+sup_systemd() {{
   mkdir -p "$HOME/.config/systemd/user"
   # Întărire OPŢIONALĂ (NU implicit): WEBTERM_AGENT_HARDENED=1 la instalare adaugă
   # NoNewPrivileges=true în unit. ATENŢIE: asta blochează escaladarea prin binare setuid, deci
@@ -5914,7 +6000,7 @@ RestartSec=3
 # KillMode=process: the tmux server that HOLDS the sessions is started by a child of the agent,
 # so it lives in this unit's cgroup. The default (control-group) would kill it on every
 # stop/restart/watchdog kill of the agent — i.e. every session on the host would die on an
-# agent crash or a `systemctl --user restart`. With `process` systemd stops only the agent;
+# agent crash or a restart of this unit. With KillMode=process systemd stops only the agent;
 # tmux keeps running and the restarted agent re-adopts the sessions.
 KillMode=process
 # Watchdog: if the agent's event loop blocks and stops sending WATCHDOG=1 within this
@@ -5936,25 +6022,78 @@ UNIT
   systemctl --user daemon-reload
   if systemctl --user enable --now webterm-agent.service >/dev/null 2>&1; then
     SUP="systemd"
-    if ! loginctl enable-linger "$(id -un)" >/dev/null 2>&1; then
-      echo "NOTE: so the agent starts after a reboot even with nobody logged in, run once: sudo loginctl enable-linger $(id -un)"
+  fi
+}}
+
+sup_cron() {{
+  # Un singur mecanism: un unit rămas activ de la o instalare mai veche ar porni a doua instanţă
+  # la login, care dă peste lock, iese 0, iar Restart=always o reporneşte la 3 s la nesfârşit.
+  # Crontab-ul existent se citeşte ÎNTÂI, ca în agent (`_crontab_read`): „no crontab for X" e un
+  # crontab gol; orice altă eroare = nu l-am putut citi, deci NU scriem (altfel crontab-ul omului
+  # ar deveni doar cele două linii ale noastre). Conta rar cât cron era doar rezerva hosturilor
+  # fără systemd; acum e calea obişnuită pentru un user fără linger (review 3.10.2).
+  if ! CUR=$(crontab -l 2>/dev/null); then
+    if LC_ALL=C crontab -l 2>&1 | grep -qi 'no crontab'; then
+      CUR=""
+    else
+      echo "NOTE: the crontab of $U could not be read, so it was left untouched (no cron entry for the agent)."
+      return 0
     fi
   fi
-fi
-
-if [ -z "$SUP" ] && command -v crontab >/dev/null 2>&1; then
+  if [ "$HAVE_SYSD" = 1 ]; then
+    systemctl --user disable --now webterm-agent.service >/dev/null 2>&1 || true
+  fi
+  # fără bus de user (`sudo su - user`) `disable` nu ajunge la manager: scoatem direct symlink-ul,
+  # altfel unit-ul vechi porneşte la următorul login peste agentul pornit de cron (bucla de mai sus)
+  rm -f "$HOME/.config/systemd/user/default.target.wants/webterm-agent.service" 2>/dev/null || true
   # @reboot starts it at boot; the watchdog restarts it if the process dies
   # (aceleaşi linii şi în agent: agent/ptyd.py `_cron_lines`, pentru comutarea din UI)
-  ( crontab -l 2>/dev/null | grep -v 'webterm/ptyd.py' | grep -v 'webterm-watchdog' ; \
-    echo "@reboot '$PY' '$AGENT' start # webterm" ; \
-    echo "* * * * * '$PY' '$AGENT' start # webterm-watchdog" ) | crontab - && SUP="cron"
-  "$PY" "$AGENT" start
+  if ( if [ -n "$CUR" ]; then printf '%s\n' "$CUR" | grep -v 'webterm/ptyd.py' | grep -v 'webterm-watchdog' || true; fi ; \
+       echo "@reboot '$PY' '$AGENT' start # webterm" ; \
+       echo "* * * * * '$PY' '$AGENT' start # webterm-watchdog" ) | crontab - ; then
+    SUP="cron"
+    # pornim ACUM doar dacă cron chiar a fost scris: altfel ramura următoare (systemd fără
+    # linger) ar porni cu `enable --now` o a doua instanţă peste asta (bucla de mai sus)
+    "$PY" "$AGENT" start
+  fi
+}}
+
+if [ "$HAVE_SYSD" = 1 ] && [ "$LINGER" = 1 ]; then
+  sup_systemd
+fi
+if [ -z "$SUP" ] && command -v crontab >/dev/null 2>&1; then
+  sup_cron
+  if [ "$SUP" = "cron" ] && [ "$HAVE_SYSD" = 1 ] && [ "$LINGER" = 0 ]; then
+    echo "NOTE: start at boot uses cron, not systemd: systemd would start the agent only after $U logs in"
+    echo "      (linger is off and could not be turned on without root)."
+  fi
+fi
+if [ -z "$SUP" ] && [ "$HAVE_SYSD" = 1 ]; then
+  sup_systemd
+fi
+if [ "$SUP" = "cron" ]; then
+  BOOT="ok"
+elif [ "$SUP" = "systemd" ]; then
+  if linger_on; then
+    BOOT="ok"
+  else
+    BOOT="login"
+    echo "WARNING: after a reboot the agent starts only once $U logs in. To start it at boot,"
+    echo "         run once as root on this host: loginctl enable-linger $U"
+  fi
 fi
 
 if [ -z "$SUP" ]; then
   echo "WARNING: neither systemd --user nor crontab is available — the agent will NOT restart by itself."
   echo "         Start it by hand when needed: $PY $AGENT start"
   "$PY" "$AGENT" start
+fi
+
+# Sub systemd agentul scrie în jurnal, nu în ptyd.log (fişierul nici nu există acolo)
+if [ "$SUP" = "systemd" ]; then
+  LOGHINT="journalctl --user -u webterm-agent"
+else
+  LOGHINT="$HOME/.webterm/ptyd.log"
 fi
 
 sleep 1
@@ -5966,8 +6105,10 @@ if "$PY" "$AGENT" status >/dev/null 2>&1; then
   echo " User:          $(id -un)   (the shell sessions run as)"
   echo " Agent:         $AGENT"
   echo " Config:        $HOME/.webterm/agent.json"
-  echo " Log:           $HOME/.webterm/ptyd.log"
-  if [ -n "$SUP" ]; then
+  echo " Log:           $LOGHINT"
+  if [ "$BOOT" = "login" ]; then
+    echo " Supervision:   $SUP (restarts on kill; after a reboot only once $U logs in — see the warning above)"
+  elif [ -n "$SUP" ]; then
     echo " Supervision:   $SUP (restarts on kill and on reboot)"
   else
     echo " Supervision:   manual (no automatic restart — see the warning above)"
@@ -5993,7 +6134,7 @@ if "$PY" "$AGENT" status >/dev/null 2>&1; then
   echo " in the Files panel (navigate or type the path you want before uploading)."
   echo "────────────────────────────────────────────────────────"
 else
-  echo "ERROR: the agent did not start; see $HOME/.webterm/ptyd.log"
+  echo "ERROR: the agent did not start; see $LOGHINT"
   exit 1
 fi
 """
