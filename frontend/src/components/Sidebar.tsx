@@ -426,6 +426,8 @@ export default function Sidebar(props: {
         r.tmux === false ? t('sidebar.provisionNoTmux') : '',
         r.boot === 'login' ? t('sidebar.provisionBootLogin', { user: who }) : '',
         r.boot === 'manual' ? t('sidebar.provisionBootManual') : '',
+        // agentul n-a apucat să raporteze: nu ştim, deci nu spunem „totul e în regulă"
+        !r.boot || r.tmux == null ? t('sidebar.provisionUnknown') : '',
       ].filter(Boolean)
       const done = t('sidebar.provisionDoneBody') + (r.credentials_deleted ? ' ' + t('sidebar.provisionCredsRemoved').trim() : '')
       if (warns.length) {

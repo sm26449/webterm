@@ -558,7 +558,7 @@ const en: Lang = {
     'sidebar.alertsMuteAria': "Mute offline alerts for {name}",
     'sidebar.alertsUnmuteAria': "Unmute offline alerts for {name}",
     'sidebar.promptRenameGroup': "Rename the group “{folder}”:",
-    'sidebar.confirmProvision': "Install the agent on “{name}” over SSH?\nThe gateway connects, runs the installer and waits for the agent (~30s).",
+    'sidebar.confirmProvision': "Install the agent on “{name}” over SSH?\nThe gateway connects, runs the installer and waits for the agent (usually under a minute; a few minutes when tmux has to be installed).\nWith passwordless sudo on the host, the installer also turns on linger for the SSH user, so the agent starts at boot.",
     // Dialoguri proprii (useConfirm/promptText) în loc de confirm()/prompt() native: titlu scurt
     // + verb pe butonul de confirmare; mesajul rămâne cheia `confirm*` de mai sus, care numeşte obiectul.
     'sidebar.dlgDelete': "Delete",
@@ -579,7 +579,8 @@ const en: Lang = {
     'sidebar.provisionInstallTmux': "Install tmux if it is missing (works as root or with passwordless sudo on the host)",
     'sidebar.provisionNoTmux': "tmux is not installed on the host: sessions will not survive an agent restart or a network drop. Install tmux (apt install tmux / dnf install tmux), then restart the agent.",
     'sidebar.provisionBootLogin': "After a reboot the agent starts only once {user} logs in. To start it at boot, run once as root on the host: loginctl enable-linger {user}",
-    'sidebar.provisionBootManual': "The agent will not start again by itself after a reboot: the host has neither systemd --user nor crontab. Install cron, then use Enable under “Starts at boot”.",
+    'sidebar.provisionBootManual': "The agent will not start again by itself after a reboot: the host has no working systemd --user or cron for this user. Install or start cron, then use Enable under “Starts at boot”.",
+    'sidebar.provisionUnknown': "The agent connected, but has not yet reported how it starts at boot or whether tmux is present. Check “Starts at boot” in the host overview in a minute.",
     'sidebar.stateOnline': "online",
     'sidebar.stateOffline': "offline",
     'sidebar.clearSearch': "Clear the search",
@@ -4153,6 +4154,7 @@ const en: Lang = {
     'health.enableAutostart': "Turn on “starts at boot”",
     'health.updateSent': "Update sent. The agent restarts; sessions survive.",
     'health.autostartOn': "Turned on. It takes effect at the next reboot.",
+    'health.autostartUnconfirmed': "The request was sent, but the agent did not confirm that it will start at boot. Check “Starts at boot” in the host overview.",
     'health.autostartLinger': "Enabled, but systemd starts the agent only once its user logs in. To start it at boot, run once as root on the host: loginctl enable-linger <agent user>",
     'health.mute': "Mute…",
     'health.mutedShort': "Muted…",

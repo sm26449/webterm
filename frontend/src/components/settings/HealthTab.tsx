@@ -154,7 +154,9 @@ export default function HealthTab(props: { onJump?: (cat: string, section?: stri
         // agentul nu-şi poate activa singur linger fără root — spunem comanda, ca în Host overview
         const s2 = r.supervision
         if (s2 && !s2.boot && s2.mode === 'systemd' && !s2.linger) setErr(t('health.autostartLinger'))
-        else setMsg(t('health.autostartOn'))
+        // „Pornit" doar când agentul chiar confirmă; fără raport sau cu boot=false nu afirmăm nimic
+        else if (s2 && s2.boot === true) setMsg(t('health.autostartOn'))
+        else setErr(t('health.autostartUnconfirmed'))
       }
     } catch (e) { setErr(errText(e, t)) } finally { setHostBusy(0) }
   }

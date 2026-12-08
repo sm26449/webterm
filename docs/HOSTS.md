@@ -492,6 +492,15 @@ passwordless `sudo`). With linger on it uses systemd. If linger cannot be turned
 works does it leave a systemd service that starts after a login, and says so. After an install
 over SSH, the result message names what is still missing (tmux, start at boot).
 
+Three limits worth knowing. The installer checks that a cron daemon is running before it relies
+on cron; when none is, it prefers the systemd service (even without linger) and warns. It cannot
+tell a cron that is running now but disabled at boot, and the **Starts at boot** row reads the
+crontab entries, not the daemon. When it switches mechanism it removes only its own two crontab
+lines (`… ~/.webterm/ptyd.py start # webterm` and `# webterm-watchdog`), and only once the new
+mechanism is in place. A reinstall replaces `~/.webterm/ptyd.py`, the agent's config
+and the service file of that user: an install command from another gateway moves the host to
+that gateway.
+
 **Changing it from the UI.** On an online agent host (v57+), use the button on the row:
 
 - **Enable** sets up what the installer would. It uses systemd if a user service manager is

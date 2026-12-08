@@ -785,25 +785,37 @@ async def provision_agent(host_id: int, request: Request, user=Depends(authz.per
     # revendică linkul (api.install_script)
     await db.execute("UPDATE hosts SET enroll_token=?, enroll_expires=?, instance_id=NULL WHERE id=?",
                      enroll, time.time() + 3600, host_id)
+    result = None
     try:
-        # 240 s: installerul poate instala tmux (cel mult 60 s per comandă de pachete, trei la apt)
+        # 240 s: installerul poate instala tmux (cel mult 70 s per comandă de pachete, trei la apt)
         cmd = hostmodel.install_command(enroll, install_tmux=body.install_tmux if body else True)
         result = await asyncio.wait_for(src._conn.run(cmd, check=False), 240)
     except Exception as e:
-        log.warning("install over SSH failed on host %s: %s: %s", host_id, type(e).__name__, e)
-        raise ApiError(502, "provision.installFailed", f"{type(e).__name__}: {e}")
-    out = ((result.stdout or "") + (result.stderr or ""))[-1200:]
+        # Când agentul se conectează, `register_agent` închide conexiunea SSH a hostului: `run()`
+        # poate arunca „connection lost" tocmai pentru că instalarea A REUŞIT. Înainte de a spune
+        # „a eşuat", ne uităm dacă agentul e aici (review 3.10.2). Un timeout rămâne eşec.
+        connected_anyway = False
+        if not isinstance(e, asyncio.TimeoutError):
+            for _ in range(10):
+                if await _enrolled_agent_connected(host_id):
+                    connected_anyway = True
+                    break
+                await asyncio.sleep(0.5)
+        if not connected_anyway:
+            log.warning("install over SSH failed on host %s: %s: %s", host_id, type(e).__name__, e)
+            raise ApiError(502, "provision.installFailed", core.clip(f"{type(e).__name__}: {e}", 1200))
+    out = (((result.stdout or "") + (result.stderr or ""))[-1200:]) if result is not None else ""
     # Installerul spune singur ce lipseşte (curl/wget/python3, interpretor nepotrivit…) şi iese
     # cu cod nenul. Fără verificarea asta aşteptam 40 s un agent care nu avea cum să vină şi
     # arătam „nu s-a conectat la timp" în loc de motivul real.
-    if result.exit_status:
+    if result is not None and result.exit_status:
         raise ApiError(502, "provision.installFailed",
                        out.strip() or "the installer exited with status %s" % result.exit_status)
     # 3) TEST: așteaptă agentul să sune acasă (dovada că merge)
-    connected = False
-    for _ in range(40):
+    connected = await _enrolled_agent_connected(host_id)
+    for _ in range(0 if connected else 40):
         await asyncio.sleep(1)
-        if isinstance(core.sources.get(host_id), core.AgentConnection):
+        if await _enrolled_agent_connected(host_id):
             connected = True
             break
     if not connected:
@@ -817,6 +829,20 @@ async def provision_agent(host_id: int, request: Request, user=Depends(authz.per
             host_id)
         await _drop_ssh_credential_in_memory(host_id)   # vezi helperul: DB-ul singur nu ajunge
     return {"ok": True, "credentials_deleted": delete_creds, **(await _install_summary(host_id))}
+
+
+async def _enrolled_agent_connected(host_id: int) -> bool:
+    """Un agent e conectat ŞI linkul de enrolare al acestei instalări a fost revendicat.
+
+    Doar „e conectat un agent" nu dovedeşte instalarea: un agent rămas de la o enrolare mai veche a
+    hostului (trecut între timp înapoi pe SSH) se poate reconecta cu tokenul vechi, iar asta
+    închide conexiunea SSH în mijlocul instalării. Installerul revendică linkul când îşi aduce
+    scriptul (`api.install_script`: enroll_token → NULL şi tokenul permanent se roteşte), deci un
+    link nerevendicat = installerul n-a rulat, orice ar fi conectat (review 3.10.3)."""
+    if not isinstance(core.sources.get(host_id), core.AgentConnection):
+        return False
+    row = await db.fetchone("SELECT enroll_token FROM hosts WHERE id=?", host_id)
+    return bool(row) and not row["enroll_token"]
 
 
 async def _install_summary(host_id: int) -> dict:
@@ -839,6 +865,9 @@ async def _install_summary(host_id: int) -> dict:
         if sup and conn.backend:
             break
         await asyncio.sleep(0.5)
+    # agentul a dispărut (sau a fost înlocuit) cât am aşteptat: ce citisem nu mai descrie hostul
+    if not isinstance(conn, core.AgentConnection) or core.sources.get(host_id) is not conn:
+        conn, sup = None, None
     backend = getattr(conn, "backend", None)
     boot = ""
     if sup:

@@ -9,6 +9,43 @@ back.
 
 ## [Unreleased]
 
+### Fixed
+- **Reinstalling the agent no longer deletes cron jobs that are not its own.** The installer
+  removed every crontab line that contained `webterm/ptyd.py` or `webterm-watchdog` anywhere, so
+  a job of yours that only mentioned one of them was deleted too. It now removes exactly the two
+  lines it (or the agent) wrote and leaves every other line alone. Found by an independent
+  review of 3.10.2.
+- **A failing `systemctl --user daemon-reload` no longer leaves the host with no restart
+  mechanism.** When moving from cron to systemd the installer removed the cron watchdog first and
+  then stopped at the failed reload, with the agent stopped. The old cron lines are now removed
+  only after systemd has really started the agent; any failure falls back to cron, and the
+  installer says when old cron lines could not be removed.
+- **First install on Alpine (BusyBox) uses cron again.** BusyBox answers "can't open: No such
+  file or directory" for a user without a crontab; the installer took that for an unreadable
+  crontab and left the agent without supervision.
+- **Cron entries are not called "starts at boot" when no cron daemon is running.** With systemd
+  available the installer then uses the systemd user service instead; without it, it writes the
+  entries and says that cron has to be started. A cron that is merely disabled at boot cannot be
+  detected, and the host page and the result of an install over SSH still read the entries, not
+  the daemon.
+- **The dedicated-user install command works again.** Since 3.10.1 it downloaded nothing and
+  stopped with "the installer could not be downloaded": `sudo -i` let the login shell expand the
+  command's own variables before they were set. It now runs `sudo -u webterm -H sh -c …`.
+- **An empty `HOME` is refused.** The agent would have been installed into `/.webterm`.
+- **An install over SSH that succeeded is not reported as failed** when the SSH connection drops
+  because the new agent connected; and when the agent has not reported yet, the result says so
+  instead of showing plain success. System health → Enable says "turned on" only when the agent
+  confirms it.
+- **A reinstall keeps `NoNewPrivileges=true`** in the service file when an earlier install set it.
+- **Smaller installer fixes:** a download that breaks halfway no longer runs the part that
+  arrived; the package manager is not started on a host without `timeout`; linger is never
+  turned on through a password prompt; the dedicated-user command passes
+  `WEBTERM_NO_TMUX_INSTALL` through `sudo -i`; two identical confirmation dialogs in a row no
+  longer share the checkbox state.
+- **Two statements in the 3.10.2 notes were too broad.** Without tmux, sessions are lost when the
+  *agent restarts*; a network drop alone only detaches them. And `~/.webterm/ptyd.log` is also
+  written when the agent is started by hand, not only under cron.
+
 ## [3.10.2] — 2026-12-08 · agent (64)
 
 ### Added

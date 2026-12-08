@@ -360,9 +360,11 @@ def install_command(enroll_token: str, password: str = "", group: bool = False,
     # installerul instalează tmux când lipseşte şi poate (root / sudo fără parolă); refuzul
     # operatorului (bifa din „Install agent") călătoreşte ca variabilă de mediu a scriptului
     opt = "" if install_tmux else "export WEBTERM_NO_TMUX_INSTALL=1; "
-    return ('(' + opt + 'U="%s"; if command -v curl >/dev/null 2>&1; then S=$(curl %s%s "$U");'
-            ' elif command -v wget >/dev/null 2>&1; then S=$(wget -qO-%s%s "$U");'
-            ' elif command -v python3 >/dev/null 2>&1; then S=$(python3 -c "%s" "$U"%s);'
+    # `|| S=""`: o descărcare ruptă la jumătate lasă în S un FRAGMENT de script; nevid, deci ar fi
+    # ajuns la `sh` şi ar fi rulat cât apucase să vină (review 3.10.2). Eşec = nimic de rulat.
+    return ('(' + opt + 'U="%s"; if command -v curl >/dev/null 2>&1; then S=$(curl %s%s "$U") || S="";'
+            ' elif command -v wget >/dev/null 2>&1; then S=$(wget -qO-%s%s "$U") || S="";'
+            ' elif command -v python3 >/dev/null 2>&1; then S=$(python3 -c "%s" "$U"%s) || S="";'
             ' else echo "ERROR: this server has none of curl, wget or python3, so the installer cannot'
             ' be downloaded. Install one of them (Debian/Ubuntu: apt install curl) and try again." >&2;'
             ' exit 1; fi;'
@@ -382,9 +384,16 @@ def install_command_dedicated(enroll_token: str, password: str = "") -> str:
     când userul n-are sesiune de login şi nu-l porneşte la boot — agentul ar părea că moare
     singur. `useradd` e tolerat dacă userul există deja (|| true), ca să poţi relua comanda."""
     inner = install_command(enroll_token, password)
+    # `sudo -u … -H sh -c`, NU `sudo -i`: cu `-i` sudo reconstruieşte comanda pentru shell-ul de
+    # login şi lasă `$` neescapat, deci bash-ul de login expanda `$U` şi `$S` (goale acolo) înainte
+    # ca `sh -c` să le vadă — de la 3.10.1 (când descărcarea a trecut printr-o variabilă) comanda
+    # asta nu mai putea aduce installerul (review 3.10.3). Fără `-i`, argv ajunge neatins; `-H`
+    # pune HOME-ul userului. sudo curăţă mediul, deci un `export WEBTERM_NO_TMUX_INSTALL=1` făcut
+    # înainte s-ar pierde: shell-ul EXTERIOR îi citeşte valoarea şi o dă mai departe explicit.
     return ("sudo useradd -m -s /bin/bash %s 2>/dev/null || true; "
             "sudo loginctl enable-linger %s; "
-            "sudo -iu %s sh -c '%s'" % (AGENT_USER, AGENT_USER, AGENT_USER, inner))
+            "sudo -u %s -H env WEBTERM_NO_TMUX_INSTALL=\"${WEBTERM_NO_TMUX_INSTALL:-}\" sh -c '%s'"
+            % (AGENT_USER, AGENT_USER, AGENT_USER, inner))
 
 
 async def validate_host(host: HostIn, user, grants=None) -> dict:

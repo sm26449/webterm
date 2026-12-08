@@ -5539,6 +5539,19 @@ WS_URL="{ws_url}/agent/ws"
 TOKEN="{token}"
 INSECURE={insecure}
 
+# HOME gol făcea din "$HOME/.webterm" calea absolută /.webterm: ca root, agentul se instala în
+# rădăcina sistemului (review 3.10.2). Verificat ÎNAINTE de orice efect (inclusiv pachetul tmux).
+case "${{HOME:-}}" in
+  /*) ;;
+  *) echo "ERROR: HOME is empty or not an absolute path, so there is no home folder to install into."
+     echo "       Run the command from a normal login of the user (su - USER, sudo -iu USER). Nothing was installed."
+     exit 1 ;;
+esac
+if [ ! -d "$HOME" ]; then
+  echo "ERROR: the home folder $HOME does not exist. Nothing was installed."
+  exit 1
+fi
+
 # `curl` is missing on many minimal images (debian-slim, alpine without curl). Without this
 # check the script died on the first download with "curl: not found" — a message that says
 # neither what is missing nor that the rest of the install was fine. We fall back to `wget`,
@@ -5730,16 +5743,23 @@ if ! command -v tmux >/dev/null 2>&1; then
     if [ -z "$AS_ROOT" ]; then
       echo "WARNING: tmux is missing and this user cannot install packages (not root, no passwordless sudo) —"
       echo "         sessions will not survive an agent restart. As root: apt install tmux / dnf install tmux, then restart the agent."
+    elif ! command -v timeout >/dev/null 2>&1; then
+      # promitem o limită de timp; fără unealta care o ţine nu pornim deloc o comandă ca root
+      echo "WARNING: tmux is missing and was not installed (this host has no timeout command to bound the package manager) —"
+      echo "         sessions will not survive an agent restart. Install tmux by hand, then restart the agent."
     else
-      # Rulează comanda ca root, fără ieşire, cel mult 60 s (un manager de pachete blocat nu ţine
-      # instalarea pe loc; apt face cel mult trei apeluri = 180 s, sub cele 240 s ale gateway-ului).
+      # Rulează comanda ca root, fără ieşire, cel mult 60 s + 10 s până la KILL (un manager de pachete
+      # blocat nu ţine instalarea pe loc; apt face cel mult trei apeluri, sub cele 240 s ale gateway-ului).
       #  · `</dev/null`: scriptul ÎNSUŞI e stdin-ul shell-ului (`… | sh`); un apt/dpkg/dnf care
       #    citeşte stdin ar înghiţi restul scriptului — tmux instalat, agentul nu, cod de ieşire 0.
       #  · `sudo -n timeout …`, nu invers: `timeout` pornit ca user nu poate omorî un proces
       #    devenit root (EPERM), deci limita n-ar ţine tocmai pe calea cu sudo.
+      #  · `-k 10` unde există (coreutils, BusyBox nou): un proces care ignoră TERM e omorât
+      #    după încă 10 s. Trei apeluri apt = cel mult 210 s, tot sub cele 240 s.
+      TMO="timeout 60"
+      if timeout -k 1 5 true >/dev/null 2>&1; then TMO="timeout -k 10 60"; fi
       pkg() {{
-        if command -v timeout >/dev/null 2>&1; then set -- timeout 60 "$@"; fi
-        if [ "$AS_ROOT" = "sudo" ]; then set -- sudo -n "$@"; fi
+        if [ "$AS_ROOT" = "sudo" ]; then set -- sudo -n $TMO "$@"; else set -- $TMO "$@"; fi
         "$@" </dev/null >/dev/null 2>&1
       }}
       PM=""
@@ -5964,30 +5984,64 @@ linger_on() {{
 }}
 LINGER=0
 if [ "$HAVE_SYSD" = 1 ] && [ -n "$U" ]; then
-  linger_on || loginctl enable-linger "$U" >/dev/null 2>&1 || true
+  # --no-ask-password + </dev/null: polkit nu are voie să ceară o parolă, iar stdin-ul e scriptul
+  linger_on || loginctl --no-ask-password enable-linger "$U" </dev/null >/dev/null 2>&1 || true
   if ! linger_on && command -v sudo >/dev/null 2>&1; then
-    sudo -n loginctl enable-linger "$U" >/dev/null 2>&1 || true
+    sudo -n loginctl --no-ask-password enable-linger "$U" </dev/null >/dev/null 2>&1 || true
   fi
   if linger_on; then LINGER=1; fi
 fi
 
+# Liniile NOASTRE de cron, exact: calea agentului + comentariul-reper la sfârşit de linie (forma
+# installerului, cu apostrofuri, şi a agentului / a versiunilor vechi, fără). Filtrul vechi căuta
+# subşirurile `webterm/ptyd.py` şi `webterm-watchdog` oriunde în linie şi ştergea şi joburi ale
+# omului care doar le conţineau (review 3.10.2: /usr/bin/backup-webterm/ptyd.py-logs).
+CRON_OURS='/[.]webterm/ptyd[.]py.? start # webterm(-watchdog)?[[:space:]]*$'
+cron_strip() {{ grep -Ev "$CRON_OURS" || true; }}
+# 0 = citit (CUR, poate gol); 1 = nu l-am putut citi → apelantul NU scrie. „no crontab for X"
+# (cron, cronie) şi „can't open 'X': No such file or directory" (BusyBox) = crontab gol.
+cron_read() {{
+  if CUR=$(crontab -l 2>/dev/null); then return 0; fi
+  CUR=""
+  # doar stderr: un crontab citit la a doua încercare, cu „no crontab" într-un comentariu, nu e gol
+  if LC_ALL=C crontab -l 2>&1 >/dev/null | grep -Eqi "no crontab|can.t open .*no such file"; then return 0; fi
+  return 1
+}}
+# 1 = sigur nu rulează niciun cron (liniile din crontab n-ar porni nimic); 0 = rulează sau nu
+# putem şti. `crontab` instalat nu dovedeşte că daemonul e pornit (review 3.10.2).
+cron_running() {{
+  if command -v systemctl >/dev/null 2>&1 && \
+     systemctl is-active --quiet cron.service crond.service cronie.service cron.target 2>/dev/null; then
+    return 0
+  fi
+  command -v pgrep >/dev/null 2>&1 || return 0
+  pgrep -x cron >/dev/null 2>&1 || pgrep -x crond >/dev/null 2>&1 || pgrep -x fcron >/dev/null 2>&1
+}}
+
 sup_systemd() {{
-  mkdir -p "$HOME/.config/systemd/user"
+  # Niciun pas de aici nu are voie să oprească scriptul (`set -e`): agentul vechi e deja oprit.
+  # ~/.config al altcuiva, un fişier în locul lui, disc plin → SUP rămâne gol, urmează cron.
+  UNITF="$HOME/.config/systemd/user/webterm-agent.service"
+  if ! mkdir -p "$HOME/.config/systemd/user" 2>/dev/null; then
+    echo "NOTE: $HOME/.config/systemd/user cannot be created, so systemd --user is not used for the agent."
+    return 0
+  fi
   # Întărire OPŢIONALĂ (NU implicit): WEBTERM_AGENT_HARDENED=1 la instalare adaugă
   # NoNewPrivileges=true în unit. ATENŢIE: asta blochează escaladarea prin binare setuid, deci
   # `sudo` NU mai merge ÎN SESIUNI — butonul de OS-upgrade şi fallback-ul docker-sudo pică. Nu
   # forţăm nimic altceva (ProtectSystem=strict / ProtectHome / SystemCallFilter ar rupe browsing-ul
   # de fişiere din home şi shell-urile arbitrare pe care agentul le rulează intenţionat ca userul
   # lui). Operatorul optează conştient; implicitul rămâne ca azi (fără NoNewPrivileges).
+  # O reinstalare fără variabilă PĂSTREAZĂ întărirea deja scrisă în unit: altfel o scotea tăcut.
   HARDENING=""
-  if [ "${{WEBTERM_AGENT_HARDENED:-}}" = "1" ]; then
+  if [ "${{WEBTERM_AGENT_HARDENED:-}}" = "1" ] || grep -q '^NoNewPrivileges=true' "$UNITF" 2>/dev/null; then
     HARDENING="# Hardening opt-in (WEBTERM_AGENT_HARDENED=1): blochează escaladarea prin setuid.
 # Efect secundar INTENŢIONAT: sudo nu mai funcţionează în sesiuni → OS-upgrade + docker-sudo pică.
 NoNewPrivileges=true"
   fi
   # Unit-ul are o COPIE în agent (agent/ptyd.py, `_UNIT_TEMPLATE`), folosită când operatorul
   # activează pornirea la boot din UI (op-ul `autostart`). Ţine-le SEMANTIC în sincron.
-  cat > "$HOME/.config/systemd/user/webterm-agent.service" <<UNIT
+  if ! cat > "$UNITF" 2>/dev/null <<UNIT
 [Unit]
 Description=WebTerm agent (ptyd)
 After=network-online.target
@@ -6012,56 +6066,79 @@ $HARDENING
 [Install]
 WantedBy=default.target
 UNIT
-  # clean up the old cron entry so we do not end up with two mechanisms
-  # `if`, nu pipe necondiţionat: când `crontab -l` eşuează, pipe-ul e gol şi `crontab -`
-  # scrie înapoi un crontab GOL — adică ştergem tot ce avea omul acolo, ca să curăţăm
-  # două rânduri de-ale noastre. Scriem înapoi doar dacă chiar am putut citi.
-  if command -v crontab >/dev/null 2>&1 && CUR=$(crontab -l 2>/dev/null); then
-    printf '%s\n' "$CUR" | grep -v 'webterm/ptyd.py' | grep -v 'webterm-watchdog' | crontab - 2>/dev/null || true
+  then
+    echo "NOTE: the service file $UNITF cannot be written, so systemd --user is not used for the agent."
+    return 0
   fi
-  systemctl --user daemon-reload
-  if systemctl --user enable --now webterm-agent.service >/dev/null 2>&1; then
-    SUP="systemd"
+  # Ordinea contează: cron-ul vechi se curăţă abia DUPĂ ce systemd chiar a pornit agentul. Înainte
+  # îl ştergeam întâi, iar un `daemon-reload` eşuat oprea scriptul (`set -e`) cu agentul oprit şi
+  # fără niciun mecanism de pornire (review 3.10.2). Orice eşec aici = SUP rămâne gol, cron-ul
+  # vechi rămâne neatins şi apelantul încearcă varianta următoare.
+  if ! systemctl --user daemon-reload >/dev/null 2>&1; then
+    echo "NOTE: systemd --user did not reload its units, so it is not used for the agent."
+    return 0
+  fi
+  # Watchdog-ul de cron al unei instalări vechi (încă în crontab) poate porni agentul între
+  # oprirea de mai sus şi acest punct; `enable --now` ar porni atunci o a DOUA instanţă, care dă
+  # peste lock, iese 0 şi e repornită de Restart=always la 3 s la nesfârşit. Îl oprim chiar înainte.
+  "$PY" "$AGENT" stop >/dev/null 2>&1 || true
+  if ! systemctl --user enable --now webterm-agent.service >/dev/null 2>&1; then
+    systemctl --user disable --now webterm-agent.service >/dev/null 2>&1 || true
+    echo "NOTE: systemd --user could not start the agent, so it is not used."
+    return 0
+  fi
+  SUP="systemd"
+  # Un singur mecanism: scoatem liniile noastre de cron, doar dacă există şi doar dacă am putut
+  # citi crontab-ul (un crontab necitit scris înapoi ar fi gol: am şterge tot ce avea omul).
+  if command -v crontab >/dev/null 2>&1 && cron_read && printf '%s\n' "$CUR" | grep -Eq "$CRON_OURS"; then
+    printf '%s\n' "$CUR" | cron_strip | crontab - >/dev/null 2>&1 || true
+    if cron_read && printf '%s\n' "$CUR" | grep -Eq "$CRON_OURS"; then
+      echo "NOTE: the old cron entries of the agent could not be removed (the crontab is not writable)."
+      echo "      Remove them by hand (crontab -e): two mechanisms can start the agent outside systemd."
+    fi
   fi
 }}
 
 sup_cron() {{
-  # Un singur mecanism: un unit rămas activ de la o instalare mai veche ar porni a doua instanţă
-  # la login, care dă peste lock, iese 0, iar Restart=always o reporneşte la 3 s la nesfârşit.
-  # Crontab-ul existent se citeşte ÎNTÂI, ca în agent (`_crontab_read`): „no crontab for X" e un
-  # crontab gol; orice altă eroare = nu l-am putut citi, deci NU scriem (altfel crontab-ul omului
-  # ar deveni doar cele două linii ale noastre). Conta rar cât cron era doar rezerva hosturilor
-  # fără systemd; acum e calea obişnuită pentru un user fără linger (review 3.10.2).
-  if ! CUR=$(crontab -l 2>/dev/null); then
-    if LC_ALL=C crontab -l 2>&1 | grep -qi 'no crontab'; then
-      CUR=""
-    else
-      echo "NOTE: the crontab of $U could not be read, so it was left untouched (no cron entry for the agent)."
-      return 0
-    fi
+  # Crontab-ul existent se citeşte ÎNTÂI, ca în agent (`_crontab_read`): orice eroare în afară de
+  # „nu există încă" = nu l-am putut citi, deci NU scriem (altfel crontab-ul omului ar deveni
+  # doar cele două linii ale noastre).
+  if ! cron_read; then
+    echo "NOTE: the crontab of $U could not be read, so it was left untouched (no cron entry for the agent)."
+    return 0
   fi
+  # @reboot starts it at boot; the watchdog restarts it if the process dies
+  # (aceleaşi linii şi în agent: agent/ptyd.py `_cron_lines`, pentru comutarea din UI)
+  if ! ( if [ -n "$CUR" ]; then printf '%s\n' "$CUR" | cron_strip; fi ; \
+         echo "@reboot '$PY' '$AGENT' start # webterm" ; \
+         echo "* * * * * '$PY' '$AGENT' start # webterm-watchdog" ) | crontab - >/dev/null 2>&1; then
+    echo "NOTE: the crontab of $U could not be written, so cron is not used for the agent."
+    return 0
+  fi
+  SUP="cron"
+  # Un singur mecanism, şi abia după ce cron e scris: un unit rămas activ de la o instalare mai
+  # veche ar porni a doua instanţă la login, care dă peste lock, iese 0, iar Restart=always o
+  # reporneşte la 3 s la nesfârşit.
   if [ "$HAVE_SYSD" = 1 ]; then
     systemctl --user disable --now webterm-agent.service >/dev/null 2>&1 || true
   fi
   # fără bus de user (`sudo su - user`) `disable` nu ajunge la manager: scoatem direct symlink-ul,
   # altfel unit-ul vechi porneşte la următorul login peste agentul pornit de cron (bucla de mai sus)
   rm -f "$HOME/.config/systemd/user/default.target.wants/webterm-agent.service" 2>/dev/null || true
-  # @reboot starts it at boot; the watchdog restarts it if the process dies
-  # (aceleaşi linii şi în agent: agent/ptyd.py `_cron_lines`, pentru comutarea din UI)
-  if ( if [ -n "$CUR" ]; then printf '%s\n' "$CUR" | grep -v 'webterm/ptyd.py' | grep -v 'webterm-watchdog' || true; fi ; \
-       echo "@reboot '$PY' '$AGENT' start # webterm" ; \
-       echo "* * * * * '$PY' '$AGENT' start # webterm-watchdog" ) | crontab - ; then
-    SUP="cron"
-    # pornim ACUM doar dacă cron chiar a fost scris: altfel ramura următoare (systemd fără
-    # linger) ar porni cu `enable --now` o a doua instanţă peste asta (bucla de mai sus)
-    "$PY" "$AGENT" start
-  fi
+  "$PY" "$AGENT" start
 }}
+
+HAVE_CRON=0
+if command -v crontab >/dev/null 2>&1; then HAVE_CRON=1; fi
+CRON_UP=1
+cron_running || CRON_UP=0
 
 if [ "$HAVE_SYSD" = 1 ] && [ "$LINGER" = 1 ]; then
   sup_systemd
 fi
-if [ -z "$SUP" ] && command -v crontab >/dev/null 2>&1; then
+# cron cu daemonul oprit n-ar porni nimic: cât există systemd --user, e mai bun şi fără linger
+# (reporneşte la kill, porneşte la login); cron rămâne atunci ultima variantă
+if [ -z "$SUP" ] && [ "$HAVE_CRON" = 1 ] && {{ [ "$CRON_UP" = 1 ] || [ "$HAVE_SYSD" = 0 ]; }}; then
   sup_cron
   if [ "$SUP" = "cron" ] && [ "$HAVE_SYSD" = 1 ] && [ "$LINGER" = 0 ]; then
     echo "NOTE: start at boot uses cron, not systemd: systemd would start the agent only after $U logs in"
@@ -6071,8 +6148,18 @@ fi
 if [ -z "$SUP" ] && [ "$HAVE_SYSD" = 1 ]; then
   sup_systemd
 fi
+if [ -z "$SUP" ] && [ "$HAVE_CRON" = 1 ] && [ "$CRON_UP" = 0 ] && [ "$HAVE_SYSD" = 1 ]; then
+  sup_cron
+fi
 if [ "$SUP" = "cron" ]; then
-  BOOT="ok"
+  if [ "$CRON_UP" = 1 ]; then
+    BOOT="ok"
+  else
+    BOOT="unconfirmed"
+    echo "WARNING: the cron entries are written, but no cron daemon is running on this host, so nothing"
+    echo "         will start the agent after a kill or a reboot. Start and enable cron (as root), e.g."
+    echo "         systemctl enable --now cron   (crond on RHEL/Alpine: rc-update add crond && rc-service crond start)"
+  fi
 elif [ "$SUP" = "systemd" ]; then
   if linger_on; then
     BOOT="ok"
@@ -6084,8 +6171,13 @@ elif [ "$SUP" = "systemd" ]; then
 fi
 
 if [ -z "$SUP" ]; then
-  echo "WARNING: neither systemd --user nor crontab is available — the agent will NOT restart by itself."
+  echo "WARNING: no working systemd --user or crontab for this user — the agent will NOT restart by itself."
   echo "         Start it by hand when needed: $PY $AGENT start"
+  # un unit vechi rămas activ ar porni a doua instanţă peste cea pornită de mână (bucla la 3 s)
+  if [ "$HAVE_SYSD" = 1 ]; then
+    systemctl --user disable --now webterm-agent.service >/dev/null 2>&1 || true
+  fi
+  rm -f "$HOME/.config/systemd/user/default.target.wants/webterm-agent.service" 2>/dev/null || true
   "$PY" "$AGENT" start
 fi
 
@@ -6108,6 +6200,8 @@ if "$PY" "$AGENT" status >/dev/null 2>&1; then
   echo " Log:           $LOGHINT"
   if [ "$BOOT" = "login" ]; then
     echo " Supervision:   $SUP (restarts on kill; after a reboot only once $U logs in — see the warning above)"
+  elif [ "$BOOT" = "unconfirmed" ]; then
+    echo " Supervision:   cron entries written, but no cron daemon is running — see the warning above"
   elif [ -n "$SUP" ]; then
     echo " Supervision:   $SUP (restarts on kill and on reboot)"
   else

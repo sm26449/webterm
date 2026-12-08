@@ -560,7 +560,7 @@ const ro: Lang = {
     'sidebar.alertsMuteAria': "Oprește alertele offline pentru {name}",
     'sidebar.alertsUnmuteAria': "Pornește alertele offline pentru {name}",
     'sidebar.promptRenameGroup': "Redenumește grupul „{folder}”:",
-    'sidebar.confirmProvision': "Instalez agentul pe „{name}” prin SSH?\nGateway-ul se conectează, rulează installer-ul și așteaptă agentul (~30s).",
+    'sidebar.confirmProvision': "Instalez agentul pe „{name}” prin SSH?\nGateway-ul se conectează, rulează installer-ul și așteaptă agentul (de obicei sub un minut; câteva minute când trebuie instalat tmux).\nCu sudo fără parolă pe host, installerul activează și linger pentru userul SSH, ca agentul să pornească la boot.",
     // Dialoguri proprii (useConfirm/promptText) în loc de confirm()/prompt() native: titlu scurt
     // + verb pe butonul de confirmare; mesajul rămâne cheia `confirm*` de mai sus, care numește obiectul.
     'sidebar.dlgDelete': "Șterge",
@@ -581,7 +581,8 @@ const ro: Lang = {
     'sidebar.provisionInstallTmux': "Instalează tmux dacă lipsește (merge ca root sau cu sudo fără parolă pe host)",
     'sidebar.provisionNoTmux': "tmux nu este instalat pe host: sesiunile nu supraviețuiesc unei reporniri a agentului sau unei căderi de rețea. Instalează tmux (apt install tmux / dnf install tmux), apoi repornește agentul.",
     'sidebar.provisionBootLogin': "După un reboot agentul pornește abia când {user} se autentifică. Ca să pornească la boot, rulează o dată ca root pe host: loginctl enable-linger {user}",
-    'sidebar.provisionBootManual': "Agentul nu va porni singur după un reboot: hostul nu are nici systemd --user, nici crontab. Instalează cron, apoi folosește „Activează” la „Pornește la boot”.",
+    'sidebar.provisionBootManual': "Agentul nu va porni singur după un reboot: hostul nu are systemd --user sau cron funcțional pentru acest user. Instalează sau pornește cron, apoi folosește „Activează” la „Pornește la boot”.",
+    'sidebar.provisionUnknown': "Agentul s-a conectat, dar nu a raportat încă cum pornește la boot și dacă tmux există. Verifică „Pornește la boot” în prezentarea hostului peste un minut.",
     'sidebar.stateOnline': "online",
     'sidebar.stateOffline': "offline",
     'sidebar.clearSearch': "Golește căutarea",
@@ -4228,6 +4229,7 @@ const ro: Lang = {
     'health.enableAutostart': "Pornește „la boot”",
     'health.updateSent': "Actualizare trimisă. Agentul repornește; sesiunile rămân.",
     'health.autostartOn': "Pornit. Are efect la următorul reboot.",
+    'health.autostartUnconfirmed': "Cererea a fost trimisă, dar agentul nu a confirmat că va porni la boot. Verifică „Pornește la boot” în prezentarea hostului.",
     'health.autostartLinger': "Activat, dar systemd pornește agentul abia când utilizatorul lui se autentifică. Ca să pornească la boot, rulează o dată ca root pe host: loginctl enable-linger <utilizatorul agentului>",
     'health.mute': "Amuțește…",
     'health.mutedShort': "Amuțit…",

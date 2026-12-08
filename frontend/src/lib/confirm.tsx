@@ -46,12 +46,13 @@ type Ctx = {
 const ConfirmCtx = createContext<Ctx | null>(null)
 
 type Pending =
-  | { kind: 'confirm'; o: ConfirmOptions; resolve: (v: boolean) => void }
+  | { kind: 'confirm'; id: number; o: ConfirmOptions; resolve: (v: boolean) => void }
   | { kind: 'prompt'; o: PromptOptions; resolve: (v: string | null) => void }
 
 export function ConfirmProvider(props: { children: ReactNode }) {
   const [current, setCurrent] = useState<Pending | null>(null)
   const queue = useRef<Pending[]>([])
+  const seq = useRef(0)
 
   const next = useCallback(() => {
     const n = queue.current.shift() ?? null
@@ -65,7 +66,7 @@ export function ConfirmProvider(props: { children: ReactNode }) {
   }, [])
 
   const api = useMemo<Ctx>(() => ({
-    confirm: (o) => new Promise<boolean>((resolve) => enqueue({ kind: 'confirm', o, resolve })),
+    confirm: (o) => new Promise<boolean>((resolve) => enqueue({ kind: 'confirm', id: ++seq.current, o, resolve })),
     promptText: (o) => new Promise<string | null>((resolve) => enqueue({ kind: 'prompt', o, resolve })),
   }), [enqueue])
 
@@ -82,7 +83,7 @@ export function ConfirmProvider(props: { children: ReactNode }) {
       {props.children}
       {current?.kind === 'confirm' && (
         <ConfirmModal
-          key={current.o.title + '\n' + current.o.message}   /* dialog nou din coadă = stare nouă (bifa) */
+          key={current.id}   /* fiecare cerere = stare nouă (bifa), chiar cu titlu şi mesaj identice */
           title={current.o.title}
           message={current.o.message}
           confirmLabel={current.o.confirmLabel}
