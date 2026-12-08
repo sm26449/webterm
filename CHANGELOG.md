@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.10.3] — 2026-12-08 · agent (64)
+
 ### Fixed
 - **Reinstalling the agent no longer deletes cron jobs that are not its own.** The installer
   removed every crontab line that contained `webterm/ptyd.py` or `webterm-watchdog` anywhere, so
