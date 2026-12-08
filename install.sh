@@ -83,7 +83,7 @@ Options:
   --with-mqtt           also prepare the bundled MQTT broker (event publishing, 3.9);
                         publishing stays off until an Owner turns it on in Settings
   --mqtt-name <name>    an extra name/IP in the broker certificate (repeatable)
-  --image <ref>         the image (default: ghcr.io/sm26449/webterm:v3.10.1)
+  --image <ref>         the image (default: ghcr.io/sm26449/webterm:v3.10.2)
   --dir <path>          installation directory (default: /opt/webterm)
   --repo <url>          repository to take the files from (standalone mode)
   --branch <name>       branch to clone (default: main)
@@ -330,7 +330,7 @@ case "$DOMAIN" in
   *.*) : ;;
   *) err "Invalid domain: '$DOMAIN' (expected an FQDN, e.g. term.example.com)."; exit 1 ;;
 esac
-IMAGE="${IMAGE:-ghcr.io/sm26449/webterm:v3.10.1}"
+IMAGE="${IMAGE:-ghcr.io/sm26449/webterm:v3.10.2}"
 SETUP_TOKEN="${WEBTERM_SETUP_TOKEN:-}"
 if [ -z "$SETUP_TOKEN" ]; then
   SETUP_TOKEN=$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | cut -c1-32)

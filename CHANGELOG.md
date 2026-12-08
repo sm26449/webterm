@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.10.2] — 2026-12-08 · agent (64)
+
 ### Added
 - **The installer installs tmux when it is missing.** A minimal Debian 13 has no tmux, and
   without it sessions do not survive an agent restart or a network drop. The installer now adds
