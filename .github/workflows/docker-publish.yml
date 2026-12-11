@@ -103,7 +103,7 @@ jobs:
       # „Missing: esbuild@… from lock file" (PR #64, #68; reprodus: Node 20/22 pică, Node 24 trece).
       # Pasul se numea „Lint", dar murea la instalare. Imaginea se construieşte oricum cu Node 26;
       # runner-ul era singurul rămas pe npm 10. Lockfile-ul de pe main se instalează cu ambele.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Lint frontend (eslint — react-hooks, bugs not style)
