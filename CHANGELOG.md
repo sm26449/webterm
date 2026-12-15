@@ -9,6 +9,16 @@ back.
 
 ## [Unreleased]
 
+## [3.11.1] — 2026-12-15 · agent (64)
+
+### Fixed
+
+- **3.11.0 was tagged, but its image was never published; 3.11.1 is the first installable
+  release with the 3.11 changes below.** The release build stopped at the lint step: it installs
+  the newest `ruff`, which reports a loop variable in the restore code that reused the name of an
+  import (`field`). The older `ruff` used by the local gate does not report it, so the gate was
+  green and the build red. The variable is renamed; nothing behaves differently.
+
 ## [3.11.0] — 2026-12-15 · agent (64)
 
 ### Added
