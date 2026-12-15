@@ -299,7 +299,7 @@ Derived capabilities, which deliberately have **no bit of their own**:
 |---|---|
 | `hosts.create` | Add host, import CSV, test connection, pending SSH key, enroll groups (create, list, revoke). Also needed to move a host between folders or tags. |
 | `hosts.enroll` | Issue short enrollment tokens through the API (`/api/enroll-tokens`). Only an automation token with the `enroll` scope uses it, and only under the root folder fixed on that token; it does not see, move or edit existing hosts. Narrower than `hosts.create` so that a token can hold it while `hosts.create` stays in `TOKEN_NEVER`. |
-| `hosts.sync` | Keep hosts in step and retire them through the API (`/api/integration/hosts`). Only an automation token with the `hosts` scope uses it, only on agent hosts in the root folder fixed on that token or below it, and never beyond what its creator can do on that host (`host.view` / `host.edit` / `host.admin`). A crown-jewel host is out of reach; on a *Require 2FA* host only name, note and external id can change. |
+| `hosts.sync` | Keep hosts in step and retire them through the API (`/api/integration/hosts`). Only an automation token with the `hosts` scope uses it, only on agent hosts in the root folder fixed on that token or below it, and never beyond what its creator can do on that host (`host.view` / `host.edit` / `host.admin`). A crown-jewel host is invisible to it; a *Require 2FA* host can only be read. |
 | `hosts.export` | CSV export. Filtered to visible hosts in any case. |
 | `settings.manage` | Command guard, watermark, SMTP/webhook (+ tests), alert thresholds, forward domain, deploy-key policy, update-check toggle and refresh. |
 | `users.manage` | Create and delete accounts; add and remove role bindings (subject to the no-escalation rule, §A.6.6). |
@@ -1766,8 +1766,8 @@ describe the pre-3.6 state this design started from.
 | `/api/enroll-tokens/{gid}` | DELETE | `hosts.enroll` | G | own only; idempotent |
 | `/api/integration/hosts` | GET | `hosts.sync` | G | automation token with scope `hosts` only; agent hosts under the token's root that its creator sees |
 | `/api/integration/hosts/{host_id}` | GET | `hosts.sync` | G | 404 outside the root, identical to a missing host |
-| `/api/integration/hosts/{host_id}` | PATCH | `hosts.sync` | G | creator needs `host.edit` on the host; folder stays under the root; Require 2FA can only be turned on; crown-jewel refused |
-| `/api/integration/hosts/{host_id}` | DELETE | `hosts.sync` | G | creator needs `host.admin`; refused for Require 2FA and crown-jewel hosts and while sessions are live; `?dry_run=true`; idempotent |
+| `/api/integration/hosts/{host_id}` | PATCH | `hosts.sync` | G | creator needs `host.edit` on the host (`host.admin` to turn Require 2FA on, never off); folder stays under the root; a Require 2FA host is refused (INV-06), a crown-jewel one is a 404 |
+| `/api/integration/hosts/{host_id}` | DELETE | `hosts.sync` | G | creator needs `host.admin`; refused for Require 2FA hosts and while sessions are live; `?dry_run=true`; idempotent |
 
 ### A.4 Instance settings, backups, signing (G)
 

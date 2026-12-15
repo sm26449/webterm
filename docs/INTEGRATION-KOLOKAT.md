@@ -73,9 +73,11 @@ Every field, answer and refusal is in
 [AUTOMATION-TOKENS.md](AUTOMATION-TOKENS.md#keeping-hosts-in-step-scope-hosts). Three refusals
 matter for the design of the other side:
 
-- a host marked **Require 2FA** (do that for Proxmox nodes and physical servers) can have its
-  name, note and external id kept in step, but a token cannot move it between folders or retire
-  it: a person does that in the browser;
+- a host marked **Require 2FA** (do that for Proxmox nodes and physical servers) is read-only
+  for a token: it stays in the list with its online state, but renaming, moving and retiring it
+  answer `403 host.needs2faNoToken`, and a person does that in the browser. So set the name,
+  folder and tags you want **before** turning *Require 2FA* on;
+- a **crown-jewel** host is invisible to the token, even inside the root folder;
 - a host with a **live session** is not retired (`409 host.hasLiveSessions`): retry later;
 - the token turns *Require 2FA* on (`"require_2fa": true`), never off.
 
@@ -107,8 +109,9 @@ want = "sha256=" + hmac.new(secret, ts.encode() + b"." + raw_body, hashlib.sha25
 ok = hmac.compare_digest(want, signature) and abs(time.time() - int(ts)) < 300
 ```
 
-Delivery: answer any 2xx within 10 seconds. Anything else is retried after 5 s, 30 s, 2 min and
-10 min, then dropped. Events are sent in order from a queue kept in memory (1000 events, an hour
+Delivery: answer any 2xx within 10 seconds. Anything else, a redirect included (redirects are
+not followed), is retried after 5 s, 30 s, 2 min and 10 min, then dropped. Events go out one at a
+time, so while one is being retried the following ones wait behind it (up to about 13 minutes). Events are sent in order from a queue kept in memory (1000 events, an hour
 at most), so a gateway restart loses what was queued, and after a restart the gateway reports
 only changes it sees from then on. Treat events as hints and `GET /api/integration/hosts` (the
 `online` field) as the truth; poll it after your own restart and from time to time.

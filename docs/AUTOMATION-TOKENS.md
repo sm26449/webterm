@@ -146,26 +146,28 @@ gives people shell habits on (not your production folder), and revoke the token 
 The same control plane renames a server, moves it to another project or destroys it, and wants
 EverShell to follow. The `hosts` scope uses the **same root folder** as `enroll` and can sit on
 the same token (tick both), or on its own. It opens `/api/integration/hosts` and nothing else,
-and only for **agent hosts in the root folder or below it**. A host anywhere else answers
+and only for **agent hosts in the root folder or below it** (folder names match exactly,
+letter case included). A host anywhere else, and a crown-jewel host even inside the root, answers
 `404 host.missing`, exactly like an id that does not exist.
 
 | Call | What it does |
 |---|---|
 | `GET /api/integration/hosts` | The hosts under the root: `id`, `name`, `note`, `folder`, `tags`, `external_id`, `external_url`, `require_2fa`, `online`, `last_heartbeat`, `hostname`, `agent_version`. `?external_id=<id>` returns the match or `[]`. |
 | `GET /api/integration/hosts/{id}` | One host. |
-| `PATCH /api/integration/hosts/{id}` | Any of `name` (1–120), `note`, `folder` (a subfolder **under the root**, `""` = the root itself; same rules as for enrollment), `tags` (comma-separated), `external_id`, `external_url` (`""` clears either), `require_2fa` (`true` only). Answers the host plus `changed`. |
-| `DELETE /api/integration/hosts/{id}` | Retires the host: the agent is disconnected and the host is deleted with everything that refers to it; its agent token and client certificate no longer match any host. The audit log is kept. `?dry_run=true` answers `would_retire`, `live_sessions`, `jump_targets`, `online` and changes nothing. Idempotent: a host that is gone, or not this token's, answers `{"retired": false}`. |
+| `PATCH /api/integration/hosts/{id}` | Any of `name` (1–120), `note`, `folder` (a subfolder **under the root**, `""` = the root itself; same rules as for enrollment), `tags` (comma-separated), `external_id`, `external_url` (`""` clears either), `require_2fa` (`true` only). Only the fields you send are written. Answers the host plus `changed`. |
+| `DELETE /api/integration/hosts/{id}` | Retires the host: the agent is disconnected and the host is deleted with everything that refers to it; its agent token and client certificate no longer match any host. The audit log is kept. `?dry_run=true` answers `would_retire`, `live_sessions`, `jump_targets`, `online` and changes nothing. Idempotent: a host that does not exist (or is outside the token's reach, which looks the same) answers `{"retired": false}`. |
 
 What it refuses, on purpose:
 
 | Status | Code | When |
 |---|---|---|
 | 403 | `integration.cannotClear2fa` | `require_2fa: false`. A token can turn it on, never off. |
-| 403 | `integration.needsPerson` | Moving (folder, tags) or retiring a *Require 2FA* host, or any change to a crown-jewel host. Name, note and external id of a *Require 2FA* host can still be kept in step. |
+| 403 | `host.needs2faNoToken` | Any change to, or retiring of, a *Require 2FA* host. A token can read such a host (it is in the list, with its online state) and nothing more; a person changes or deletes it in the browser. |
+| 403 | `authz.denied` | The account that created the token sees the host but lacks the permission for this call on it: `host.edit` to change, `host.admin` to retire or to turn *Require 2FA* on. A host is **not** reported as retired in this case. |
 | 409 | `host.hasLiveSessions` | Retiring a host while someone has a session open on it. Sessions belong to people; a token does not close them. |
 | 409 | `host.hasJumpChildren` | Saved jump targets are routed through this host. |
 | 409 | `host.externalIdTaken` | Another host has that `external_id`. |
-| 409 | `integration.changedMeanwhile` | The host was moved or flagged while the request ran; read it again. |
+| 409 | `integration.changedMeanwhile` | The host was moved, flagged or deleted while the request ran; read it again. |
 | 400 | `integration.badName`, `enroll.badFolder`, `host.badExternalId`, `host.badExternalUrl` | Invalid input. |
 
 Folder and tags decide **who sees a host**, so moving one is an access change: it takes effect at

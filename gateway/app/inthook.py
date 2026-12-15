@@ -95,6 +95,19 @@ def retired(host) -> None:
     emit("host.retired", host)
 
 
+def _opener():
+    """Aceeaşi poartă la conectare ca webhook-ul de alerte (netnames), fără handlere file/ftp şi
+    FĂRĂ redirecturi: urllib urmează un 301/302 ca GET fără corp, cu antetele de semnătură duse la
+    noua adresă, iar un 200 de acolo ar fi numărat „livrat" deşi evenimentul n-a ajuns nicăieri.
+    Aici un 3xx e un eşec ca oricare altul (reîncercat, apoi abandonat)."""
+    od = urllib.request.OpenerDirector()
+    for h in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(),
+              email_alerts._CheckedHTTPHandler(), urllib.request.HTTPDefaultErrorHandler(),
+              urllib.request.HTTPErrorProcessor(), email_alerts._CheckedHTTPSHandler()):
+        od.add_handler(h)
+    return od
+
+
 def _post(url: str, secret: str, event: dict) -> None:
     body = json.dumps(event, separators=(",", ":"), sort_keys=True).encode()
     ts = str(int(time.time()))
@@ -104,8 +117,7 @@ def _post(url: str, secret: str, event: dict) -> None:
         "Content-Type": "application/json", "User-Agent": "EverShell",
         "X-EverShell-Event": event["type"], "X-EverShell-Delivery": event["id"],
         "X-EverShell-Timestamp": ts, "X-EverShell-Signature": sign(secret, ts, body)})
-    # aceeaşi poartă la conectare ca webhook-ul de alerte (netnames), fără handlere file/ftp
-    with email_alerts._checked_http_opener().open(req, timeout=POST_TIMEOUT) as r:  # noqa: S310
+    with _opener().open(req, timeout=POST_TIMEOUT) as r:  # noqa: S310 — poartă netnames la conectare
         r.read(2048)
 
 

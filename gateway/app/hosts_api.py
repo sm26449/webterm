@@ -994,16 +994,36 @@ def _integration_json(row) -> dict:
             "hostname": row["hostname"], "agent_version": row["agent_version"]}
 
 
+def _integration_reachable(row, root: str) -> bool:
+    """Hostul e în raza tokenului: host-agent persistent, sub rădăcină (potrivire EXACTĂ pe litere,
+    ca la roluri) şi nu crown-jewel. Un host crown-jewel e invizibil cu totul — nici măcar un refuz
+    nu trebuie să-i trădeze marcajul, pe care nu-l vede decât un Owner (`_sees_crown`)."""
+    return (row is not None and hostmodel.under_root(row["folder"], root)
+            and conntypes.is_agent(row) and not (row["ephemeral"] or 0)
+            and not (row["crown_jewel"] or 0))
+
+
 async def _integration_host(request: Request, tok: dict, host_id: int, perm: str):
     """Hostul, dacă tokenul are voie să-l atingă cu `perm`; altfel 404, acelaşi pentru „nu există",
-    „nu e sub rădăcină", „nu e host-agent" şi „creatorul nu are dreptul" (fără oracol)."""
+    „nu e sub rădăcină", „nu e host-agent", „crown-jewel" şi „creatorul nu-l vede" (fără oracol).
+    Un host pe care creatorul îl VEDE dar nu are `perm` pe el → 403: sistemul extern trebuie să
+    poată deosebi „nu mai există" de „nu am voie" (altfel ar crede retras un host care e încă aici)."""
     row = await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)
     creator = getattr(authz.grants_of(request), "creator", None)
-    if (row is None or not hostmodel.under_root(row["folder"], tok["enroll_root"])
-            or not conntypes.is_agent(row) or (row["ephemeral"] or 0)
-            or perm not in await authz.perms_on(creator, host_id)):
+    have = await authz.perms_on(creator, host_id) if row is not None else frozenset()
+    if not _integration_reachable(row, tok["enroll_root"]) or "host.view" not in have:
         raise ApiError(404, "host.missing", "no such host")
+    if perm not in have:
+        raise ApiError(403, "authz.denied",
+                       "the account that created this token may not do this on the host")
     return row
+
+
+def _refuse_2fa_host(row) -> None:
+    # INV-06 (docs/design/INVARIANTS.md): un token de automatizare nu acţionează pe un host `require_2fa`; îl poate doar citi.
+    if row["require_2fa"]:
+        raise ApiError(403, "host.needs2faNoToken",
+                       "the host requires 2FA — a person changes or deletes it in the browser")
 
 
 @router.get("/api/integration/hosts")
@@ -1013,17 +1033,17 @@ async def integration_list_hosts(request: Request, external_id: Optional[str] = 
     creator = getattr(authz.grants_of(request), "creator", None)
     vis = await authz.visible_hosts(creator, "host.view")
     root = tok["enroll_root"]
-    # LIKE cu ESCAPE: `_` şi `%` din numele rădăcinii sunt caractere obişnuite, nu metacaractere
+    # LIKE doar ca prefiltru (în SQLite ignoră majusculele ASCII: `Kolokat/x` s-ar potrivi cu
+    # rădăcina `kolokat`); decizia o ia `_integration_reachable`, exact pe litere, ca la roluri
     like = root.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
-    sql = ("SELECT * FROM hosts WHERE (folder=? OR folder LIKE ? ESCAPE '\\')"
-           " AND COALESCE(ephemeral, 0)=0")
+    sql = "SELECT * FROM hosts WHERE (folder=? OR folder LIKE ? ESCAPE '\\')"
     args = [root, like]
     if external_id is not None:
         sql += " AND external_id=?"
         args.append(external_id.strip())
     rows = await db.fetchall(sql + " ORDER BY name", *args)
     return [_integration_json(r) for r in rows
-            if conntypes.is_agent(r) and authz.in_visible(vis, r["id"])]
+            if _integration_reachable(r, root) and authz.in_visible(vis, r["id"])]
 
 
 @router.get("/api/integration/hosts/{host_id}")
@@ -1037,90 +1057,97 @@ async def integration_get_host(host_id: int, request: Request,
 async def integration_update_host(host_id: int, body: IntegrationHostPatch, request: Request,
                                   user=Depends(authz.perm('hosts.sync', tokens='hosts'))):
     tok = await hostmodel.integration_token(request, user, "hosts")
+    root = tok["enroll_root"]
     row = await _integration_host(request, tok, host_id, "host.edit")
     given = body.model_dump(exclude_unset=True)
-    sets, vals = [], []
-    if "name" in given:
-        name = (given["name"] or "").strip()
-        if not name or len(name) > INTEGRATION_NAME_MAX:
-            raise ApiError(400, "integration.badName",
-                           "name: 1-%d characters" % INTEGRATION_NAME_MAX,
-                           vars={"max": INTEGRATION_NAME_MAX})
-        # nume dat explicit: hostname-ul raportat de agent nu-l mai înlocuieşte
-        sets += ["name=?", "name_auto=0"]; vals.append(name)
-    if "note" in given:
-        sets.append("note=?"); vals.append((given["note"] or "").strip()[:INTEGRATION_NOTE_MAX])
-    ext_id_new = None
-    if "external_id" in given:
-        ext_id_new = hostmodel.norm_external_id(given["external_id"])
-        sets.append("external_id=?"); vals.append(ext_id_new)
-    if "external_url" in given:
-        sets.append("external_url=?"); vals.append(hostmodel.norm_external_url(given["external_url"]))
-    new_folder = (hostmodel.enroll_folder(tok["enroll_root"], given["folder"])
-                  if "folder" in given else (row["folder"] or ""))
-    new_tags = hostmodel.norm_tags(given["tags"] or "") if "tags" in given else (row["tags"] or "")
-    scope_moved = new_folder != (row["folder"] or "") or new_tags != (row["tags"] or "")
-    want_2fa = given.get("require_2fa")
-    if want_2fa is False and row["require_2fa"]:
+    if given.get("require_2fa") is False and row["require_2fa"]:
         # a STINGE cerinţa de 2FA cere un om cu al doilea factor (ca în browser); un token furat
         # ar scoate bifa şi apoi tot restul gardului n-ar mai apăra nimic
         raise ApiError(403, "integration.cannotClear2fa",
                        "a token can turn Require 2FA on, never off; a person does that in the browser")
-    turn_on_2fa = bool(want_2fa) and not row["require_2fa"]
-    if (row["crown_jewel"] or 0) and (sets or scope_moved or turn_on_2fa):
-        raise ApiError(403, "integration.needsPerson",
-                       "this host is marked crown-jewel; a person changes it in the browser")
-    if row["require_2fa"] and scope_moved:
-        # folderul şi etichetele decid CINE vede hostul: pe un host „Require 2FA" asta rămâne a omului
-        raise ApiError(403, "integration.needsPerson",
-                       "this host requires 2FA; moving it between folders or tags needs a person "
-                       "in the browser")
-    if scope_moved:
-        await _refuse_if_jump_children(host_id)     # ţintele jump moştenesc vizibilitatea părintelui
-        sets += ["folder=?", "tags=?"]; vals += [new_folder, new_tags]
-    if not sets and not turn_on_2fa:
-        return dict(_integration_json(row), changed=False)
-    if sets:
-        async with authz.bindings_lock, (authz.access_change() if scope_moved
+    want_2fa = bool(given.get("require_2fa"))
+    fields = {k: v for k, v in given.items() if k != "require_2fa"}
+    if fields or (want_2fa and not row["require_2fa"]):
+        _refuse_2fa_host(row)
+    # validarea intrării, fără stare: nimic de aici nu depinde de rândul citit mai sus
+    new = {}
+    if "name" in fields:
+        name = (fields["name"] or "").strip()
+        if not name or len(name) > INTEGRATION_NAME_MAX:
+            raise ApiError(400, "integration.badName",
+                           "name: 1-%d characters" % INTEGRATION_NAME_MAX,
+                           vars={"max": INTEGRATION_NAME_MAX})
+        new["name"] = name
+    if "note" in fields:
+        new["note"] = (fields["note"] or "").strip()[:INTEGRATION_NOTE_MAX]
+    if "external_id" in fields:
+        new["external_id"] = hostmodel.norm_external_id(fields["external_id"])
+    if "external_url" in fields:
+        new["external_url"] = hostmodel.norm_external_url(fields["external_url"])
+    if "folder" in fields:
+        new["folder"] = hostmodel.enroll_folder(root, fields["folder"])
+    if "tags" in fields:
+        new["tags"] = hostmodel.norm_tags(fields["tags"] or "")
+    if want_2fa and not row["require_2fa"]:
+        # aceeaşi permisiune ca bifa din browser (`set_require_2fa`): activarea revocă linkuri şi
+        # închide ferestre pentru toţi, deci nu ajunge `host.edit`
+        creator = getattr(authz.grants_of(request), "creator", None)
+        if "host.admin" not in await authz.perms_on(creator, host_id):
+            raise ApiError(403, "authz.denied",
+                           "the account that created this token may not do this on the host")
+
+    changed, old_name, moved = [], None, False
+    may_move = "folder" in new or "tags" in new
+    if new:
+        async with authz.bindings_lock, (authz.access_change() if may_move
                                          else contextlib.nullcontext()):
-            if scope_moved:
-                # starea de ACUM, sub lock-ul legăturilor: între timp hostul a putut fi marcat
-                # crown-jewel / 2FA sau mutat de un om (aceeaşi regulă ca `update_host`)
-                cur = await db.fetchone("SELECT folder, COALESCE(crown_jewel, 0) AS cj,"
-                                        " require_2fa FROM hosts WHERE id=?", host_id)
-                if (cur is None or cur["cj"] or cur["require_2fa"]
-                        or not hostmodel.under_root(cur["folder"], tok["enroll_root"])):
-                    raise ApiError(409, "integration.changedMeanwhile",
-                                   "the host changed meanwhile; read it again and retry")
-            if ext_id_new and await db.fetchone(
-                    "SELECT 1 FROM hosts WHERE external_id=? AND id<>?", ext_id_new, host_id):
+            # Totul se decide pe starea de ACUM, sub lock: între citirea de sus şi scriere un om a
+            # putut muta hostul, marca crown-jewel / 2FA sau şterge (iar id-ul se reutilizează).
+            # Se scriu DOAR câmpurile trimise — un PATCH de folder nu readuce etichete scoase între timp.
+            cur = await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)
+            if not _integration_reachable(cur, root) or cur["require_2fa"] \
+                    or cur["token_hash"] != row["token_hash"]:
+                raise ApiError(409, "integration.changedMeanwhile",
+                               "the host changed meanwhile; read it again and retry")
+            sets, vals = [], []
+            for col, val in new.items():
+                if val != (cur[col] if col in ("external_id", "external_url") else (cur[col] or "")):
+                    sets.append(col + "=?"); vals.append(val); changed.append(col)
+            moved = "folder" in changed or "tags" in changed
+            if moved:
+                await _refuse_if_jump_children(host_id)     # ţintele jump moştenesc vizibilitatea părintelui
+            if "name" in changed:
+                sets.append("name_auto=0")      # nume dat explicit: hostname-ul raportat nu-l mai înlocuieşte
+                old_name = cur["name"] or ""
+            ext = new.get("external_id") if "external_id" in changed else None
+            if ext and await db.fetchone("SELECT 1 FROM hosts WHERE external_id=? AND id<>?", ext, host_id):
                 raise ApiError(409, "host.externalIdTaken", "another host already has this external_id")
-            try:
-                await db.execute("UPDATE hosts SET %s WHERE id=?" % ", ".join(sets), *vals, host_id)
-            except sqlite3.IntegrityError:
-                if not ext_id_new:
-                    raise
-                raise ApiError(409, "host.externalIdTaken", "another host already has this external_id")
-        if "name" in given and given["name"].strip() != (row["name"] or ""):
+            if sets:
+                try:
+                    await db.execute("UPDATE hosts SET %s WHERE id=?" % ", ".join(sets), *vals, host_id)
+                except sqlite3.IntegrityError:
+                    if not ext:
+                        raise
+                    raise ApiError(409, "host.externalIdTaken", "another host already has this external_id")
+        if old_name is not None:
             await ssomap.note_config_host_change(host_id, "renamed from '%s' to '%s'" % (
-                (row["name"] or "")[:80], given["name"].strip()[:80]))
-        if scope_moved:
+                old_name[:80], new["name"][:80]))
+        if moved:
             authz.bump_epoch()
             # INV-05 (docs/design/INVARIANTS.md): linkurile live / de replay ale celor care au pierdut dreptul pe host mor acum
             await shares.revoke_derived_on_host(host_id)
-    if turn_on_2fa:
+    if want_2fa:
         async with stepup.require_2fa_toggle_lock(host_id):
-            cur = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", host_id)
-            if cur is not None and not cur["require_2fa"]:
+            cur = await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)
+            if (_integration_reachable(cur, root) and cur["token_hash"] == row["token_hash"]
+                    and not cur["require_2fa"]):
                 await _commit_require_2fa(host_id, True, False)
-    changed = ([c.split("=")[0] for c in sets if c != "name_auto=0"]
-               + (["require_2fa"] if turn_on_2fa else []))
-    audit.detail(request, "host #%d changed by integration: %s%s" % (
-        host_id, ", ".join(changed),
-        " (folder '%s' → '%s')" % (row["folder"] or "", new_folder) if new_folder != (row["folder"] or "") else ""))
-    log.info("integration %s changed host #%d: %s", user["email"], host_id, ", ".join(changed))
-    return dict(_integration_json(await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)),
-                changed=True)
+                changed.append("require_2fa")
+    if changed:
+        audit.detail(request, "host #%d changed by integration: %s" % (host_id, ", ".join(changed)))
+        log.info("integration %s changed host #%d: %s", user["email"], host_id, ", ".join(changed))
+    after = await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)
+    return dict(_integration_json(after if after is not None else row), changed=bool(changed))
 
 
 @router.delete("/api/integration/hosts/{host_id}")
@@ -1128,16 +1155,16 @@ async def integration_retire_host(host_id: int, request: Request, dry_run: bool 
                                   user=Depends(authz.perm('hosts.sync', tokens='hosts'))):
     """Retrage hostul: agentul e deconectat, iar rândul şi tot ce îl referenţiază dispar
     (`core.purge_host`) — tokenul şi certificatul agentului nu mai corespund niciunui host. Jurnalul
-    de audit rămâne. Idempotent: un host care nu (mai) e al tokenului răspunde `retired: false`."""
+    de audit rămâne. Idempotent: un host care nu există (sau nu e în raza tokenului) răspunde
+    `retired: false`; unul pe care creatorul nu are `host.admin` răspunde 403."""
     tok = await hostmodel.integration_token(request, user, "hosts")
     try:
         row = await _integration_host(request, tok, host_id, "host.admin")
-    except ApiError:
+    except ApiError as e:
+        if e.status_code != 404:
+            raise
         return {"ok": True, "retired": False, "dry_run": dry_run}
-    if (row["crown_jewel"] or 0) or row["require_2fa"]:
-        raise ApiError(403, "integration.needsPerson",
-                       "this host is marked crown-jewel or requires 2FA; a person deletes it in "
-                       "the browser")
+    _refuse_2fa_host(row)
     live = await db.fetchone("SELECT COUNT(*) AS n FROM sessions WHERE host_id=?"
                              " AND state IN ('creating','live')", host_id)
     kids = await db.fetchone("SELECT COUNT(*) AS n FROM hosts WHERE via_host_id=? AND id!=?"
@@ -1152,6 +1179,13 @@ async def integration_retire_host(host_id: int, request: Request, dry_run: bool 
         # sesiunile deschise sunt ale unor oameni: nu le închidem dintr-un token
         raise ApiError(409, "host.hasLiveSessions", "the host has live sessions; close them first")
     await _refuse_if_jump_children(host_id)
+    # starea de ACUM, imediat înainte de pasul ireversibil (între timp: marcat 2FA / crown-jewel,
+    # mutat, sau şters şi id-ul reutilizat de alt host)
+    cur = await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)
+    if (not _integration_reachable(cur, tok["enroll_root"]) or cur["require_2fa"]
+            or cur["token_hash"] != row["token_hash"]):
+        raise ApiError(409, "integration.changedMeanwhile",
+                       "the host changed meanwhile; read it again and retry")
     conn = core.sources.pop(host_id, None)
     if conn:
         try:

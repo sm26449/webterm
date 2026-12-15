@@ -49,6 +49,9 @@ fail_first = {"n": 0}
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("content-length") or 0))
+        if self.path == "/redir":
+            self.send_response(302); self.send_header("Location", "/hook"); self.end_headers()
+            return
         if fail_first["n"] > 0:
             fail_first["n"] -= 1
             self.send_response(500); self.end_headers()
@@ -89,10 +92,18 @@ async def main():
     config.INTEGRATION_WEBHOOK_URL = "http://127.0.0.1:%d/hook" % srv.server_address[1]
     config.INTEGRATION_WEBHOOK_SECRET = SECRET
     # poarta de reţea a webhook-urilor refuză adresele locale; aici receptorul de test E local
-    real_opener = inthook.email_alerts._checked_http_opener
     import urllib.request
-    inthook.email_alerts._checked_http_opener = lambda: urllib.request.build_opener(
-        urllib.request.ProxyHandler({}))
+    real_inthook_opener = inthook._opener
+
+    def plain_opener():         # ca `inthook._opener`, fără poarta de reţea: tot fără redirecturi
+        od = urllib.request.OpenerDirector()
+        for h in (urllib.request.UnknownHandler(), urllib.request.HTTPHandler(),
+                  urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPErrorProcessor()):
+            od.add_handler(h)
+        return od
+    check("opener-ul real nu are handler de redirect", not any(
+        isinstance(h, urllib.request.HTTPRedirectHandler) for h in real_inthook_opener().handlers))
+    inthook._opener = plain_opener
     inthook.ATTEMPT_DELAYS = (0.0, 0.05, 0.05)
 
     check("eveniment necunoscut refuzat", inthook.emit("host.pwned", host) is False)
@@ -130,6 +141,18 @@ async def main():
     check("după ultima încercare evenimentul e abandonat şi numărat", inthook.stats["failed"] == failed0 + 1
           and not received, repr(inthook.stats))
     fail_first["n"] = 0
+    # un 302 nu e o livrare: urmat ca GET fără corp, ar fi părut „trimis" fără să ajungă nicăieri
+    hook_url = config.INTEGRATION_WEBHOOK_URL
+    config.INTEGRATION_WEBHOOK_URL = hook_url.replace("/hook", "/redir")
+    failed0 = inthook.stats["failed"]
+    inthook.emit("host.online", host)
+    for _ in range(100):
+        if inthook.stats["failed"] > failed0:
+            break
+        await asyncio.sleep(0.05)
+    check("răspuns 302: neurmat, numărat ca eşec", inthook.stats["failed"] == failed0 + 1 and not received,
+          repr((inthook.stats, len(received))))
+    config.INTEGRATION_WEBHOOK_URL = hook_url
     inthook.emit("host.online", host)
     await drain(1)
     check("coada merge mai departe după un abandon", len(received) == 1
@@ -203,7 +226,7 @@ async def main():
     check("niciun eveniment nu poartă numele hostului adăugat de mână",
           all(b"de-mana" not in b for _, b in received))
 
-    inthook.email_alerts._checked_http_opener = real_opener
+    inthook._opener = real_inthook_opener
     srv.shutdown()
     print(f"\n{ok}/{total}")
     return ok == total

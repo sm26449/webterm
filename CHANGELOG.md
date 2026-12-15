@@ -22,8 +22,8 @@ back.
   scope (alone or together with `enroll`, same root folder) can rename, move between subfolders
   of the root, re-tag and retire the agent hosts found there, and find one by its `external_id`.
   It gives no shell and reaches nothing outside the root folder. It can turn *Require 2FA* on but
-  not off, cannot move or retire a *Require 2FA* host, cannot touch a crown-jewel host and never
-  closes a live session, because a token that sits in another system has to be assumed stolen.
+  not off, can only read a *Require 2FA* host, does not see a crown-jewel host and never closes a
+  live session, because a token that sits in another system has to be assumed stolen.
 - **Host events for a control plane.** With `WEBTERM_INTEGRATION_WEBHOOK_URL` and a secret set,
   the gateway sends `host.enrolled`, `host.online`, `host.offline` and `host.retired` as signed
   JSON (HMAC-SHA256 over the timestamp and the body), retried with backoff. Only hosts that have

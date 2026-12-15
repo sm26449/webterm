@@ -162,7 +162,6 @@ const ro: Lang = {
     'err.enroll.invalid': "Tokenul de înrolare e invalid sau a expirat.",
     'err.integration.badName': "Numele trebuie să aibă între 1 și {max} caractere.",
     'err.integration.cannotClear2fa': "Un token poate porni „Cere 2FA”, niciodată opri. Asta o face o persoană, din browser.",
-    'err.integration.needsPerson': "Hostul acesta e marcat crown-jewel sau cere 2FA. Schimbarea o face o persoană, din browser.",
     'err.integration.changedMeanwhile': "Hostul s-a schimbat între timp. Citiți-l din nou și reîncercați.",
     'err.enroll.badFolder': "Folder: cel mult 4 părți separate prin /, fiecare de 1–40 de caractere (litere, cifre, . _ - și spații), începând cu o literă sau o cifră.",
     'err.enroll.badMaxUses': "max_uses trebuie să fie între 1 și {max}.",

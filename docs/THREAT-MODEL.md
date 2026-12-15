@@ -263,13 +263,16 @@ See [design/ARCHITECTURE.md](design/ARCHITECTURE.md) for the agent's resilience
    note, external id and online state; renaming them; moving them between subfolders of the root
    and changing their tags, which changes **who sees them** (a tag or folder that some role is
    bound to gives those people the host, and removing one takes it away); turning *Require 2FA*
-   on; and retiring them, which removes the host from EverShell together with its forwards,
+   on (when its creator holds `host.admin` there); and retiring them, which removes the host from EverShell together with its forwards,
    deploy-key records and session history (the audit log stays). That last one is the real
    damage: the second access path to those machines is gone until they are enrolled again. What
    it does not allow: a shell, a command, a file, a session, a credential, turning *Require 2FA*
-   off, moving or retiring a *Require 2FA* host, touching a crown-jewel host, closing a live
-   session, or anything on a host outside the root folder (those answer exactly like a host that
-   does not exist). It never exceeds what its creator holds on the host. Keep hosts that matter
+   off, any change to a *Require 2FA* host (it can only read one), seeing or touching a
+   crown-jewel host, closing a live session, or anything on a host outside the root folder (those
+   answer exactly like a host that does not exist). A rename has one side effect worth knowing:
+   `WEBTERM_OIDC_ROLE_MAP` names hosts by name and resolves them at start, so a token that renames
+   a host to a name the map uses can make that entry ambiguous (skipped) or attach it to its own
+   host at the next restart, the same as a person with `host.edit` can. It never exceeds what its creator holds on the host. Keep hosts that matter
    out of the root folder or mark them *Require 2FA*.
 
    **The integration webhook secret** only signs outgoing

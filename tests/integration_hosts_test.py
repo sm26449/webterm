@@ -67,6 +67,7 @@ async def main():
         ssh = await mk("switch", "kolokat", connection_type="ssh", hostname="10.0.0.9",
                        ssh_username="admin", auth_method="password", credential="x")
         await db.execute("UPDATE hosts SET crown_jewel=1 WHERE id=?", crown)
+        upper = await mk("alt-caz", "Kolokat/x")
         await db.execute("UPDATE hosts SET external_id='ext-out' WHERE id=?", outside)
 
         r = await c.post("/api/tokens", json={"name": "k", "scopes": ["hosts", "read"],
@@ -95,7 +96,9 @@ async def main():
         # ── 1. ce vede ───────────────────────────────────────────────────────────────────────
         lst = (await t.get("/api/integration/hosts")).json()
         ids = sorted(h["id"] for h in lst)
-        check("lista: doar hosturile-agent de sub rădăcină", ids == sorted([a, b, crown, twofa]), repr(ids))
+        check("lista: doar hosturile-agent de sub rădăcină, fără cel crown-jewel", ids == sorted([a, b, twofa]), repr(ids))
+        check("folder care diferă doar prin majuscule NU e sub rădăcină (listă şi GET)",
+              upper not in ids and (await t.get("/api/integration/hosts/%d" % upper)).status_code == 404)
         check("fără `kolokat2` (alt folder), fără SSH, fără producţie",
               near not in ids and ssh not in ids and outside not in ids)
         check("niciun secret în răspuns", all(not ({"token_encrypted", "credential_encrypted", "token_hash"} & set(h))
@@ -159,22 +162,23 @@ async def main():
         r = await t.patch("/api/integration/hosts/%d" % twofa, json={"require_2fa": False})
         check("nu poate SCOATE Require 2FA", r.status_code == 403
               and r.json().get("code") == "integration.cannotClear2fa" and (await host(twofa))["require_2fa"] == 1, r.text)
-        r = await t.patch("/api/integration/hosts/%d" % twofa, json={"folder": "altundeva"})
-        check("host cu 2FA: nu-l poate muta", r.status_code == 403
-              and r.json().get("code") == "integration.needsPerson", r.text)
-        r = await t.patch("/api/integration/hosts/%d" % twofa, json={"tags": "x"})
-        check("host cu 2FA: nu-i poate schimba etichetele", r.status_code == 403, r.text)
-        r = await t.patch("/api/integration/hosts/%d" % twofa, json={"name": "nod-1", "external_id": "kolokat:node/1"})
-        check("host cu 2FA: numele şi id-ul extern se pot ţine în pas", r.status_code == 200
-              and (await host(twofa))["name"] == "nod-1", r.text)
+        for body in ({"folder": "altundeva"}, {"tags": "x"}, {"name": "nod-1"}, {"external_id": "kolokat:node/1"}):
+            r = await t.patch("/api/integration/hosts/%d" % twofa, json=body)
+            check("host cu 2FA: %s refuzat (INV-06: tokenul doar îl citeşte)" % list(body)[0], r.status_code == 403
+                  and r.json().get("code") == "host.needs2faNoToken", r.text)
+        check("host cu 2FA neatins", (await host(twofa))["name"] == "nod" and (await host(twofa))["folder"] == "kolokat")
+        check("…dar îl poate citi", (await t.get("/api/integration/hosts/%d" % twofa)).json().get("require_2fa") is True)
+        r = await t.patch("/api/integration/hosts/%d" % twofa, json={"require_2fa": True})
+        check("require_2fa:true pe un host care îl are deja: fără schimbare", r.status_code == 200
+              and r.json()["changed"] is False, r.text)
         r = await t.patch("/api/integration/hosts/%d" % b, json={"require_2fa": True})
         check("poate PUNE Require 2FA", r.status_code == 200 and (await host(b))["require_2fa"] == 1, r.text)
-        r = await t.patch("/api/integration/hosts/%d" % b, json={"require_2fa": True})
-        check("…a doua oară: fără schimbare", r.json().get("changed") is False, r.text)
+        r0 = await t.patch("/api/integration/hosts/999998", json={"name": "x"})
         for body in ({"name": "x"}, {"folder": "y"}, {"require_2fa": True}, {"external_id": "z"}):
             r = await t.patch("/api/integration/hosts/%d" % crown, json=body)
-            check("crown-jewel: %s refuzat" % list(body)[0], r.status_code == 403
-                  and r.json().get("code") == "integration.needsPerson", r.text)
+            check("crown-jewel: %s → ca un host inexistent (marcajul nu se trădează)" % list(body)[0],
+                  r.status_code == 404 and r.json() == r0.json(), r.text)
+        check("crown-jewel: nici GET", (await t.get("/api/integration/hosts/%d" % crown)).status_code == 404)
         check("crown-jewel neatins", (await host(crown))["name"] == "bijuterie")
 
         # ── retragerea ───────────────────────────────────────────────────────────────────────
@@ -200,12 +204,14 @@ async def main():
             r = await t.delete("/api/integration/hosts/%d" % hid)
             check("DELETE pe host #%d din afară: acelaşi răspuns, host neatins" % hid,
                   r.status_code == 200 and r.json()["retired"] is False and await host(hid) is not None, r.text)
-        for hid in (twofa, crown):
-            r = await t.delete("/api/integration/hosts/%d" % hid)
-            check("DELETE pe host #%d (2FA / crown-jewel) → 403, rămâne" % hid, r.status_code == 403
-                  and await host(hid) is not None, r.text)
+        r = await t.delete("/api/integration/hosts/%d" % twofa)
+        check("DELETE pe host cu 2FA → 403, rămâne", r.status_code == 403
+              and r.json().get("code") == "host.needs2faNoToken" and await host(twofa) is not None, r.text)
         r = await t.delete("/api/integration/hosts/%d" % twofa, params={"dry_run": "true"})
         check("…şi dry_run spune la fel", r.status_code == 403, r.text)
+        r = await t.delete("/api/integration/hosts/%d" % crown)
+        check("DELETE pe crown-jewel: ca unul inexistent, rămâne", r.status_code == 200
+              and r.json()["retired"] is False and await host(crown) is not None, r.text)
 
         # hostul mutat de un om în afara rădăcinii iese de sub token
         await db.execute("UPDATE hosts SET folder='productie' WHERE id=?", b)
@@ -219,10 +225,49 @@ async def main():
         authz.bump_epoch()
         check("creator retrogradat → tokenul nu mai citeşte", (await t.get("/api/integration/hosts")).status_code == 403)
         r = await t.patch("/api/integration/hosts/%d" % twofa, json={"name": "y"})
-        check("…şi nu mai scrie", r.status_code == 403 and (await host(twofa))["name"] == "nod-1", r.text)
+        check("…şi nu mai scrie", r.status_code == 403 and (await host(twofa))["name"] == "nod", r.text)
         for bnd in saved:
             await db.execute("UPDATE role_bindings SET role_id=? WHERE id=?", bnd["role_id"], bnd["id"])
         authz.bump_epoch()
+
+    # ── creator cu rol limitat: tokenul nu-l depăşeşte ────────────────────────────────────────
+    import json as _json
+    async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30, headers=_ORIGIN) as c:
+        await c.post("/api/login", json={"email": "a@b.co", "password": PW})
+        c1 = (await c.post("/api/hosts", json={"name": "c1", "folder": "kolokat"})).json()["id"]
+    await db.execute("INSERT INTO roles(key, name, description, perms, builtin, created, updated)"
+                     " VALUES(NULL, 'editor', '', ?, 0, ?, 0)",
+                     _json.dumps(["hosts.create", "hosts.sync", "tokens.create", "host.view", "host.edit"]), time.time())
+    editor = (await db.fetchone("SELECT id FROM roles WHERE name='editor'"))["id"]
+    saved = await db.fetchall("SELECT * FROM role_bindings")
+    await db.execute("UPDATE role_bindings SET role_id=?", editor)
+    authz.bump_epoch()
+    async with bearer(tok) as t:
+        r = await t.patch("/api/integration/hosts/%d" % c1, json={"name": "c1-nou"})
+        check("creator cu host.edit: tokenul redenumeşte", r.status_code == 200 and (await host(c1))["name"] == "c1-nou", r.text)
+        r = await t.patch("/api/integration/hosts/%d" % c1, json={"require_2fa": True})
+        check("creator fără host.admin: tokenul NU poate porni Require 2FA", r.status_code == 403
+              and r.json().get("code") == "authz.denied" and (await host(c1))["require_2fa"] == 0, r.text)
+        r = await t.delete("/api/integration/hosts/%d" % c1)
+        check("creator fără host.admin: DELETE → 403, nu „retired: false”", r.status_code == 403
+              and await host(c1) is not None, r.text)
+        await db.execute("UPDATE roles SET perms=? WHERE id=?",
+                         _json.dumps(["hosts.create", "hosts.sync", "tokens.create", "host.view"]), editor)
+        authz.bump_epoch()
+        r = await t.patch("/api/integration/hosts/%d" % c1, json={"name": "z"})
+        check("creator doar cu host.view: PATCH → 403", r.status_code == 403 and (await host(c1))["name"] == "c1-nou", r.text)
+        check("…dar citirea merge", (await t.get("/api/integration/hosts/%d" % c1)).status_code == 200)
+        # un PATCH de folder nu readuce etichete scoase de un om între timp: se scriu doar câmpurile trimise
+        await db.execute("UPDATE roles SET perms=? WHERE id=?", _json.dumps(
+            ["hosts.create", "hosts.sync", "tokens.create", "host.view", "host.edit", "host.admin"]), editor)
+        authz.bump_epoch()
+        await db.execute("UPDATE hosts SET tags='vechi' WHERE id=?", c1)
+        r = await t.patch("/api/integration/hosts/%d" % c1, json={"folder": "mutat"})
+        check("PATCH doar de folder lasă etichetele cum sunt ACUM", (await host(c1))["tags"] == "vechi"
+              and (await host(c1))["folder"] == "kolokat/mutat", r.text)
+    for bnd in saved:
+        await db.execute("UPDATE role_bindings SET role_id=? WHERE id=?", bnd["role_id"], bnd["id"])
+    authz.bump_epoch()
 
     check("TOKEN_NEVER neschimbat: tokenurile nu ţin host.edit / host.admin / hosts.create",
           {"hosts.create", "host.edit", "host.admin"} <= authz.TOKEN_NEVER and "hosts.sync" not in authz.TOKEN_NEVER)
