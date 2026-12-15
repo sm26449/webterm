@@ -184,7 +184,11 @@ def main():
                     # scope-ul `enroll` (integrare): emite/listează/revocă tokenuri de înrolare
                     # scurte, sub folderul-rădăcină al tokenului; nimic despre hosturi existente
                     ("POST", "/api/enroll-tokens"), ("GET", "/api/enroll-tokens"),
-                    ("DELETE", "/api/enroll-tokens/{gid}")}
+                    ("DELETE", "/api/enroll-tokens/{gid}"),
+                    # scope-ul `hosts`: ţine în pas şi retrage hosturile de sub rădăcina tokenului
+                    ("GET", "/api/integration/hosts"), ("GET", "/api/integration/hosts/{host_id}"),
+                    ("PATCH", "/api/integration/hosts/{host_id}"),
+                    ("DELETE", "/api/integration/hosts/{host_id}")}
     check("tokenurile de automatizare: EXACT lista albă de dinainte (status/hosts/sessions/run)",
           tok_routes == expected_tok, str(sorted(tok_routes ^ expected_tok)))
 

@@ -180,6 +180,42 @@ def enroll_folder(root: str, sub) -> str:
     return root + "/" + "/".join(segs)
 
 
+# scope-urile de integrare ale tokenurilor de automatizare → permisiunea pe care o cere fiecare
+INTEGRATION_SCOPES = {"enroll": "hosts.enroll", "hosts": "hosts.sync"}
+
+
+def creator_may(creator, perm: str) -> bool:
+    """Creatorul unui token de integrare trebuie să aibă ACUM şi `hosts.create` (tokenul pune şi
+    mută hosturi în foldere), şi permisiunea scope-ului: una singură pierdută opreşte tokenul."""
+    return creator is not None and creator.has_global("hosts.create") and creator.has_global(perm)
+
+
+async def integration_token(request, user, scope: str) -> dict:
+    """Rândul tokenului de automatizare care face cererea pe o rută de integrare, sau refuz.
+    Rutele sunt DOAR pentru tokenuri: din browser aceleaşi acţiuni cer parola şi al doilea factor
+    pe rutele lor obişnuite, iar aici nu le cere nimeni. Fără folder-rădăcină nu facem nimic
+    (fail closed)."""
+    if not (isinstance(user, dict) and user.get("is_token")):     # cookie: `user` e un rând din DB
+        raise ApiError(403, "enroll.tokenOnly",
+                       "this route is for automation tokens with an integration scope; in the "
+                       "browser use the normal host actions")
+    tok = await db.fetchone("SELECT * FROM api_tokens WHERE id=?", user["token_id"])
+    root = (tok["enroll_root"] or "") if tok else ""
+    creator = getattr(authz.grants_of(request), "creator", None)
+    if not root or not creator_may(creator, INTEGRATION_SCOPES[scope]):
+        raise ApiError(403, "enroll.notAllowed",
+                       "this token can no longer act (no root folder, or its creator lost the "
+                       "permission behind it)")
+    return dict(tok)
+
+
+def under_root(folder, root: str) -> bool:
+    """Hostul stă în folderul-rădăcină sau într-un subfolder al lui. Folderele sunt nume plate:
+    `kolokat2` NU e sub `kolokat`."""
+    folder = folder or ""
+    return bool(root) and (folder == root or folder.startswith(root + "/"))
+
+
 # Politicile de credenţiale cunoscute. Serverul accepta ORICE text: un `credential_policy` scris
 # greşit printr-un client API (`"Ask"`, `"never"`) era tratat ca `stored` în unele locuri şi ca
 # altceva în altele (3.5.2). Refuzăm la intrare, cu cod.

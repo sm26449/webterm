@@ -299,6 +299,7 @@ Derived capabilities, which deliberately have **no bit of their own**:
 |---|---|
 | `hosts.create` | Add host, import CSV, test connection, pending SSH key, enroll groups (create, list, revoke). Also needed to move a host between folders or tags. |
 | `hosts.enroll` | Issue short enrollment tokens through the API (`/api/enroll-tokens`). Only an automation token with the `enroll` scope uses it, and only under the root folder fixed on that token; it does not see, move or edit existing hosts. Narrower than `hosts.create` so that a token can hold it while `hosts.create` stays in `TOKEN_NEVER`. |
+| `hosts.sync` | Keep hosts in step and retire them through the API (`/api/integration/hosts`). Only an automation token with the `hosts` scope uses it, only on agent hosts in the root folder fixed on that token or below it, and never beyond what its creator can do on that host (`host.view` / `host.edit` / `host.admin`). A crown-jewel host is out of reach; on a *Require 2FA* host only name, note and external id can change. |
 | `hosts.export` | CSV export. Filtered to visible hosts in any case. |
 | `settings.manage` | Command guard, watermark, SMTP/webhook (+ tests), alert thresholds, forward domain, deploy-key policy, update-check toggle and refresh. |
 | `users.manage` | Create and delete accounts; add and remove role bindings (subject to the no-escalation rule, §A.6.6). |
@@ -339,7 +340,7 @@ shell-integration command, own SSH keys (3.7), and `/api/me/permissions`.
 | Host: host.wake | ✓ | ✓ | ✓ | — |
 | Host: host.edit, host.admin | ✓ | ✓ | — | — |
 | Host: ssh.login (3.7) | ✓ | ✓ | ✓ | — |
-| Global: hosts.create, hosts.enroll, hosts.export | ✓ | ✓ | — | — |
+| Global: hosts.create, hosts.enroll, hosts.sync, hosts.export | ✓ | ✓ | — | — |
 | Global: settings.manage | ✓ | ✓ | — | — |
 | Global: users.manage | ✓ | ✓ (cannot touch Owners) | — | — |
 | Global: roles.manage | ✓ | ✓ (no-escalation) | — | — |
@@ -488,6 +489,11 @@ These routes return data about more than one host. Each one filters with
   **root folder**, stored on the token: every host it enrolls lands in that folder or below it.
   The enrollment tokens it issues stop working when it is revoked or expires, or when its creator
   loses `hosts.create` or `hosts.enroll`.
+- Scope `hosts` (same integration, may share a token with `enroll`, never with `read`/`run`):
+  opens only `/api/integration/hosts`. Ceiling: the single permission `hosts.sync`. The handler
+  then limits every call to agent hosts under the token's root folder and to what the creator
+  holds on that host. `host.edit` and `host.admin` stay in `TOKEN_NEVER`: the token never
+  reaches the browser's host routes (credentials, connection, step-up, uninstall).
 - `security.require_scope` currently returns `{"id": None, …}`. With `authz.Principal`, the token
   finally has an `actor_id` (its creator) and `via=token:<id>` in the audit log.
 
@@ -1758,6 +1764,10 @@ describe the pre-3.6 state this design started from.
 | `/api/enroll-tokens` | POST | `hosts.enroll` | G | automation token with scope `enroll` only (a cookie gets 403 `enroll.tokenOnly`); ≤ 60 min, 1–500 uses, 500 machines per hour, folder under the token's root; the creator must still hold `hosts.create` and `hosts.enroll` |
 | `/api/enroll-tokens` | GET | `hosts.enroll` | G | only the tokens this automation token issued |
 | `/api/enroll-tokens/{gid}` | DELETE | `hosts.enroll` | G | own only; idempotent |
+| `/api/integration/hosts` | GET | `hosts.sync` | G | automation token with scope `hosts` only; agent hosts under the token's root that its creator sees |
+| `/api/integration/hosts/{host_id}` | GET | `hosts.sync` | G | 404 outside the root, identical to a missing host |
+| `/api/integration/hosts/{host_id}` | PATCH | `hosts.sync` | G | creator needs `host.edit` on the host; folder stays under the root; Require 2FA can only be turned on; crown-jewel refused |
+| `/api/integration/hosts/{host_id}` | DELETE | `hosts.sync` | G | creator needs `host.admin`; refused for Require 2FA and crown-jewel hosts and while sessions are live; `?dry_run=true`; idempotent |
 
 ### A.4 Instance settings, backups, signing (G)
 

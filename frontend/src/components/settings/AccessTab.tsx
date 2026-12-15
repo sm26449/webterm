@@ -31,10 +31,12 @@ export default function AccessTab(props: { onAccountChanged: () => void }) {
   // ── Token-uri de automatizare (cron/CI/monitorizare) ──
   // 3.6.10: plafon de rol + scope. Implicit cel mai mic: Viewer peste toate hosturile (fără `run`).
   // Rolurile custom apar doar dacă le poţi citi (/api/roles cere users.manage sau roles.manage).
-  const emptyTok = { name: '', read: true, run: false, enroll: false, enroll_root: '', days: 90,
+  const emptyTok = { name: '', read: true, run: false, enroll: false, hosts: false, enroll_root: '', days: 90,
     current_password: '', role: 'viewer', scope_kind: 'all' as ScopeKind, scope_value: '' }
   const [tokens, setTokens] = useState<TokenRow[]>([])
   const [newTok, setNewTok] = useState(emptyTok)
+  // domeniile de integrare (enroll / hosts) stau doar între ele: fără read/run, fără plafon de rol
+  const integ = newTok.enroll || newTok.hosts
   const [tokHosts, setTokHosts] = useState<Host[]>([])
   const [tokRoles, setTokRoles] = useState<RolesCatalogue | null>(null)
   const tokHostName = (id: number) => tokHosts.find((h) => h.id === id)?.name
@@ -67,15 +69,15 @@ export default function AccessTab(props: { onAccountChanged: () => void }) {
     setTokErr(''); setTokPlain(''); setBusy(true)
     try {
       // `enroll` stă singur pe token (serverul refuză amestecul): fără read/run, fără plafon de rol
-      const scopes = newTok.enroll ? ['enroll']
-        : [newTok.read && 'read', newTok.run && 'run'].filter(Boolean) as string[]
+      const scopes = (integ ? [newTok.enroll && 'enroll', newTok.hosts && 'hosts']
+        : [newTok.read && 'read', newTok.run && 'run']).filter(Boolean) as string[]
       // second_gate: un token e o credenţială persistentă → dacă serverul cere al doilea factor,
       // withSecondFactor cere codul şi reîncearcă (ca la înrolarea unui passkey).
       const r = await tokReauth(t('access.reauth.addToken', { name: newTok.name }),
         (cred) => withSecondFactor((extra) => api<{ token: string; tokens: TokenRow[] }>('/api/tokens', {
           method: 'POST',
           body: JSON.stringify({ name: newTok.name, scopes, days: newTok.days,
-                                 ...(newTok.enroll ? { enroll_root: newTok.enroll_root.trim() }
+                                 ...(integ ? { enroll_root: newTok.enroll_root.trim() }
                                    : newTok.role ? { ...roleBody(newTok.role), scope_kind: newTok.scope_kind,
                                      scope_value: newTok.scope_kind === 'all' ? '' : newTok.scope_value.trim() } : {}),
                                  ...cred, ...extra }),
@@ -239,7 +241,7 @@ export default function AccessTab(props: { onAccountChanged: () => void }) {
   // numit explicit (parola cheii ≠ parola ta EverShell); motivul unui buton dezactivat stă lângă el.
   const tokWhy = !newTok.name ? t('settings.tokens.whyName')
     : tokPlan === 'password' && !newTok.current_password ? t('settings.tokens.whyPassword')
-    : newTok.enroll ? (newTok.enroll_root.trim() ? '' : t('settings.tokens.whyEnrollRoot'))
+    : integ ? (newTok.enroll_root.trim() ? '' : t('settings.tokens.whyEnrollRoot'))
     : !!newTok.role && !scopeOk(newTok.scope_kind, newTok.scope_value) ? t('settings.tokens.whyScope') : ''
   return (
     <div className="flex flex-col gap-4">
@@ -448,12 +450,12 @@ export default function AccessTab(props: { onAccountChanged: () => void }) {
             <legend className="text-sm font-medium text-slate-300">{t('settings.tokens.scopes')}</legend>
             <div className="flex flex-wrap items-center gap-4 text-sm text-slate-300">
               <label className="flex items-center gap-2">
-                <input type="checkbox" checked={newTok.read && !newTok.enroll} disabled={newTok.enroll}
+                <input type="checkbox" checked={newTok.read && !integ} disabled={integ}
                   onChange={(e) => setNewTok({ ...newTok, read: e.target.checked })} />
                 {t('settings.tokens.scopeRead')}
               </label>
               <label className="flex items-center gap-2">
-                <input type="checkbox" checked={newTok.run && !newTok.enroll} disabled={newTok.enroll}
+                <input type="checkbox" checked={newTok.run && !integ} disabled={integ}
                   onChange={(e) => setNewTok({ ...newTok, run: e.target.checked })} />
                 {t('settings.tokens.scopeRun')}
               </label>
@@ -462,15 +464,20 @@ export default function AccessTab(props: { onAccountChanged: () => void }) {
                   onChange={(e) => setNewTok({ ...newTok, enroll: e.target.checked })} />
                 {t('settings.tokens.scopeEnroll')}
               </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={newTok.hosts} data-token-hosts
+                  onChange={(e) => setNewTok({ ...newTok, hosts: e.target.checked })} />
+                {t('settings.tokens.scopeHosts')}
+              </label>
             </div>
           </fieldset>
-          {newTok.enroll && (
+          {integ && (
             <Field label={t('settings.tokens.enrollRoot')} hint={t('settings.tokens.enrollRootHint')}>
               <input value={newTok.enroll_root} maxLength={60} required data-token-enroll-root-input
                 onChange={(e) => setNewTok({ ...newTok, enroll_root: e.target.value })} className={field} />
             </Field>
           )}
-          {!newTok.enroll && <>
+          {!integ && <>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
             <Field label={t('settings.tokens.role')} className="sm:w-56">
               <select value={newTok.role} className={field} data-token-role

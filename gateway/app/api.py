@@ -1939,7 +1939,7 @@ async def me_permissions(user=Depends(security.require_user)):
 # Cerute de auditul extern pentru joburi de mentenanţă / monitorizare. Nu sunt conturi:
 # merg pe o listă albă mică (`security.require_scope`), au expirare obligatorie şi NU pot
 # atinge hosturile cu 2FA. Crearea/revocarea se fac doar din browser, cu re-auth.
-TOKEN_SCOPES = ("read", "run", "enroll")
+TOKEN_SCOPES = ("read", "run", "enroll", "hosts")
 TOKEN_MAX_DAYS = 365
 
 
@@ -2136,27 +2136,31 @@ async def create_token(body: TokenIn, request: Request, user=Depends(authz.perm(
         raise ApiError(400, "token.nameRequired", "give it a name (so you know what you are revoking)")
     scopes = [s for s in body.scopes if s in TOKEN_SCOPES]
     if not scopes:
-        raise ApiError(400, "token.scopeRequired", "pick at least one scope (read / run / enroll)")
+        raise ApiError(400, "token.scopeRequired",
+                       "pick at least one scope (read / run / enroll / hosts)")
     enroll_root = None
-    if "enroll" in scopes:
+    integ = [sc for sc in scopes if sc in hostmodel.INTEGRATION_SCOPES]
+    if integ:
         # Un token care înrolează creează hosturi într-un folder, deci în faţa oricui are un rol
         # acolo: îl poate emite doar cine poate adăuga hosturi oriunde (ca tokenul de grup din UI),
         # la scope `all` (o permisiune globală nu se citeşte dintr-un plafon de folder/host), iar
         # folderul-rădăcină îl fixează omul, aici, nu automatizarea.
         authz.require_global(grants, "hosts.create")
-        # …şi `hosts.enroll`, pe care rutele o cer la fiecare apel: un rol custom cu `hosts.create`
-        # dar fără ea ar fi creat un token care nu merge niciodată (review)
-        authz.require_global(grants, "hosts.enroll")
-        if len(scopes) > 1 or role is not None:
-            # singur pe token: amestecat cu read/run, un token furat ar şi vedea flota; iar un
-            # plafon de rol fără `hosts.enroll` (Operator, Viewer) l-ar goli în tăcere
+        # …şi permisiunea fiecărui scope, pe care rutele o cer la fiecare apel: un rol custom cu
+        # `hosts.create` dar fără ea ar fi creat un token care nu merge niciodată (review)
+        for sc in integ:
+            authz.require_global(grants, hostmodel.INTEGRATION_SCOPES[sc])
+        if len(integ) != len(scopes) or role is not None:
+            # `enroll` şi `hosts` pot sta împreună (aceeaşi rădăcină), dar nu cu read/run: un token
+            # furat ar vedea şi restul flotei; iar un plafon de rol fără permisiunile lor
+            # (Operator, Viewer) l-ar goli în tăcere
             raise ApiError(400, "token.enrollAlone",
-                           "the enroll scope cannot be combined with read/run or a role cap; "
-                           "create a separate token for it")
+                           "the enroll and hosts scopes cannot be combined with read/run or a "
+                           "role cap; create a separate token for them")
         if tkind != "all":
             raise ApiError(400, "token.enrollNeedsAll",
-                           "a token with the enroll scope cannot be limited to a folder, tag or "
-                           "host; its root folder is the limit")
+                           "a token with the enroll or hosts scope cannot be limited to a "
+                           "folder, tag or host; its root folder is the limit")
         enroll_root = hostmodel.norm_enroll_root(body.enroll_root)
     days = min(max(int(body.days), 1), TOKEN_MAX_DAYS)   # expirarea NU e opțională
     raw = security.TOKEN_PREFIX + security.new_token()
@@ -2272,12 +2276,6 @@ ENROLL_API_HOSTS_PER_HOUR = 500
 ENROLL_API_KEEP = 86400        # rândurile expirate de mai mult de o zi se şterg (rămâne auditul)
 
 
-def _may_enroll(g) -> bool:
-    """Creatorul unui token `enroll` trebuie să aibă ACUM ambele permisiuni: una singură pierdută
-    opreşte şi emiterea, şi tokenurile deja emise (aceeaşi regulă în ambele locuri)."""
-    return g is not None and g.has_global("hosts.create") and g.has_global("hosts.enroll")
-
-
 class EnrollTokenIn(BaseModel):
     name: str = ""
     expires_in_minutes: int = ENROLL_API_MAX_MINUTES
@@ -2294,30 +2292,10 @@ def _enroll_token_row(r) -> dict:
             "revoked": bool(r["revoked"]), "expired": r["expires"] < time.time()}
 
 
-async def _enroll_api_token(request: Request, user) -> dict:
-    """Rândul tokenului de automatizare care face cererea. Rutele sunt DOAR pentru tokenuri: din
-    browser, un token reutilizabil de creare hosturi cere parola şi al doilea factor
-    (`/api/enroll-groups`), iar aici nu le cere nimeni."""
-    if not (isinstance(user, dict) and user.get("is_token")):     # cookie: `user` e un rând din DB
-        raise ApiError(403, "enroll.tokenOnly",
-                       "this route is for automation tokens with the enroll scope; in the browser "
-                       "use + host → Many machines")
-    tok = await db.fetchone("SELECT * FROM api_tokens WHERE id=?", user["token_id"])
-    root = (tok["enroll_root"] or "") if tok else ""
-    # creatorul trebuie să poată adăuga hosturi ACUM (un rol retras opreşte şi tokenul lui);
-    # fără rădăcină nu înrolăm nicăieri (fail closed)
-    creator = getattr(authz.grants_of(request), "creator", None)
-    if not root or not _may_enroll(creator):
-        raise ApiError(403, "enroll.notAllowed",
-                       "this token can no longer enroll hosts (no root folder, or its creator "
-                       "may not add hosts any more)")
-    return dict(tok)
-
-
 @router.post("/api/enroll-tokens")
 async def create_enroll_token(body: EnrollTokenIn, request: Request,
                               user=Depends(authz.perm('hosts.enroll', tokens='enroll'))):
-    tok = await _enroll_api_token(request, user)
+    tok = await hostmodel.integration_token(request, user, "enroll")
     name = (body.name.strip() or "api")[:60]
     minutes = min(max(int(body.expires_in_minutes), 1), ENROLL_API_MAX_MINUTES)
     max_uses = int(body.max_uses)
@@ -2372,7 +2350,7 @@ async def create_enroll_token(body: EnrollTokenIn, request: Request,
 @router.get("/api/enroll-tokens")
 async def list_enroll_tokens(request: Request,
                              user=Depends(authz.perm('hosts.enroll', tokens='enroll'))):
-    tok = await _enroll_api_token(request, user)
+    tok = await hostmodel.integration_token(request, user, "enroll")
     rows = await db.fetchall("SELECT * FROM enroll_groups WHERE api_token_id=?"
                              " ORDER BY created DESC LIMIT 500", tok["id"])
     return [_enroll_token_row(r) for r in rows]
@@ -2381,7 +2359,7 @@ async def list_enroll_tokens(request: Request,
 @router.delete("/api/enroll-tokens/{gid}")
 async def revoke_enroll_token(gid: int, request: Request,
                               user=Depends(authz.perm('hosts.enroll', tokens='enroll'))):
-    tok = await _enroll_api_token(request, user)
+    tok = await hostmodel.integration_token(request, user, "enroll")
     # doar ale lui; al altcuiva arată ca unul inexistent. Idempotent: deja revocat = tot 200.
     row = await db.fetchone("SELECT id FROM enroll_groups WHERE id=? AND api_token_id=?",
                             gid, tok["id"])
@@ -6510,8 +6488,8 @@ async def group_install_script(group_token: str, request: Request):
         # necunoscut (fără oracol despre motiv).
         parent = await db.fetchone("SELECT created_by_id FROM api_tokens WHERE id=? AND expires>?",
                                    probe["api_token_id"], time.time())
-        if (not parent or not parent["created_by_id"] or not _may_enroll(
-                await authz.grants_for_user(parent["created_by_id"]))):
+        if (not parent or not parent["created_by_id"] or not hostmodel.creator_may(
+                await authz.grants_for_user(parent["created_by_id"]), "hosts.enroll")):
             raise ApiError(404, "enroll.invalid", "invalid, expired, revoked or exhausted enroll token")
         # id-ul maşinii în sistemul extern: fixat pe token (o singură utilizare) sau dat de fiecare
         # maşină în URL. Verificat ÎNAINTE de a consuma o utilizare.

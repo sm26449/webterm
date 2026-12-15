@@ -78,6 +78,10 @@ _CATALOGUE = (
     # fixat pe tokenul de automatizare. Mai îngustă decât `hosts.create` (care mută şi hosturi
     # existente între foldere), ca un token să o poată purta fără ca `TOKEN_NEVER` să se schimbe.
     ("hosts.enroll", "global", False),
+    # Integrare: un token cu scope `hosts` ţine în pas (nume, folder, etichete, id extern) şi
+    # retrage hosturile de sub folderul-rădăcină fixat pe el — niciodată mai mult decât poate
+    # creatorul lui pe acel host, niciodată pe unul crown-jewel.
+    ("hosts.sync", "global", False),
     ("hosts.export", "global", False),
     ("settings.manage", "global", False),
     ("users.manage", "global", False),
@@ -144,6 +148,8 @@ TOKEN_SCOPE_PERMS = {
     "run": frozenset({"host.view", "run"}),
     # doar rutele `/api/enroll-tokens`; nu vede şi nu atinge niciun host existent
     "enroll": frozenset({"hosts.enroll"}),
+    # doar rutele `/api/integration/hosts`, doar hosturile de sub rădăcina tokenului
+    "hosts": frozenset({"hosts.sync"}),
 }
 
 # 3.6.10 — what an automation token can NEVER hold, whatever role it is given and whoever created
