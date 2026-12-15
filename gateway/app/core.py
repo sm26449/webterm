@@ -30,7 +30,7 @@ from typing import Dict, Optional, Set
 import asyncssh
 import telnetlib3
 
-from . import authz, bgtasks, config, conntypes, db, email_alerts, mqttevents, netnames, osc133, push, security, signing, telnet, txhub
+from . import authz, bgtasks, config, conntypes, db, email_alerts, inthook, mqttevents, netnames, osc133, push, security, signing, telnet, txhub
 
 log = logging.getLogger("webterm")
 
@@ -3987,8 +3987,8 @@ async def sweep_hosts_offline() -> None:
     graced = mqttevents.startup_grace_over()
     try:
         rows = await db.fetchall(
-            "SELECT id, name, last_heartbeat, uninstalled_at, alerts_muted, offline_notified "
-            "FROM hosts WHERE " + conntypes.SQL_IS_AGENT)
+            "SELECT id, name, last_heartbeat, uninstalled_at, alerts_muted, offline_notified, "
+            "folder, external_id FROM hosts WHERE " + conntypes.SQL_IS_AGENT)
     except Exception:                       # noqa: BLE001 — observabilitatea nu rupe reaper-ul
         return
     for row in rows:
@@ -3998,6 +3998,11 @@ async def sweep_hosts_offline() -> None:
                 continue                    # niciodată conectat: nu e o cădere, e o neînrolare
             silent = now - hb
             muted = bool(row["alerts_muted"])
+            # webhook-ul de integrare: trecerile online/offline, independent de alerte şi de mute
+            # (sistemul extern vrea starea, nu un incident); după graţia de pornire, ca un gateway
+            # abia repornit să nu declare offline hosturi pe care încă nu le-a auzit
+            if graced:
+                inthook.observe_host(row, silent <= config.HEARTBEAT_STALE)
             # §7.1: observaţia ÎNAINTEA mute-ului şi a dedup-ului de email (un mute nu face absent un rău)
             if not graced and hb < mqttevents.PROCESS_START_WALL:
                 mqttevents.observe("host_offline", row["id"], "unknown")
@@ -4120,6 +4125,7 @@ async def purge_host(host_id: int, *, _depth: int = 0) -> None:
     persistent = [c["id"] for c in children if not c["ephemeral"]]
     if persistent:
         raise HostHasDependents(host_id, persistent)
+    gone = await db.fetchone("SELECT id, name, folder, external_id FROM hosts WHERE id=?", host_id)
     for c in children:
         await purge_host(c["id"], _depth=_depth + 1)
 
@@ -4193,6 +4199,8 @@ async def purge_host(host_id: int, *, _depth: int = 0) -> None:
         await db.execute("DELETE FROM hosts WHERE id=?", host_id)
         authz.bump_epoch()
 
+    if gone is not None:
+        inthook.retired(gone)       # webhook-ul de integrare: `host.retired` (doar cu id extern)
     # starea din RAM cheiată pe host_id — ar fi moştenită de hostul următor cu acelaşi id
     pending_updates.pop(host_id, None)
     update_blocked.pop(host_id, None)

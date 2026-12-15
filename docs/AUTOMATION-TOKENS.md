@@ -3,7 +3,8 @@
 API keys for scripts that have no browser and no passkey: a cron job that checks which hosts are
 offline, a CI step that runs one command on a host after a deploy, a monitoring probe that reads
 the gateway's status. A token is **not an account**: it opens a small, explicit whitelist of
-endpoints (four for `read`/`run`, three more for the separate `enroll` scope) and nothing else, it always expires, and it can never reach a host marked
+endpoints (four for `read`/`run`, seven more for the separate `enroll` and `hosts` integration
+scopes) and nothing else, it always expires, and it can never reach a host marked
 *Require 2FA*.
 
 Use a token when a machine needs to ask WebTerm something or run a non-interactive command.
@@ -57,7 +58,8 @@ carry no ambient cookie.
 |---|---|---|
 | `read` | `GET /api/status`, `GET /api/hosts`, `GET /api/sessions` | `/api/sessions` hides **every** session of a host marked *Require 2FA* when called with a token. |
 | `run` | `POST /api/hosts/{id}/run` | One command, one host, non-interactive. |
-| `enroll` | `POST /api/enroll-tokens`, `GET /api/enroll-tokens`, `DELETE /api/enroll-tokens/{id}` | Adds **new** machines only, under a root folder fixed on the token. Stands alone: it cannot be combined with `read`/`run` or a role. See [Enrolling new machines](#enrolling-new-machines-scope-enroll). |
+| `enroll` | `POST /api/enroll-tokens`, `GET /api/enroll-tokens`, `DELETE /api/enroll-tokens/{id}` | Adds **new** machines only, under a root folder fixed on the token. Cannot be combined with `read`/`run` or a role. See [Enrolling new machines](#enrolling-new-machines-scope-enroll). |
+| `hosts` | `GET`/`PATCH`/`DELETE /api/integration/hosts…` | Keeps the hosts under the same root folder in step and retires them. May share a token with `enroll`, not with `read`/`run`. See [Keeping hosts in step](#keeping-hosts-in-step-scope-hosts). |
 
 A token used on a whitelisted endpoint without the matching scope gets
 `403 the token does not have the '<scope>' scope`. A token used on any other endpoint is simply
@@ -138,6 +140,42 @@ folder, at most 500 an hour, and each one raises an alert. They can also learn w
 which makes the real enrollment fail with 409 until someone deletes the rogue host. They cannot
 read the host list, run a command, open a session, or touch a host that already exists. Pick a root folder that no role
 gives people shell habits on (not your production folder), and revoke the token to stop it.
+
+### Keeping hosts in step (scope `hosts`)
+
+The same control plane renames a server, moves it to another project or destroys it, and wants
+EverShell to follow. The `hosts` scope uses the **same root folder** as `enroll` and can sit on
+the same token (tick both), or on its own. It opens `/api/integration/hosts` and nothing else,
+and only for **agent hosts in the root folder or below it**. A host anywhere else answers
+`404 host.missing`, exactly like an id that does not exist.
+
+| Call | What it does |
+|---|---|
+| `GET /api/integration/hosts` | The hosts under the root: `id`, `name`, `note`, `folder`, `tags`, `external_id`, `external_url`, `require_2fa`, `online`, `last_heartbeat`, `hostname`, `agent_version`. `?external_id=<id>` returns the match or `[]`. |
+| `GET /api/integration/hosts/{id}` | One host. |
+| `PATCH /api/integration/hosts/{id}` | Any of `name` (1–120), `note`, `folder` (a subfolder **under the root**, `""` = the root itself; same rules as for enrollment), `tags` (comma-separated), `external_id`, `external_url` (`""` clears either), `require_2fa` (`true` only). Answers the host plus `changed`. |
+| `DELETE /api/integration/hosts/{id}` | Retires the host: the agent is disconnected and the host is deleted with everything that refers to it; its agent token and client certificate no longer match any host. The audit log is kept. `?dry_run=true` answers `would_retire`, `live_sessions`, `jump_targets`, `online` and changes nothing. Idempotent: a host that is gone, or not this token's, answers `{"retired": false}`. |
+
+What it refuses, on purpose:
+
+| Status | Code | When |
+|---|---|---|
+| 403 | `integration.cannotClear2fa` | `require_2fa: false`. A token can turn it on, never off. |
+| 403 | `integration.needsPerson` | Moving (folder, tags) or retiring a *Require 2FA* host, or any change to a crown-jewel host. Name, note and external id of a *Require 2FA* host can still be kept in step. |
+| 409 | `host.hasLiveSessions` | Retiring a host while someone has a session open on it. Sessions belong to people; a token does not close them. |
+| 409 | `host.hasJumpChildren` | Saved jump targets are routed through this host. |
+| 409 | `host.externalIdTaken` | Another host has that `external_id`. |
+| 409 | `integration.changedMeanwhile` | The host was moved or flagged while the request ran; read it again. |
+| 400 | `integration.badName`, `enroll.badFolder`, `host.badExternalId`, `host.badExternalUrl` | Invalid input. |
+
+Folder and tags decide **who sees a host**, so moving one is an access change: it takes effect at
+once, and live share links of people who no longer reach the host are revoked. The token never
+does more than its creator can on that host (`host.edit` to change, `host.admin` to retire).
+Uninstalling the agent on the machine is not part of retiring: the control plane that destroys
+the machine does that, or it simply stops existing.
+
+**If this token is stolen:** see [THREAT-MODEL.md](THREAT-MODEL.md) item 6. In short: it can
+rename, re-tag and retire the hosts under the root folder, and nothing else; it gives no shell.
 
 ### The `run` request body (`RunIn`)
 

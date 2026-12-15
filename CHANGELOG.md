@@ -18,6 +18,17 @@ back.
   list, run a command or touch an existing host, so a stolen one cannot reach the fleet. Until
   now enrollment tokens could only be created in the browser, which left an integration with a
   long-lived group token to keep. See `docs/INTEGRATION-KOLOKAT.md`.
+- **The same control plane keeps its hosts in step and retires them.** A token with the `hosts`
+  scope (alone or together with `enroll`, same root folder) can rename, move between subfolders
+  of the root, re-tag and retire the agent hosts found there, and find one by its `external_id`.
+  It gives no shell and reaches nothing outside the root folder. It can turn *Require 2FA* on but
+  not off, cannot move or retire a *Require 2FA* host, cannot touch a crown-jewel host and never
+  closes a live session, because a token that sits in another system has to be assumed stolen.
+- **Host events for a control plane.** With `WEBTERM_INTEGRATION_WEBHOOK_URL` and a secret set,
+  the gateway sends `host.enrolled`, `host.online`, `host.offline` and `host.retired` as signed
+  JSON (HMAC-SHA256 over the timestamp and the body), retried with backoff. Only hosts that have
+  an `external_id` are reported, so nothing leaks about the rest of the fleet. The existing alert
+  webhook sends text for people in a chat and is unchanged.
 - **Hosts carry an `external_id` and an `external_url`.** The id is the other system's name for
   the machine (unique per installation, `GET /api/hosts?external_id=…` finds it); the URL points
   back to that system's page and accepts only http(s). Both are stored and returned by the API;

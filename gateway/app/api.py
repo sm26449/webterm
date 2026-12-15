@@ -28,7 +28,7 @@ from . import webauthn_api
 from . import (accounts, alert_history, audit, authz, backup, certmon, cmdguard, config,
                agentca, agentgate, core, db, edgeguard, edgelists, edgemtls, email_alerts, errors, fserrors, health, healthcmd, hostcmd, hostmodel, idlesess, push,
                pyruntime, replay, scim, security, sessctl, shares, conntypes, fwddomain, signing, ssomap,
-               netnames, stepup, syshealth, totp, txhub, txstore, updatecheck, watermark)
+               inthook, netnames, stepup, syshealth, totp, txhub, txstore, updatecheck, watermark)
 
 log = logging.getLogger("webterm")
 # Garda de la nivel de router (3.6, fail-closed): o rută care nu-şi declară permisiunea
@@ -6536,6 +6536,8 @@ async def group_install_script(group_token: str, request: Request):
         await db.execute("UPDATE enroll_groups SET uses = uses - 1 WHERE id=? AND uses>0", grp["id"])
         raise ApiError(409, "host.externalIdTaken",
                        "a host with this external_id is already enrolled; retire it first")
+    inthook.mark_enrolled({"id": host_id, "external_id": ext, "name": "(enrolling…)",
+                           "folder": grp["folder"] or ""})
     log.info("host #%d auto-enrolled via group token '%s' from %s",
              host_id, grp["name"], security.client_ip(request))
     await audit.record(time.time(), "group:" + grp["name"], security.client_ip(request), "POST",

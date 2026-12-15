@@ -30,6 +30,7 @@ is the full reference.
 | `WEBTERM_ARCHIVE_DAYS` | days an archived transcript is kept before it is deleted for good (default 120) |
 | `WEBTERM_CLOSED_ARCHIVE_DAYS` | days after which a **closed** session's transcript moves to the archive (default 30; `0` = off) |
 | `WEBTERM_TRANSCRIPT_MAX_BYTES` / `WEBTERM_TRANSCRIPT_KEEP_BYTES` | per-session transcript cap: past MAX (default 64 MiB) only the last KEEP bytes (default 16 MiB) are kept, with a gap marker |
+| `WEBTERM_INTEGRATION_WEBHOOK_URL`, `WEBTERM_INTEGRATION_WEBHOOK_SECRET` | Where host events (`host.enrolled`, `host.online`, `host.offline`, `host.retired`) are sent for an external control plane, and the secret that signs them (HMAC-SHA256). Both are needed; without them nothing is sent. Only hosts that have an `external_id` are reported. See [INTEGRATION-KOLOKAT.md](INTEGRATION-KOLOKAT.md#events-webhook) |
 | `WEBTERM_ALERT_WEBHOOK` | Slack/Discord/Teams or any JSON endpoint for security alerts. Independent of SMTP — with chat configured you never need a mail server. Also settable in Settings → Alert delivery |
 | `WEBTERM_UPDATE_CHECK` | `0` disables the "a newer version exists" check entirely (it overrides the UI switch). WebTerm never updates itself; the check only tells you |
 | `WEBTERM_UPDATE_COMMAND` | the upgrade command the UI **displays** when a new version exists. It is never executed |
@@ -157,7 +158,8 @@ not these.
 ## Secrets as files
 
 `WEBTERM_SETUP_TOKEN`, `WEBTERM_OIDC_CLIENT_SECRET`, `WEBTERM_SMTP_PASSWORD`,
-`WEBTERM_ALERT_WEBHOOK`, `WEBTERM_UPDATE_CHECK_TOKEN` and `WEBTERM_HEARTBEAT_URL` can also be read
+`WEBTERM_ALERT_WEBHOOK`, `WEBTERM_INTEGRATION_WEBHOOK_URL`, `WEBTERM_INTEGRATION_WEBHOOK_SECRET`,
+`WEBTERM_UPDATE_CHECK_TOKEN` and `WEBTERM_HEARTBEAT_URL` can also be read
 from a file named by the
 same variable with a `_FILE` suffix (e.g. `WEBTERM_SETUP_TOKEN_FILE=/run/secrets/webterm_setup_token`),
 so they stay out of the container's environment. A non-empty value in the environment wins; a missing

@@ -257,6 +257,24 @@ See [design/ARCHITECTURE.md](design/ARCHITECTURE.md) for the agent's resilience
    automation token or when its creator loses `hosts.create` or `hosts.enroll`, and a host reports its own
    hostname and address in the list. Keep the root folder separate from folders people work in
    by habit.
+   **The `hosts` scope** (same integration; it may share a token with `enroll`, never with
+   `read`/`run`) opens only `/api/integration/hosts`. What a stolen one allows, on **agent hosts
+   in the token's root folder or below it** and nowhere else: reading their name, folder, tags,
+   note, external id and online state; renaming them; moving them between subfolders of the root
+   and changing their tags, which changes **who sees them** (a tag or folder that some role is
+   bound to gives those people the host, and removing one takes it away); turning *Require 2FA*
+   on; and retiring them, which removes the host from EverShell together with its forwards,
+   deploy-key records and session history (the audit log stays). That last one is the real
+   damage: the second access path to those machines is gone until they are enrolled again. What
+   it does not allow: a shell, a command, a file, a session, a credential, turning *Require 2FA*
+   off, moving or retiring a *Require 2FA* host, touching a crown-jewel host, closing a live
+   session, or anything on a host outside the root folder (those answer exactly like a host that
+   does not exist). It never exceeds what its creator holds on the host. Keep hosts that matter
+   out of the root folder or mark them *Require 2FA*.
+
+   **The integration webhook secret** only signs outgoing
+   events: with it someone can forge events to the receiver, not act on EverShell. There is no
+   launch link and no launcher key in this version.
 7. **`insecure` mode** (TLS without validation) — an **opt-in** footgun for
    IP/self-signed deployments. Cert pinning makes it usable, but in production
    use a **domain + public CA**.
@@ -346,6 +364,10 @@ its own, each with its schedule and its off switch:
 - **Portable Python** — the first time you add a host whose own Python is too old, the gateway
   downloads a `python-build-standalone` build from GitHub **on demand** and caches it in its
   volume (so later hosts reuse it). Triggered by an install you initiate, not scheduled.
+- **Integration webhook** — **opt-in only**: with `WEBTERM_INTEGRATION_WEBHOOK_URL` and its
+  secret set, a signed POST to that URL when a host that has an `external_id` is enrolled, comes
+  online, goes offline or is retired. It carries the host's id, external id, name and folder,
+  nothing else, and nothing about hosts without an `external_id`. Unset → never.
 - **Heartbeat (dead-man switch)** — **opt-in only**: with `WEBTERM_HEARTBEAT_URL` set, a periodic
   GET to that URL while the gateway is healthy, so an external monitor notices if it goes silent.
   Unset → never.

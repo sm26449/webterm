@@ -49,12 +49,69 @@ built.
 A workable convention until then: `<root>/<project>/<kind>` with `kind` one of `hosts`, `nodes`,
 `servers`.
 
-## Looking a host up
+## Keeping hosts in step and retiring them
 
-`external_id` and `external_url` are fields of a host. With a `read` token (a separate token: the
-`enroll` scope stands alone and sees nothing), `GET /api/hosts?external_id=kolokat:node/17`
-returns the matching host or `[]`. Both fields can be edited in the browser session API
-(`PATCH /api/hosts/{id}`); tokens cannot edit hosts.
+Tick **hosts** as well when creating the token (same root folder). Then:
+
+```sh
+# find the host by your id
+curl -fsS "https://webterm.example/api/integration/hosts?external_id=kolokat:node/17" \
+  -H "Authorization: Bearer wt_…"
+
+# rename it, move it to another project, re-tag it
+curl -fsS -X PATCH https://webterm.example/api/integration/hosts/42 \
+  -H "Authorization: Bearer wt_…" -H "Content-Type: application/json" \
+  -d '{"name": "node-17", "folder": "project-y/nodes", "tags": "proxmox,node",
+       "external_url": "https://kolokat.example/nodes/17"}'
+
+# what would retiring do?  then do it
+curl -fsS -X DELETE "https://webterm.example/api/integration/hosts/42?dry_run=true" -H "Authorization: Bearer wt_…"
+curl -fsS -X DELETE  https://webterm.example/api/integration/hosts/42 -H "Authorization: Bearer wt_…"
+```
+
+Every field, answer and refusal is in
+[AUTOMATION-TOKENS.md](AUTOMATION-TOKENS.md#keeping-hosts-in-step-scope-hosts). Three refusals
+matter for the design of the other side:
+
+- a host marked **Require 2FA** (do that for Proxmox nodes and physical servers) can have its
+  name, note and external id kept in step, but a token cannot move it between folders or retire
+  it: a person does that in the browser;
+- a host with a **live session** is not retired (`409 host.hasLiveSessions`): retry later;
+- the token turns *Require 2FA* on (`"require_2fa": true`), never off.
+
+## Events (webhook)
+
+Set `WEBTERM_INTEGRATION_WEBHOOK_URL` and `WEBTERM_INTEGRATION_WEBHOOK_SECRET` (or
+`…_SECRET_FILE`) on the gateway. It then POSTs one JSON event per change, only for hosts that
+have an `external_id`:
+
+```json
+{"id": "5d3c…", "type": "host.offline", "ts": 1797000000,
+ "host": {"id": 42, "external_id": "kolokat:node/17", "name": "node-17", "folder": "kolokat/project-y/nodes"}}
+```
+
+| `type` | When |
+|---|---|
+| `host.enrolled` | The install URL created the host (the agent has not connected yet; `name` is a placeholder). |
+| `host.online` | First heartbeat after enrollment, or the host came back. |
+| `host.offline` | No heartbeat for 90 seconds, noticed at the next sweep. |
+| `host.retired` | The host was deleted, by the token or by a person. |
+
+Headers: `X-EverShell-Event` (the type), `X-EverShell-Delivery` (the event id, the same on every
+retry: use it to ignore duplicates), `X-EverShell-Timestamp` (seconds) and
+`X-EverShell-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<raw body>` with the
+secret. Verify it over the raw bytes and refuse timestamps older than a few minutes:
+
+```python
+want = "sha256=" + hmac.new(secret, ts.encode() + b"." + raw_body, hashlib.sha256).hexdigest()
+ok = hmac.compare_digest(want, signature) and abs(time.time() - int(ts)) < 300
+```
+
+Delivery: answer any 2xx within 10 seconds. Anything else is retried after 5 s, 30 s, 2 min and
+10 min, then dropped. Events are sent in order from a queue kept in memory (1000 events, an hour
+at most), so a gateway restart loses what was queued, and after a restart the gateway reports
+only changes it sees from then on. Treat events as hints and `GET /api/integration/hosts` (the
+`online` field) as the truth; poll it after your own restart and from time to time.
 
 ## Network layout
 
@@ -65,11 +122,13 @@ machines that only have the VPN must be able to resolve and reach that name too.
 
 ## Not built yet
 
-- Editing, tagging and retiring hosts with a token (scope `hosts`), and creating SSH/telnet
-  hosts through the API.
-- Webhooks for `host.enrolled` / `host.online` / `host.offline`, signed with HMAC.
-- A health route for an external probe beyond `GET /healthz`, and an OpenAPI document.
+- Creating SSH/telnet hosts through the API (switches, PDUs).
+- Events for `agent.update_failed` and `security.*`; configuring the webhook in Settings (it is
+  environment-only).
+- A health route for an external probe beyond `GET /healthz`, and an OpenAPI document. Until
+  then this page and AUTOMATION-TOKENS.md are the reference.
 - "Open terminal" from the control plane: a deep link by `external_id`, or a signed launch
-  assertion.
+  assertion. People sign in to EverShell with their own account and second factor.
 - A non-interactive installer with JSON output and documented exit codes, `--gateway-ca`.
 - JSON logs and configuration without the first-run page.
+- Folders as a tree (nested display, a role over a whole subtree).

@@ -275,6 +275,11 @@ ALERT_TO = os.environ.get("WEBTERM_ALERT_TO", "")
 # cade vrei un ping în chat, nu un mail citit peste trei ore.
 # URL-ul de webhook E un secret (Slack/Discord îl tratează ca token) → acceptă şi `_FILE`.
 ALERT_WEBHOOK = _secret("WEBTERM_ALERT_WEBHOOK")
+# Webhook-ul de integrare (inthook.py): evenimente despre hosturi (`host.enrolled`, `host.online`,
+# `host.offline`, `host.retired`) către un control plane extern, semnate HMAC cu secretul de mai
+# jos. Fără ambele valori nu pleacă nimic. Secretul acceptă `_FILE`.
+INTEGRATION_WEBHOOK_URL = _secret("WEBTERM_INTEGRATION_WEBHOOK_URL")
+INTEGRATION_WEBHOOK_SECRET = _secret("WEBTERM_INTEGRATION_WEBHOOK_SECRET")
 
 # ── TLS certificate monitoring (3.6.7, certmon.py) ─────────────────────────────────────────
 # Incident 2026-10-12: the forward wildcard expired while Traefik logged a renewal error every day
