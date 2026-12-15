@@ -138,6 +138,47 @@ async def main():
         check("importul CSV cu 400 de rânduri cu chei (~1,7 MiB) trece: are plafonul lui, mai mare",
               r.status_code != 413, "%s %s" % (r.status_code, r.text[:80]))
 
+    # ── revizuirea independentă a plafonului (2026-12-16) ───────────────────────────────────────
+    mib = 1024 * 1024
+    st, read = await _raw_post("/api/hosts/import", 3 * mib)
+    check("import de la un necunoscut, 3 MiB: 401 fără să fie citit vreun octet (corpul se citeşte după auth)",
+          st == 401 and read == 0, "%s, citit %d" % (st, read))
+    st, read = await _raw_post("/api/setup", 3 * mib, content_length=b"10")
+    check("Content-Length mincinos (10, curg 3 MiB): 413, tăiat la plafon", st == 413 and read <= mib + 65536,
+          "%s, citit %d" % (st, read))
+    st, _ = await _raw_post("/api/setup", mib)
+    check("exact 1 MiB trece de plafon", st != 413, str(st))
+    st, _ = await _raw_post("/api/setup", mib + 1)
+    check("1 MiB + 1 octet: 413", st == 413, str(st))
+    for path in ("/api/backup/restore\n", "/api/hosts/\u0661/fs/upload"):
+        check("calea %r nu e luată drept rută cu plafon propriu" % path, not main_mod._BODY_OWN_CAP.search(path))
+    async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=60, headers=_ORIGIN) as c3:
+        await c3.post("/api/login", json={"email": "a@b.co", "password": PW})
+        r = await c3.post("/api/hosts/import", content=b'{"rows":["' + b"a" * (9 * mib) + b'"]}',
+                          headers={"content-type": "application/json"})
+        check("import autentificat peste 8 MiB: 413", r.status_code == 413, "%s %s" % (r.status_code, r.text[:80]))
+        r = await c3.post("/api/hosts/import", content=b"{nu e json", headers={"content-type": "application/json"})
+        check("import cu corp invalid: 422 cu cod", r.status_code == 422 and r.json().get("code") == "hostcsv.badBody",
+              "%s %s" % (r.status_code, r.text[:80]))
+    # Plafonul apără doar rutele al căror corp îl parsează FastAPI. O rută scutită (îşi citeşte
+    # singură fluxul) sau una GET nu are voie să primească un model de corp: ar fi citit fără
+    # plafon, înainte de autentificare. Trece prin TOATE rutele, deci prinde şi una nouă.
+    loose = []
+    for route in app.routes:
+        methods = getattr(route, "methods", None) or set()
+        if getattr(route, "body_field", None) is None:
+            continue
+        probe = route.path.replace("{host_id}", "1")
+        if main_mod._BODY_OWN_CAP.search(probe) or not (methods - {"GET", "HEAD", "OPTIONS"}):
+            loose.append("%s %s" % (sorted(methods), route.path))
+        if route.path in main_mod.BODY_MAX_BY_PATH:
+            loose.append("plafon mărit, dar corp parsat înainte de auth: %s" % route.path)
+    check("nicio rută scutită, GET sau cu plafon mărit nu are corp parsat de framework", not loose, "; ".join(loose))
+    # forward-urile către aplicaţiile utilizatorilor sunt servite mai în afară: plafonul trebuie
+    # să fie middleware-ul cel mai din interior
+    check("plafonul e cel mai din interior middleware", app.user_middleware[-1].cls is main_mod.BodyCapMiddleware,
+          str([m.cls for m in app.user_middleware][-2:]))
+
     # ── pagina aplicaţiei: cale cu NUL sau segment uriaş (vizitator neautentificat) ─────────────
     if main_mod.FRONTEND_DIST.exists():
         for raw in (b"/a%00b", b"/" + b"a" * 5000, b"/%00"):
@@ -166,6 +207,32 @@ async def main():
 def _q(s: str) -> str:
     from urllib.parse import quote
     return quote(s, safe="")
+
+
+async def _raw_post(path: str, size: int, content_length=None):
+    """POST ASGI brut, pe bucăţi de 64 KiB: întoarce (status, octeţi CERUŢI de aplicaţie). httpx
+    nu ne lasă să minţim în Content-Length şi nu spune cât s-a citit."""
+    sent = {"n": 0, "status": 0}
+    headers = [(b"host", b"t"), (b"origin", os.environ["WEBTERM_PUBLIC_URL"].encode()),
+               (b"content-type", b"application/json")]
+    if content_length is not None:
+        headers.append((b"content-length", content_length))
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+             "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+             "root_path": "", "headers": headers, "client": ("127.0.0.1", 1), "server": ("t", 80)}
+
+    async def receive():
+        if sent["n"] >= size:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        n = min(65536, size - sent["n"])
+        sent["n"] += n
+        return {"type": "http.request", "body": b"a" * n, "more_body": sent["n"] < size}
+
+    async def send(msg):
+        if msg["type"] == "http.response.start":
+            sent["status"] = msg["status"]
+    await app(scope, receive, send)
+    return sent["status"], sent["n"]
 
 
 async def _raw_get(raw_path: bytes) -> int:

@@ -2324,6 +2324,7 @@ const ro: Lang = {
     'err.hostcsv.badRow': "Rândul nu e un set de celule text.",
     'err.hostcsv.badIds': "Lista de hosturi pentru export e invalidă.",
     'err.hostcsv.noIds': "Alege cel puțin un host de exportat.",
+    'err.hostcsv.badBody': "Cererea de import nu este validă.",
     'paste.sharedNote': "Comun tuturor terminalelor · ultimele 10 copieri, ținute 1 h doar în memorie · golit la blocare și deconectare",
     'paste.agoNow': "chiar acum",
     'paste.agoMin': "acum {m} min",

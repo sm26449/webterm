@@ -396,9 +396,11 @@ app = FastAPI(title="WebTerm", lifespan=lifespan,
 # Rutele care primesc fişiere îşi citesc singure fluxul, cu plafonul lor, şi sunt lăsate în pace.
 # Cererile de forward (subdomenii) nu ajung aici: middleware-ul de forward le serveşte mai în afară.
 BODY_MAX_DEFAULT = 1024 * 1024              # o cerere JSON obişnuită are sub 10 KiB
-BODY_MAX_BY_PATH = {"/api/hosts/import": 8 * 1024 * 1024}      # până la 500 de rânduri cu chei SSH
+# importul îşi citeşte corpul în handler, DUPĂ autentificare; aici e doar tavanul lui
+BODY_MAX_BY_PATH = {"/api/hosts/import": api.HOSTS_IMPORT_BODY_MAX}
+# `[0-9]` şi `\Z`, nu `\d` şi `$`: `\d` acceptă cifre Unicode, `$` şi un „\n" la coadă
 _BODY_OWN_CAP = re.compile(
-    r"^/(?:api/hosts/\d+/fs/upload|api/backup/restore|api/backup/verify)$|^/scim/")
+    r"\A/(?:api/hosts/[0-9]+/fs/upload|api/backup/restore|api/backup/verify)\Z|\A/scim/")
 
 
 class BodyCapMiddleware:
@@ -416,7 +418,6 @@ class BodyCapMiddleware:
                 if value.isdigit() and (len(value) > 12 or int(value) > cap):
                     return await self._refuse(send)
         seen = 0
-        started = False
 
         async def capped_receive():
             nonlocal seen
@@ -424,23 +425,12 @@ class BodyCapMiddleware:
             if msg["type"] == "http.request":
                 seen += len(msg.get("body") or b"")
                 if seen > cap:
+                    # tradusă în 413 de handler-ul de ApiError, care e mai în interior decât noi
+                    # (şi când corpul îl citeşte FastAPI, şi când îl citeşte handler-ul rutei)
                     raise ApiError(413, "req.tooLarge", "request body too large")
             return msg
 
-        async def tracking_send(msg):
-            nonlocal started
-            if msg["type"] == "http.response.start":
-                started = True
-            await send(msg)
-
-        try:
-            await self.inner(scope, capped_receive, tracking_send)
-        except ApiError as e:
-            # ridicată din `capped_receive` într-un loc care n-o traduce (un handler care îşi
-            # citeşte singur fluxul): răspundem noi, dacă nu a plecat deja un răspuns
-            if e.code != "req.tooLarge" or started:
-                raise
-            await self._refuse(send)
+        await self.inner(scope, capped_receive, send)
 
     @staticmethod
     async def _refuse(send):

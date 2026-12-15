@@ -2278,6 +2278,7 @@ const en: Lang = {
     'err.hostcsv.badRow': "The row is not a set of text cells.",
     'err.hostcsv.badIds': "The host list for the export is invalid.",
     'err.hostcsv.noIds': "Pick at least one host to export.",
+    'err.hostcsv.badBody': "The import request is not valid.",
     'paste.sharedNote': "Shared by all terminals · last 10 copies, kept 1 h in memory only · cleared on lock and logout",
     'paste.agoNow': "just now",
     'paste.agoMin': "{m} min ago",

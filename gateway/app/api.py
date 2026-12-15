@@ -3060,6 +3060,7 @@ HOSTS_CSV_COLUMNS = ("name", "connection_type", "hostname", "port", "username", 
                      "agent_note")
 HOSTS_CSV_AGENT_NOTE = "reinstall the agent on the new gateway"
 HOSTS_IMPORT_MAX = 500
+HOSTS_IMPORT_BODY_MAX = 8 * 1024 * 1024     # până la 500 de rânduri cu chei SSH
 # CSV injection: o celulă care începe cu = + - @ (sau TAB/CR) e o FORMULĂ pentru Excel/LibreOffice
 # („=HYPERLINK(...)" într-o notă). O prefixăm cu `'`, pe care spreadsheet-ul îl ia drept „text".
 # Prefixăm şi celulele care încep deja cu apostroafe urmate de un declanşator, ca importul (care
@@ -3234,7 +3235,7 @@ async def _import_row(r: HostCsvRow, opts: HostImportOptions, user, grants=None)
 
 
 @router.post("/api/hosts/import")
-async def import_hosts(body: HostImportIn, request: Request, user=Depends(authz.perm("hosts.create"))):
+async def import_hosts(request: Request, user=Depends(authz.perm("hosts.create"))):
     """Importă hosturi dintr-un CSV parsat de client. Fiecare rând trece prin EXACT validarea
     lui `POST /api/hosts` (`hostmodel.validate_host`); duplicatele sunt sărite. Rândurile agent intră
     PRIMELE, ca ţintele ssh-jump/telnet-jump din acelaşi fişier să-şi găsească agentul după nume.
@@ -3242,6 +3243,14 @@ async def import_hosts(body: HostImportIn, request: Request, user=Depends(authz.
     Agenţii importaţi sunt hosturi în aşteptare, ca la Add host → Agent: token propriu + link de
     instalare cu TTL. Un link de GRUP nu se poate folosi aici — `/install/group` CREEAZĂ un host
     nou la fiecare rulare, nu se leagă de unul existent — deci întoarcem comanda per host."""
+    # Corpul NU e parametru de model: FastAPI l-ar citi şi parsa înainte de `authz.perm`, deci un
+    # necunoscut ar putea face serverul să ţină 8 MiB pentru fiecare cerere. Îl citim aici, după
+    # autentificare (revizuirea plafonului general, 2026-12-16).
+    raw_body = await _read_capped_body(request, HOSTS_IMPORT_BODY_MAX)
+    try:
+        body = HostImportIn.model_validate_json(raw_body or b"{}")
+    except ValidationError:
+        raise ApiError(422, "hostcsv.badBody", "the import request is not valid")
     if len(body.rows) > HOSTS_IMPORT_MAX:
         raise ApiError(400, "hostcsv.tooMany", "at most %d rows per import" % HOSTS_IMPORT_MAX,
                        vars={"max": HOSTS_IMPORT_MAX})
