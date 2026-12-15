@@ -803,9 +803,10 @@ def _revoke_restored_access():
             if "app_settings" in tables:
                 con.execute("DELETE FROM app_settings WHERE key IN "
                             "('scim_token_hash','scim_token_created','scim_token_created_by','scim_enabled')")
-            for table, field in (("hosts", "enroll_token"), ("sessions", "share_token")):
-                if field in {r[1] for r in con.execute("PRAGMA table_info(" + table + ")")}:
-                    con.execute("UPDATE " + table + " SET " + field + "=NULL WHERE " + field + " IS NOT NULL")
+            # `col`, nu `field`: numele acela e importul `dataclasses.field` din capul modulului
+            for table, col in (("hosts", "enroll_token"), ("sessions", "share_token")):
+                if col in {r[1] for r in con.execute("PRAGMA table_info(" + table + ")")}:
+                    con.execute("UPDATE " + table + " SET " + col + "=NULL WHERE " + col + " IS NOT NULL")
     finally:
         con.close()
 
