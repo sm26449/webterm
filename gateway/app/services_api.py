@@ -113,7 +113,7 @@ async def listening_ports(host_id: int, user=Depends(authz.perm('host.diagnostic
             proc = "%s (%s)" % (m.group(1), m.group(2))
         rows.append({"proto": f[0], "addr": addr or "*", "port": port, "process": proc})
     # ordonate numeric după port, stabil
-    rows.sort(key=lambda r: (int(r["port"]) if r["port"].isdigit() else 1 << 20, r["proto"]))
+    rows.sort(key=lambda r: (int(r["port"]) if r["port"].isascii() and r["port"].isdigit() else 1 << 20, r["proto"]))
     return {"rows": rows}
 
 

@@ -153,6 +153,10 @@ def deltas(prev: dict, cur: dict) -> dict:
 
 
 def _fetch(url: str) -> str:
+    # doar http(s), ca la celelalte apeluri urlopen: URL-ul vine din mediu
+    # (WEBTERM_AGENT_RL_METRICS_URL), iar un `file://` pus acolo din greşeală ar fi citit de pe disc
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError("metrics URL must be http(s)")
     req = urllib.request.Request(url, headers={"Accept": "text/plain"})
     with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as r:  # noqa: S310 — URL din config, intern
         body = r.read(MAX_BODY + 1)

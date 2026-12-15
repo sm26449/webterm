@@ -889,7 +889,7 @@ def _say_report(r):
 def _seqs(xs):
     out = []
     for x in xs or ():
-        if not str(x).isdigit():
+        if not (str(x).isascii() and str(x).isdigit()):
             raise Refused("--accept-loss takes seq numbers")
         out.append(int(x))
     return out

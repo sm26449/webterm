@@ -139,6 +139,7 @@ const en: Lang = {
     'err.host.hostnameRequired': "A hostname is required for a direct connection.",
     'err.host.blockedTarget': "That address is the cloud metadata service, a link-local, broadcast or unspecified address, or a non-standard way of writing one, which EverShell never connects to.",
     'err.host.badType': "Unknown connection type.",
+    'err.request.numberOutOfRange': "A number in the request is too large.",
     'err.host.badExternalId': "external_id must be 1–128 characters: letters, digits and . _ : @ / -, starting with a letter or digit.",
     'err.host.badExternalUrl': "The external link must be an http(s) URL of at most 500 characters.",
     'err.host.externalIdTaken': "Another host already has this external ID.",

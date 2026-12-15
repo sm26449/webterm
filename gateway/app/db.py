@@ -1265,12 +1265,31 @@ async def close() -> None:
         _conn = None
 
 
+class IntOutOfRange(ValueError):
+    """Un întreg legat la o interogare nu încape în INTEGER-ul SQLite (64 de biţi cu semn)."""
+
+
+_INT_MIN, _INT_MAX = -(2 ** 63), 2 ** 63 - 1
+
+
+def _check_ints(args) -> None:
+    """Refuză ÎNAINTE de SQLite un întreg în afara celor 64 de biţi. sqlite3 ridică `OverflowError`
+    („Python int too large to convert to SQLite INTEGER") din firul bazei, iar ruta răspundea 500:
+    un id de 22 de cifre în cale (`/api/hosts/<n>/…`), într-un parametru sau în corp. Un singur loc
+    pentru toate rutele; `main.py` îl traduce în 400. `bool` e subclasă de int şi încape mereu."""
+    for a in args:
+        if type(a) is int and not _INT_MIN <= a <= _INT_MAX:
+            raise IntOutOfRange("integer out of range for the database")
+
+
 async def fetchone(sql: str, *args):
+    _check_ints(args)
     async with _conn.execute(sql, args) as cur:
         return await cur.fetchone()
 
 
 async def fetchall(sql: str, *args):
+    _check_ints(args)
     async with _conn.execute(sql, args) as cur:
         return await cur.fetchall()
 
@@ -1402,6 +1421,8 @@ async def _write(step):
 
 
 async def execute(sql: str, *args) -> int:
+    _check_ints(args)
+
     async def step():
         return (await _conn.execute(sql, args)).lastrowid
     return await _write(step)
@@ -1423,6 +1444,8 @@ async def execute_returning(sql: str, *args):
 async def execute_returning_all(sql: str, *args) -> list:
     """`execute_returning` for a write that may touch several rows: every RETURNING row, in the
     same single serialized step (used where the caller must act on EXACTLY the rows it changed)."""
+    _check_ints(args)
+
     async def step():
         return list(await _conn.execute_fetchall(sql, args))
     return await _write(step)          # ca la `execute`: nicio tranzacţie lăsată deschisă
@@ -1481,7 +1504,7 @@ async def repair_user_id_floor(conn) -> None:
     real = int((await cur.fetchone())[0] or 0)
     await cur.close()
     raw = row[0] if row else None
-    ok = (isinstance(raw, str) and raw.isdigit() and len(raw) <= 16
+    ok = (isinstance(raw, str) and raw.isascii() and raw.isdigit() and len(raw) <= 16
           and int(raw) <= USER_ID_FLOOR_MAX)
     if row is not None and not ok:
         log.warning("user_id_floor %r is invalid (restored or edited?) — ignored, reset to %d",

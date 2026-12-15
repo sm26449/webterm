@@ -3164,7 +3164,9 @@ def _csv_port(v) -> Optional[int]:
     s = str(v or "").strip()
     if not s:
         return None
-    if not s.isdigit() or not 1 <= int(s) <= 65535:
+    # doar cifrele ASCII 0-9: `str.isdigit()` acceptă şi „²" (pe care `int()` îl refuză → 500) şi
+    # cifre din alte scrieri („٣", „２２"), pe care `int()` le citeşte ca port valid
+    if not (s.isascii() and s.isdigit()) or not 1 <= int(s) <= 65535:
         raise ApiError(400, "host.badPort", "the port must be between 1 and 65535")
     return int(s)
 
@@ -4012,7 +4014,7 @@ def _connection_command(row) -> str:
                   % (q("http://%s:%d" % (h, p)), (" --org %s" % q(u)) if u else ""))
         parts = ["sh", "-c", q(script)]
     else:  # redis
-        parts = ["redis-cli", "-h", q(h), "-p", str(p)] + (["-n", q(db)] if db and db.isdigit() else [])
+        parts = ["redis-cli", "-h", q(h), "-p", str(p)] + (["-n", q(db)] if db and db.isascii() and db.isdigit() else [])
     inner = " ".join(parts)
     # Pt. `stored`: dacă clientul lipseşte NU cădem într-un shell interactiv — agentul are `pw` armat
     # 15s, iar un shell în care userul tastează poate produce output cu "password:" (ex. `sudo`) →

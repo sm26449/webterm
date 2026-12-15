@@ -9,6 +9,34 @@ back.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A number too large for the database no longer answers 500.** An id of 20 or more digits in a
+  path (`/api/hosts/<n>/…`), in a query parameter or in a request body reached SQLite, which
+  refuses integers beyond 64 bits, and the route answered "Internal Server Error". 58 of the 90
+  routes with an id in the path did this. One check in the database layer now answers
+  `400 request.numberOutOfRange` everywhere. No data was at risk; an external quality report
+  found it.
+- **The host CSV import accepts only the digits 0–9 as a port.** A port written as `²` crashed
+  the import (500), and digits from other scripts (`٣`, `２２`) were read as a valid port. The
+  same check (`isdigit()` followed by `int()`) is tightened in the nine other places that used
+  it, among them the ports list in Services, a forwarded app's status line and the TOTP code.
+- **Malformed names no longer answer 500.** A path with a NUL byte or a 5000-character segment on
+  the app's own page (no sign-in needed), and the same in the name of a stored backup, made the
+  file system raise and the server answer 500. Nothing was read or deleted; they now get the app
+  page and `400 generic.badName`.
+- **A failure in the offline check for one host is logged.** It was swallowed so that one host
+  could not stop the check for the others, which also meant that host silently got no offline or
+  back-online alert. It is now written to the log once per host.
+- The metrics URL of the agent handshake limits (`WEBTERM_AGENT_RL_METRICS_URL`) accepts only
+  http(s), like every other URL the gateway fetches.
+
+### Documentation
+
+- `docs/CONFIGURATION.md` names `WEBTERM_DATA_DIR` and each agent handshake setting.
+- `docs/THREAT-MODEL.md` records that the single-gateway lock is checked when taken, and why
+  that is accepted.
+
 ## [3.11.1] — 2026-12-15 · agent (64)
 
 ### Fixed

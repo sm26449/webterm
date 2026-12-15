@@ -3965,6 +3965,7 @@ def uninstall_marker_credible(uninstalled_at, last_heartbeat) -> bool:
 # Backstop RAM pentru dedup-ul alertelor de offline (vezi comentariul din sweep). API-ul îl
 # goleşte la re-activarea alertelor pe un host, ca re-armarea din DB să nu fie anulată de RAM.
 _offline_alerted_ram: set = set()
+_offline_sweep_logged: set = set()      # hosturi pentru care eroarea măturării a fost deja scrisă în jurnal
 
 
 def rearm_offline_alert(host_id: int) -> None:
@@ -4036,6 +4037,12 @@ async def sweep_hosts_offline() -> None:
                 _offline_alerted_ram.discard(row["id"])
                 await db.execute("UPDATE hosts SET offline_notified=0 WHERE id=?", row["id"])
         except Exception:                   # noqa: BLE001 — un host cu probleme nu-i blochează pe ceilalţi
+            # …dar nu în tăcere: o eroare care se repetă la fiecare tură pentru acelaşi host însemna
+            # că hostul acela nu mai primea nici alertă de cădere, nici de revenire, fără nicio urmă.
+            # O dată pe host şi pe proces, ca o avarie persistentă să nu umple jurnalul.
+            if row["id"] not in _offline_sweep_logged:
+                _offline_sweep_logged.add(row["id"])
+                log.exception("offline sweep failed for host %s (logged once)", row["id"])
             continue
     if graced:
         mqttevents.pass_done("host_offline")

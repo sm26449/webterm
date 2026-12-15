@@ -146,7 +146,8 @@ these tune it. All are read by the gateway from `.env` except `WEBTERM_DNS1`/`WE
 |---|---|
 | `WEBTERM_AGENT_HOST` | the name agents use for mTLS (agent 61+). Empty = `agents.<WEBTERM_DOMAIN>`. It must resolve to this server and be a subdomain of `WEBTERM_DOMAIN`; otherwise mTLS stays off ([HOSTS.md → Client certificates](HOSTS.md#client-certificates-mtls)) |
 | `WEBTERM_AGENT_MTLS` | `on` (default in `docker-compose.prod.yml`) or `off`. `off` is the rollback: the mTLS router disappears and every agent, including hosts already on mTLS, connects with its token |
-| `WEBTERM_AGENT_RL_*`, `WEBTERM_AGENT_LISTS_DIR`, `WEBTERM_AGENT_ALLOW_*` | the handshake limits and allow/deny lists for `/agent/ws`: [AGENT-HANDSHAKE-LIMITS.md](AGENT-HANDSHAKE-LIMITS.md#thresholds) |
+| `WEBTERM_AGENT_RL_*`, `WEBTERM_AGENT_LISTS_DIR`, `WEBTERM_AGENT_ALLOW_*` | the handshake limits and allow/deny lists for `/agent/ws`: [AGENT-HANDSHAKE-LIMITS.md](AGENT-HANDSHAKE-LIMITS.md#thresholds). By name: `WEBTERM_AGENT_RL_METRICS_URL`, `WEBTERM_AGENT_RL_IP_DEPTH`, `WEBTERM_AGENT_ALLOW_TTL`, `WEBTERM_AGENT_ALLOW_AVERAGE`, `WEBTERM_AGENT_ALLOW_BURST` |
+| `WEBTERM_DATA_DIR` | where the gateway keeps its database, keys, backups and recordings inside the container (default `data`, i.e. `/data` in the image, the `webterm-data` volume). Set by the compose files; change it only together with the volume mount |
 
 **Derived, do not set.** `docker-compose.prod.yml` passes a few variables into the gateway from the
 ones you *do* set — `WEBTERM_AUTHENTIK_DOMAIN` (from `AUTHENTIK_DOMAIN`), `WEBTERM_FORWARD_DOMAIN`

@@ -316,8 +316,23 @@ async def backup_download(body: BackupIn, user=Depends(authz.perm('backups.manag
                     headers={"Content-Disposition": 'attachment; filename="%s"' % _backup_filename()})
 
 
+STORED_NAME_MAX = 200
+
+
+def _check_stored_name(name: str) -> None:
+    """Numele unui backup stocat venit din URL: fără separatori (nu iese din `data/backups`), doar
+    extensiile noastre, fără caractere de control şi nu absurd de lung. Ultimele două nu deschideau
+    nimic, dar un NUL sau un nume de 5000 de caractere ridicau ValueError / OSError din sistemul de
+    fişiere şi ruta răspundea 500 (raport QA 2026-12-15)."""
+    if (not name or len(name) > STORED_NAME_MAX or "/" in name or "\\" in name
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+            or not name.endswith((".wtsnap", backup.WTS_EXT))):
+        raise ApiError(400, "generic.badName", "invalid name")
+
+
 @router.post("/api/backup/stored/{name}/download")
 async def backup_download_stored(name: str, body: RestoreIn, user=Depends(authz.perm('backups.manage'))):
+    _check_stored_name(name)
     await stepup.require_reauth_for_secret(user, body.current_password, "downloading the backup")
     if len(body.passphrase) < 8:
         raise ApiError(400, "backup.passphraseTooShort", "the encryption passphrase must be at least 8 characters")
@@ -376,7 +391,7 @@ async def _read_upload(request: Request) -> bytes:
     decrypted in memory: a documented limit, §12.10.)"""
     cl = request.headers.get("content-length")
     if cl is not None:
-        if not cl.isdigit():
+        if not (cl.isascii() and cl.isdigit()):
             raise ApiError(400, "backup.badFile", "invalid Content-Length")
         if int(cl) > UPLOAD_MAX:
             raise ApiError(413, "backup.tooLarge", "file too large")
@@ -400,6 +415,7 @@ async def backup_verify_stored(name: str, request: Request,
                                user=Depends(authz.perm('backups.manage'))):
     """Verify a stored scheduled snapshot: unpack + `PRAGMA integrity_check` + the vault key is
     there. Nothing is restored, nothing leaves the server."""
+    _check_stored_name(name)
     try:
         info = await asyncio.to_thread(backup.verify_stored, name)
     except FileNotFoundError:
@@ -473,8 +489,7 @@ async def backup_schedule(body: BackupScheduleIn, request: Request,
 async def backup_delete_stored(name: str, request: Request, body: ReauthIn | None = None,
                                user=Depends(authz.perm('backups.manage'))):
     body = body or ReauthIn()
-    if "/" in name or "\\" in name or not name.endswith((".wtsnap", backup.WTS_EXT)):
-        raise ApiError(400, "generic.badName", "invalid name")
+    _check_stored_name(name)
     await stepup.require_account_reauth(user, body.current_password, body.stepup_grant,
                                         "deleting a stored backup")
     p = config.DATA_DIR / "backups" / name

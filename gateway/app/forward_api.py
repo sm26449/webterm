@@ -96,7 +96,7 @@ def _host_header_port(host_header: str, scheme: str):
     """Portul din antetul Host (ce vede browserul), altfel cel implicit al schemei — ca să
     comparăm ORIGINEA ÎNTREAGĂ (schemă, gazdă, port), nu doar gazda (raport 2026-11, punct 8)."""
     _h, sep, port = (host_header or "").rpartition(":")
-    if sep and port.isdigit() and "]" not in port:
+    if sep and port.isascii() and port.isdigit() and "]" not in port:
         return int(port)
     return security.DEFAULT_PORTS.get(scheme)
 
@@ -205,7 +205,7 @@ async def proxy_forward_http(request: Request, host_id: int, thost: str,
         # Statusul ţintei se prelua VERBATIM: un echipament cu firmware prost care răspunde
         # `HTTP/1.0 99 Nonsense` făcea uvicorn să crape cu `KeyError: 99`, iar clientul primea
         # un răspuns gol şi un traceback în log. Plafonăm la intervalul valid.
-        status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 502
+        status = int(parts[1]) if len(parts) >= 2 and parts[1].isascii() and parts[1].isdigit() else 502
         if not 100 <= status <= 599:
             status = 502
         resp_headers = {}

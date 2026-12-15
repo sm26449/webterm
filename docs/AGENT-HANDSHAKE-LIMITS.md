@@ -94,7 +94,7 @@ never match, so the gateway does not write the lists when `WEBTERM_TRUSTED_PROXY
 | `WEBTERM_AGENT_RL_METRICS_URL` | `http://traefik:8082/metrics` | Where the gateway reads Traefik's counters; `off` disables it |
 | `WEBTERM_AGENT_LISTS_DIR` | `/edge` | Where the gateway writes the allow/deny file; `off` turns the lists off |
 | `WEBTERM_AGENT_ALLOW_TTL` | 86400 | Seconds an address stays allowed after its last valid agent |
-| `WEBTERM_AGENT_ALLOW_BURST` / `_AVERAGE` | 300 / 600 | The wide per-address limit for allowed addresses |
+| `WEBTERM_AGENT_ALLOW_BURST` / `WEBTERM_AGENT_ALLOW_AVERAGE` | 300 / 600 | The wide per-address limit for allowed addresses (burst / average per minute) |
 
 Why these numbers:
 

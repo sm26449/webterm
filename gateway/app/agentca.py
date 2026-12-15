@@ -167,7 +167,7 @@ def verify_client_cert(header_value: str, now: Optional[float] = None) -> Option
         uris = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value \
             .get_values_for_type(x509.UniformResourceIdentifier)
         ids = [u[len(URI_PREFIX):] for u in uris if u.startswith(URI_PREFIX)]
-        if len(ids) != 1 or not ids[0].isdigit():
+        if len(ids) != 1 or not (ids[0].isascii() and ids[0].isdigit()):
             return None
         return {"host_id": int(ids[0]), "serial": format(cert.serial_number, "x"),
                 "not_after": cert.not_valid_after_utc.timestamp()}

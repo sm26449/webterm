@@ -398,6 +398,14 @@ async def _api_error_handler(request: Request, exc: ApiError):
     return JSONResponse(body, status_code=exc.status_code, headers=exc.headers)
 
 
+@app.exception_handler(db.IntOutOfRange)
+async def _int_out_of_range_handler(request: Request, exc: db.IntOutOfRange):
+    # Un număr din cerere (id în cale, parametru, câmp din corp) care nu încape în 64 de biţi: e o
+    # cerere greşită, nu o eroare a serverului. Până la 3.11.2 ajungea la SQLite şi răspundea 500.
+    err = ApiError(400, "request.numberOutOfRange", "a number in the request is too large")
+    return JSONResponse({"detail": err.detail, "code": err.code}, status_code=400)
+
+
 @app.exception_handler(scim.ScimError)
 async def _scim_error_handler(request: Request, exc: scim.ScimError):
     # 3.6.11: SCIM clients (the IdP) expect the SCIM error schema, not our {detail, code}
@@ -718,7 +726,14 @@ if FRONTEND_DIST.exists():
         # tests would mistake HTML for a response)
         if spa_reserved(path):
             raise HTTPException(404, "Not Found")
-        target = (_DIST / path).resolve()
-        if path and target.is_file() and target.is_relative_to(_DIST):
-            return FileResponse(target)
+        # un octet NUL sau un segment mai lung decât acceptă sistemul de fişiere ridică
+        # ValueError / OSError din `resolve()` / `is_file()`: fără `try`, un vizitator neautentificat
+        # primea 500. Nu există un asemenea fişier, deci răspunsul e pagina aplicaţiei, ca pentru
+        # orice altă cale necunoscută.
+        try:
+            target = (_DIST / path).resolve()
+            if path and target.is_file() and target.is_relative_to(_DIST):
+                return FileResponse(target)
+        except (ValueError, OSError):
+            pass
         return FileResponse(_DIST / "index.html")

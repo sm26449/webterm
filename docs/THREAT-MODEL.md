@@ -343,6 +343,14 @@ See [design/ARCHITECTURE.md](design/ARCHITECTURE.md) for the agent's resilience
     authority provisioned outside the gateway's reach is planned as a separate, install-level
     change.
 
+**The single-gateway lock is checked when it is taken, not afterwards.** At start the gateway
+refuses a data directory or `.lock` file that someone other than its own user (or root) could
+write, then holds an exclusive lock on that file for as long as it runs. It does not re-check the
+permissions later. To get a second gateway onto the same data, someone has to replace the lock
+file, which needs write access to the data directory, and whoever has that can already read and
+change the database and the key file directly. A second gateway would add data corruption, not
+access. Accepted (quality report 2026-12-15, formal model of the lock).
+
 ## Outbound connections the gateway makes on its own
 
 There is **no telemetry**: nothing the gateway sends carries an identifier, a host list, or

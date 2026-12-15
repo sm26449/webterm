@@ -43,7 +43,7 @@ def verify_counter(secret_b32: str, code: str, window: int = 1, at: float = None
     """Ca `verify`, dar întoarce COUNTER-ul (pasul de timp) care a potrivit, sau None.
     Necesar pentru anti-replay: apelantul reține ultimul counter folosit și respinge
     reutilizarea aceluiași cod (sau a unuia dintr-un pas anterior) în fereastra de valabilitate."""
-    if not code or not code.isdigit():
+    if not code or not (code.isascii() and code.isdigit()):
         return None
     at = _time.time() if at is None else at
     counter = int(at // STEP)

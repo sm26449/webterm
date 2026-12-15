@@ -137,6 +137,7 @@ const ro: Lang = {
     'err.host.hostnameRequired': "Pentru o conexiune directă e nevoie de un hostname.",
     'err.host.blockedTarget': "Adresa aceea e serviciul de metadate al cloud-ului, o adresă link-local, de broadcast sau nespecificată, ori o formă nestandard a uneia, la care EverShell nu se conectează niciodată.",
     'err.host.badType': "Tip de conexiune necunoscut.",
+    'err.request.numberOutOfRange': "Un număr din cerere este prea mare.",
     'err.host.badExternalId': "external_id trebuie să aibă 1–128 caractere: litere, cifre și . _ : @ / -, începând cu o literă sau o cifră.",
     'err.host.badExternalUrl': "Linkul extern trebuie să fie un URL http(s) de cel mult 500 de caractere.",
     'err.host.externalIdTaken': "Alt host are deja acest ID extern.",

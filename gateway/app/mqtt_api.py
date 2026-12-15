@@ -268,7 +268,7 @@ def _old_dest(old_route) -> tuple:
     are gone or moved published to the saved `managed_dest`."""
     if old_route.managed and old_route.managed_error:
         h, _, p = (old_route.managed_dest or "").rpartition(":")
-        return (h, int(p)) if h and p.isdigit() else ("", 0)
+        return (h, int(p)) if h and p.isascii() and p.isdigit() else ("", 0)
     return old_route.host, old_route.port
 
 
