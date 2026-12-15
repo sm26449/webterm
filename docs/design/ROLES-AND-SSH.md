@@ -484,10 +484,10 @@ These routes return data about more than one host. Each one filters with
 - Scope `enroll` (integration with an external control plane): opens only `/api/enroll-tokens`
   (issue, list, revoke short enrollment tokens). Its ceiling is the single permission
   `hosts.enroll`; `TOKEN_NEVER` is unchanged, so such a token still cannot create, edit, move or
-  delete a host through any host route. Creating it needs `hosts.create` at scope `all` and a
+  delete a host through any host route. Creating it needs `hosts.create` and `hosts.enroll` at scope `all` and a
   **root folder**, stored on the token: every host it enrolls lands in that folder or below it.
   The enrollment tokens it issues stop working when it is revoked or expires, or when its creator
-  loses `hosts.create`.
+  loses `hosts.create` or `hosts.enroll`.
 - `security.require_scope` currently returns `{"id": None, …}`. With `authz.Principal`, the token
   finally has an `actor_id` (its creator) and `via=token:<id>` in the audit log.
 
@@ -1755,7 +1755,7 @@ describe the pre-3.6 state this design started from.
 | `/api/enroll-groups` | GET | `hosts.create` | G | ⚠ |
 | `/api/enroll-groups` | POST | `hosts.create` | G | the folder decides future access |
 | `/api/enroll-groups/{gid}/revoke` | POST | `hosts.create` | G | |
-| `/api/enroll-tokens` | POST | `hosts.enroll` | G | automation token with scope `enroll` only (a cookie gets 403 `enroll.tokenOnly`); ≤ 60 min, 1–500 uses, folder under the token's root; the creator must still hold `hosts.create` |
+| `/api/enroll-tokens` | POST | `hosts.enroll` | G | automation token with scope `enroll` only (a cookie gets 403 `enroll.tokenOnly`); ≤ 60 min, 1–500 uses, 500 machines per hour, folder under the token's root; the creator must still hold `hosts.create` and `hosts.enroll` |
 | `/api/enroll-tokens` | GET | `hosts.enroll` | G | only the tokens this automation token issued |
 | `/api/enroll-tokens/{gid}` | DELETE | `hosts.enroll` | G | own only; idempotent |
 

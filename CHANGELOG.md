@@ -19,8 +19,9 @@ back.
   now enrollment tokens could only be created in the browser, which left an integration with a
   long-lived group token to keep. See `docs/INTEGRATION-KOLOKAT.md`.
 - **Hosts carry an `external_id` and an `external_url`.** The id is the other system's name for
-  the machine (unique per installation, `GET /api/hosts?external_id=…` finds it); the URL links
-  back to that system's page and accepts only http(s).
+  the machine (unique per installation, `GET /api/hosts?external_id=…` finds it); the URL points
+  back to that system's page and accepts only http(s). Both are stored and returned by the API;
+  the interface does not show them yet.
 
 ## [3.10.3] — 2026-12-08 · agent (64)
 

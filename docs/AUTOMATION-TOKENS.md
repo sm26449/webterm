@@ -89,8 +89,9 @@ token does not install anything and does not see the fleet. It only asks the gat
 
 Creating the automation token (Settings → Access & automation → Automation tokens): tick
 **enroll** and enter the **root folder**, for example `kolokat`. Every host this token ever
-enrolls lands in that folder or in a subfolder of it. You need `hosts.create` over all hosts
-(Owner, Admin) to create it. The folder is the limit, so the token takes no role and no other
+enrolls lands in that folder or in a subfolder of it. You need `hosts.create` **and**
+`hosts.enroll` over all hosts to create it (Owner and Admin have both; a custom role needs both
+ticked). The folder is the limit, so the token takes no role and no other
 scope.
 
 `POST /api/enroll-tokens`:
@@ -118,20 +119,24 @@ agent token, writes an audit entry (actor `group:<name>`) and raises the *host e
 | Status | Code | When |
 |---|---|---|
 | 403 | `token.missingScope` | The token lacks `enroll`. |
-| 403 | `enroll.notAllowed` | The token's creator may no longer add hosts. |
+| 403 | `enroll.notAllowed`, `authz.denied` | The token's creator no longer holds `hosts.create` or `hosts.enroll`. |
 | 403 | `enroll.tokenOnly` | Called with a browser session. In the browser use **+ host → Many machines**. |
 | 400 | `enroll.badFolder`, `enroll.badMaxUses`, `enroll.externalIdSingleUse`, `host.badExternalId` | Invalid input. |
-| 409 | `host.externalIdTaken` | A host with this `external_id` exists (also answered by the install URL, without spending a use). |
-| 429 | `enroll.rateLimited` | More than 120 enrollment tokens issued by this automation token in an hour. |
+| 409 | `host.externalIdTaken` | A host with this `external_id` exists **anywhere in the installation**, not only under the root (also answered by the install URL, without spending a use). |
+| 429 | `enroll.rateLimited` | In the last hour this automation token issued 120 enrollment tokens, or tokens for 500 machines in total (the sum of `max_uses`). |
 
 `GET /api/enroll-tokens` lists what this automation token issued (never the values);
 `DELETE /api/enroll-tokens/{id}` revokes one (idempotent). Machines already enrolled keep
 working. Enrollment tokens also stop working when the automation token is revoked or expires, or
-when its creator loses the right to add hosts.
+when its creator loses `hosts.create` or `hosts.enroll`. They are not listed under
+Settings → Access & automation (that list shows the group tokens people created); the audit log
+records each one issued and each machine enrolled.
 
 **If this token is stolen:** the thief can register machines *they* control under the root
-folder, up to the hourly limit, and each one raises an alert. They cannot read the host list, run
-a command, open a session, or touch a host that already exists. Pick a root folder that no role
+folder, at most 500 an hour, and each one raises an alert. They can also learn whether a given
+`external_id` is already in use (the 409 above) and register an id before the real machine does,
+which makes the real enrollment fail with 409 until someone deletes the rogue host. They cannot
+read the host list, run a command, open a session, or touch a host that already exists. Pick a root folder that no role
 gives people shell habits on (not your production folder), and revoke the token to stop it.
 
 ### The `run` request body (`RunIn`)

@@ -166,7 +166,7 @@ const en: Lang = {
     'err.enroll.badMaxUses': "max_uses must be between 1 and {max}.",
     'err.enroll.externalIdSingleUse': "An external ID on the enrollment token needs max_uses=1; for several machines pass ?external_id= on each install URL.",
     'err.enroll.notAllowed': "This token can no longer enroll hosts: it has no root folder, or its creator may not add hosts any more.",
-    'err.enroll.rateLimited': "This automation token issued too many enrollment tokens in the last hour.",
+    'err.enroll.rateLimited': "This automation token reached its hourly limit ({tokens} enrollment tokens or {hosts} machines in an hour).",
     'err.enroll.tokenOnly': "This route is for automation tokens with the enroll scope. In the browser use + host → Many machines.",
     'err.token.enrollNeedsAll': "A token with the enroll scope cannot be limited to a folder, tag or host; its root folder is the limit.",
     'err.token.enrollRootRequired': "The enroll scope needs a root folder: letters, digits, . _ - and spaces, parts separated by /, at most 60 characters.",

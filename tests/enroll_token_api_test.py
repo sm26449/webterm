@@ -209,6 +209,23 @@ async def main():
         check("peste limita pe oră → 429", r.status_code == 429
               and r.json().get("code") == "enroll.rateLimited", r.text)
         await db.execute("DELETE FROM enroll_groups WHERE name='f'")
+        # …şi limita de MAŞINI pe oră: suma `max_uses` a tokenurilor emise, nu numărul lor
+        await db.execute("UPDATE enroll_groups SET created=? WHERE api_token_id=?", time.time() - 7200, tid)
+        r = await t.post("/api/enroll-tokens", json={"max_uses": api.ENROLL_API_HOSTS_PER_HOUR - 10})
+        check("sub plafonul de maşini → 200", r.status_code == 200, r.text)
+        r = await t.post("/api/enroll-tokens", json={"max_uses": 11})
+        check("suma maşinilor peste plafonul pe oră → 429", r.status_code == 429
+              and r.json().get("code") == "enroll.rateLimited", r.text)
+        r = await t.post("/api/enroll-tokens", json={"max_uses": 10})
+        check("exact până la plafon → 200", r.status_code == 200, r.text)
+        await db.execute("UPDATE enroll_groups SET created=? WHERE api_token_id=?", time.time() - 7200, tid)
+        # rândurile expirate de mult se şterg la următoarea emitere
+        await db.execute("INSERT INTO enroll_groups(name, token_hash, created, expires, max_uses,"
+                         " api_token_id) VALUES('vechi', 'h-vechi', ?, ?, 1, ?)",
+                         time.time() - 3 * 86400, time.time() - 2 * 86400, tid)
+        await t.post("/api/enroll-tokens", json={})
+        check("tokenurile emise şi expirate de peste o zi sunt curăţate", not await db.fetchone(
+            "SELECT 1 FROM enroll_groups WHERE name='vechi'"))
 
         # ── 4. moare cu părintele ────────────────────────────────────────────────────────────
         live = (await t.post("/api/enroll-tokens", json={"max_uses": 5})).json()
@@ -222,6 +239,25 @@ async def main():
         r = await t.post("/api/enroll-tokens", json={})
         check("creator fără drept de a adăuga hosturi → tokenul nu mai emite", r.status_code == 403, r.text)
         check("…iar tokenurile deja emise nu mai înrolează", (await anon.get(u)).status_code == 404)
+        # rol custom cu `hosts.enroll` dar FĂRĂ `hosts.create`: ruta trece de permisiune, deci
+        # refuzul vine din verificarea proprie (fără ea, cazul de mai sus trecea din alt motiv)
+        import json as _json
+        await db.execute("INSERT INTO roles(key, name, description, perms, builtin, created, updated)"
+                         " VALUES(NULL, 'doar-enroll', '', ?, 0, ?, 0)",
+                         _json.dumps(["hosts.enroll", "tokens.create", "host.view"]), time.time())
+        half = (await db.fetchone("SELECT id FROM roles WHERE name='doar-enroll'"))["id"]
+        await db.execute("UPDATE role_bindings SET role_id=?", half)
+        authz.bump_epoch()
+        r = await t.post("/api/enroll-tokens", json={})
+        check("creator cu hosts.enroll dar fără hosts.create → 403 enroll.notAllowed", r.status_code == 403
+              and r.json().get("code") == "enroll.notAllowed", r.text)
+        check("…şi tokenurile emise nu mai înrolează", (await anon.get(u)).status_code == 404)
+        await db.execute("UPDATE roles SET perms=? WHERE id=?",
+                         _json.dumps(["hosts.create", "tokens.create", "host.view"]), half)
+        authz.bump_epoch()
+        r = await t.post("/api/enroll-tokens", json={})
+        check("creator cu hosts.create dar fără hosts.enroll → refuzat", r.status_code == 403, r.text)
+        check("…şi tokenurile emise nu mai înrolează nici aşa", (await anon.get(u)).status_code == 404)
         for b in saved:
             await db.execute("UPDATE role_bindings SET role_id=? WHERE id=?", b["role_id"], b["id"])
         authz.bump_epoch()
@@ -234,6 +270,23 @@ async def main():
     check("…opreşte şi tokenurile de înrolare emise de el", (await anon.get(u)).status_code == 404)
     async with bearer(etok) as t:
         check("…iar el însuşi nu mai e acceptat", (await t.post("/api/enroll-tokens", json={})).status_code == 401)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30, headers=_ORIGIN) as c:
+        await c.post("/api/login", json={"email": "a@b.co", "password": PW})
+        lst = (await c.get("/api/enroll-groups")).json()
+        check("lista din browser arată doar tokenurile de grup create de oameni",
+              [g["name"] for g in lst] == ["ui"], repr([g["name"] for g in lst]))
+        # rol custom fără hosts.enroll: tokenul nici nu se creează (altfel n-ar merge niciodată)
+        saved = await db.fetchall("SELECT * FROM role_bindings")
+        half = (await db.fetchone("SELECT id FROM roles WHERE name='doar-enroll'"))["id"]
+        await db.execute("UPDATE role_bindings SET role_id=?", half)
+        authz.bump_epoch()
+        r = await c.post("/api/tokens", json={"name": "mort", "scopes": ["enroll"], "enroll_root": "kolokat",
+                                              "current_password": PW})
+        check("creator fără hosts.enroll nu poate crea un token enroll", r.status_code == 403, r.text)
+        for b in saved:
+            await db.execute("UPDATE role_bindings SET role_id=? WHERE id=?", b["role_id"], b["id"])
+        authz.bump_epoch()
 
     check("TOKEN_NEVER e neschimbat pentru hosturi", {"hosts.create", "host.edit", "host.admin"} <= authz.TOKEN_NEVER
           and "hosts.enroll" not in authz.TOKEN_NEVER)

@@ -2144,6 +2144,9 @@ async def create_token(body: TokenIn, request: Request, user=Depends(authz.perm(
         # la scope `all` (o permisiune globală nu se citeşte dintr-un plafon de folder/host), iar
         # folderul-rădăcină îl fixează omul, aici, nu automatizarea.
         authz.require_global(grants, "hosts.create")
+        # …şi `hosts.enroll`, pe care rutele o cer la fiecare apel: un rol custom cu `hosts.create`
+        # dar fără ea ar fi creat un token care nu merge niciodată (review)
+        authz.require_global(grants, "hosts.enroll")
         if len(scopes) > 1 or role is not None:
             # singur pe token: amestecat cu read/run, un token furat ar şi vedea flota; iar un
             # plafon de rol fără `hosts.enroll` (Operator, Viewer) l-ar goli în tăcere
@@ -2204,7 +2207,9 @@ async def revoke_token(tid: int, request: Request, user=Depends(authz.perm('toke
 async def list_enroll_groups(user=Depends(authz.perm('hosts.create'))):
     rows = await db.fetchall(
         "SELECT g.*, (SELECT 1 FROM users u WHERE u.id=g.created_by_id) AS creator_ok"
-        " FROM enroll_groups g ORDER BY g.created DESC")
+        # fără cele emise prin API (scope `enroll`): trăiesc cel mult o oră, sute pe zi, iar
+        # starea lor reală depinde de tokenul-părinte — aici ar fi părut „active" după moartea lui
+        " FROM enroll_groups g WHERE g.api_token_id IS NULL ORDER BY g.created DESC")
     return [_enroll_group_row(r) for r in rows]
 
 
@@ -2261,6 +2266,16 @@ async def revoke_enroll_group(gid: int, user=Depends(authz.perm('hosts.create'))
 ENROLL_API_MAX_MINUTES = 60
 ENROLL_API_MAX_USES = 500
 ENROLL_API_PER_HOUR = 120      # tokenuri emise de UN token de automatizare într-o oră
+# …şi câte MAŞINI pot înrola împreună tokenurile emise într-o oră (suma `max_uses`). Fără el,
+# limita de mai sus însemna 120 × 500 hosturi pe oră dintr-un token furat (review).
+ENROLL_API_HOSTS_PER_HOUR = 500
+ENROLL_API_KEEP = 86400        # rândurile expirate de mai mult de o zi se şterg (rămâne auditul)
+
+
+def _may_enroll(g) -> bool:
+    """Creatorul unui token `enroll` trebuie să aibă ACUM ambele permisiuni: una singură pierdută
+    opreşte şi emiterea, şi tokenurile deja emise (aceeaşi regulă în ambele locuri)."""
+    return g is not None and g.has_global("hosts.create") and g.has_global("hosts.enroll")
 
 
 class EnrollTokenIn(BaseModel):
@@ -2292,7 +2307,7 @@ async def _enroll_api_token(request: Request, user) -> dict:
     # creatorul trebuie să poată adăuga hosturi ACUM (un rol retras opreşte şi tokenul lui);
     # fără rădăcină nu înrolăm nicăieri (fail closed)
     creator = getattr(authz.grants_of(request), "creator", None)
-    if not root or creator is None or not creator.has_global("hosts.create"):
+    if not root or not _may_enroll(creator):
         raise ApiError(403, "enroll.notAllowed",
                        "this token can no longer enroll hosts (no root folder, or its creator "
                        "may not add hosts any more)")
@@ -2319,17 +2334,30 @@ async def create_enroll_token(body: EnrollTokenIn, request: Request,
     if ext and await db.fetchone("SELECT 1 FROM hosts WHERE external_id=?", ext):
         raise ApiError(409, "host.externalIdTaken", "another host already has this external_id")
     now = time.time()
-    recent = await db.fetchone("SELECT COUNT(*) AS n FROM enroll_groups WHERE api_token_id=?"
-                               " AND created>?", tok["id"], now - 3600)
-    if recent["n"] >= ENROLL_API_PER_HOUR:
-        raise ApiError(429, "enroll.rateLimited",
-                       "this automation token issued too many enrollment tokens in the last hour")
+    # tokenurile emise trăiesc cel mult o oră: cele expirate de mult nu mai sunt evidenţă utilă
+    # (emiterea şi fiecare înrolare sunt în audit), iar tabela ar creşte fără limită
+    await db.execute("DELETE FROM enroll_groups WHERE api_token_id=? AND expires<?",
+                     tok["id"], now - ENROLL_API_KEEP)
     raw = security.new_token()
-    gid = await db.execute(
+    # limitele pe oră, verificate ÎN aceeaşi scriere cu inserarea: două cereri simultane nu pot
+    # trece amândouă de plafon
+    inserted = await db.execute_returning(
         "INSERT INTO enroll_groups(name, token_hash, created, created_by, created_by_id, expires,"
-        " max_uses, folder, require_2fa, api_token_id, external_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        " max_uses, folder, require_2fa, api_token_id, external_id)"
+        " SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE"
+        " (SELECT COUNT(*) FROM enroll_groups WHERE api_token_id=? AND created>?) < ?"
+        " AND (SELECT COALESCE(SUM(max_uses), 0) FROM enroll_groups WHERE api_token_id=?"
+        "      AND created>?) + ? <= ? RETURNING id",
         name, security.sha256_hex(raw), now, user["email"], tok["created_by_id"],
-        now + minutes * 60, max_uses, folder, int(body.require_2fa), tok["id"], ext)
+        now + minutes * 60, max_uses, folder, int(body.require_2fa), tok["id"], ext,
+        tok["id"], now - 3600, ENROLL_API_PER_HOUR,
+        tok["id"], now - 3600, max_uses, ENROLL_API_HOSTS_PER_HOUR)
+    if inserted is None:
+        raise ApiError(429, "enroll.rateLimited",
+                       "this automation token reached its hourly limit (%d enrollment tokens or "
+                       "%d machines in an hour)" % (ENROLL_API_PER_HOUR, ENROLL_API_HOSTS_PER_HOUR),
+                       vars={"tokens": ENROLL_API_PER_HOUR, "hosts": ENROLL_API_HOSTS_PER_HOUR})
+    gid = inserted["id"]
     audit.detail(request, "enrollment token '%s' issued (%d use(s), %d min, folder '%s'%s)" % (
         name, max_uses, minutes, folder, ", external_id " + ext if ext else ""))
     log.info("enrollment token issued by %s: %s (max_uses=%d, %dmin, folder=%s)",
@@ -6482,8 +6510,8 @@ async def group_install_script(group_token: str, request: Request):
         # necunoscut (fără oracol despre motiv).
         parent = await db.fetchone("SELECT created_by_id FROM api_tokens WHERE id=? AND expires>?",
                                    probe["api_token_id"], time.time())
-        if (not parent or not parent["created_by_id"] or not (
-                await authz.grants_for_user(parent["created_by_id"])).has_global("hosts.create")):
+        if (not parent or not parent["created_by_id"] or not _may_enroll(
+                await authz.grants_for_user(parent["created_by_id"]))):
             raise ApiError(404, "enroll.invalid", "invalid, expired, revoked or exhausted enroll token")
         # id-ul maşinii în sistemul extern: fixat pe token (o singură utilizare) sau dat de fiecare
         # maşină în URL. Verificat ÎNAINTE de a consuma o utilizare.

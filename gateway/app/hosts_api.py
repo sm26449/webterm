@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import sqlite3
 import time
 
 import asyncssh
@@ -602,19 +603,26 @@ async def update_host(host_id: int, host: HostPatch, request: Request,
                                    "binding(s) or SSO mapping(s); confirm to move it anyway"
                                    % len(crown_moved),
                                    vars={"host": cur["name"] or "", "n": len(crown_moved)})
-        if pend_given:
-            # ultima, după toate validările: revendicarea şterge rândul în aşteptare
-            sets.append("credential_encrypted=?")
-            vals.append(await hostmodel.claim_pending_key(user["id"], pend_given))
         if ext_id_new:
             # unic pe instalare; verificat sub acelaşi lock ca scrierea, iar indexul unic din DB
             # rămâne plasa de siguranţă. Răspunsul nu spune CARE host îl are (poate fi nevăzut).
+            # ÎNAINTE de revendicarea cheii: un refuz aici nu are voie să ardă cheia în aşteptare.
             if await db.fetchone("SELECT 1 FROM hosts WHERE external_id=? AND id<>?",
                                  ext_id_new, host_id):
                 raise ApiError(409, "host.externalIdTaken",
                                "another host already has this external_id")
+        if pend_given:
+            # ultima, după toate validările: revendicarea şterge rândul în aşteptare
+            sets.append("credential_encrypted=?")
+            vals.append(await hostmodel.claim_pending_key(user["id"], pend_given))
         vals.append(host_id)
-        await db.execute("UPDATE hosts SET %s WHERE id=?" % ", ".join(sets), *vals)
+        try:
+            await db.execute("UPDATE hosts SET %s WHERE id=?" % ", ".join(sets), *vals)
+        except sqlite3.IntegrityError:
+            # o înrolare (care nu ţine lock-ul de aici) a luat acelaşi id între verificare şi scriere
+            if not ext_id_new:
+                raise
+            raise ApiError(409, "host.externalIdTaken", "another host already has this external_id")
     if "name" in given and isinstance(given["name"], str) \
             and given["name"].strip() != (row["name"] or ""):
         # 3.6.5: WEBTERM_OIDC_ROLE_MAP numeşte hostul după NUME, rezolvat doar la pornire
