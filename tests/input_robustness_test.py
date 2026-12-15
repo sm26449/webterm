@@ -106,6 +106,38 @@ async def main():
                 check("%s stored%s cu nume invalid (%r…): 4xx, nu 5xx" % (m, suffix, bad[:8]),
                       400 <= r.status_code < 500, "%s %s" % (r.status_code, r.text[:80]))
 
+    # ── plafon pe corpul cererii, ÎNAINTE de parsare şi de autentificare ──────────────────────
+    # (a doua părere, 2026-12-15: /api/setup şi /api/webauthn/login/verify citeau şi parsau 5 MB
+    # de la un necunoscut; de fapt orice rută JSON o făcea, corpul fiind citit înainte de auth)
+    big = b'{"x":"' + b"a" * (2 * 1024 * 1024) + b'"}'
+
+    async def chunks():
+        for i in range(0, len(big), 65536):
+            yield big[i:i + 65536]
+    async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30, headers=_ORIGIN) as anon:
+        for path in ("/api/setup", "/api/webauthn/login/verify", "/api/login", "/api/hosts", "/api/tokens",
+                     "/api/enroll-tokens", "/api/integration/hosts/1"):
+            m = "PATCH" if path.endswith("/1") else "POST"
+            r = await anon.request(m, path, content=big, headers={"content-type": "application/json"})
+            check("%s %s, 2 MiB de la un necunoscut: 413, neparsat" % (m, path), r.status_code == 413
+                  and r.json().get("code") == "req.tooLarge", "%s %s" % (r.status_code, r.text[:80]))
+        r = await anon.post("/api/setup", content=chunks(), headers={"content-type": "application/json"})
+        check("fără Content-Length (transfer pe bucăţi): tot 413", r.status_code == 413, "%s %s" % (r.status_code, r.text[:80]))
+        r = await anon.post("/api/setup", json={"email": "x@y.co", "password": "p" * 300, "setup_token": "t"})
+        check("o cerere de mărime obişnuită trece de plafon", r.status_code != 413, str(r.status_code))
+        # rutele care primesc fişiere îşi au plafonul lor şi nu sunt tăiate la 1 MiB
+        for path in ("/api/hosts/1/fs/upload?path=/tmp/x", "/api/backup/restore", "/api/backup/verify"):
+            r = await anon.post(path, content=big, headers={"content-type": "application/octet-stream"})
+            check("POST %s (încărcare de fişier): nu e tăiată de plafonul general" % path.split("?")[0],
+                  r.status_code != 413, "%s %s" % (r.status_code, r.text[:80]))
+    async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30, headers=_ORIGIN) as c2:
+        await c2.post("/api/login", json={"email": "a@b.co", "password": PW})
+        rows = [{"name": "h%d" % i, "connection_type": "ssh", "hostname": "10.0.0.%d" % (i % 250),
+                 "ssh_username": "u", "auth_method": "key", "credential": "k" * 4000} for i in range(400)]
+        r = await c2.post("/api/hosts/import", json={"rows": rows})
+        check("importul CSV cu 400 de rânduri cu chei (~1,7 MiB) trece: are plafonul lui, mai mare",
+              r.status_code != 413, "%s %s" % (r.status_code, r.text[:80]))
+
     # ── pagina aplicaţiei: cale cu NUL sau segment uriaş (vizitator neautentificat) ─────────────
     if main_mod.FRONTEND_DIST.exists():
         for raw in (b"/a%00b", b"/" + b"a" * 5000, b"/%00"):

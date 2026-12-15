@@ -11,6 +11,15 @@ back.
 
 ### Fixed
 
+- **Request bodies have a size limit, applied before anything is parsed.** The framework reads
+  and parses a request body before the sign-in check runs, so anyone, signed in or not, could
+  send tens of megabytes to any JSON route and have the gateway hold them in memory until it
+  answered "401". Only `/api/login` had its own limit. Every route now refuses a body over 1 MiB
+  (8 MiB for the host import) with `413 req.tooLarge`, counted on the bytes that arrive, not on
+  the declared length. File uploads, backup restore and SCIM keep their own, larger limits, and
+  forwarded apps are not affected. Found by a second independent review, which reported it for
+  two sign-in routes; the cause was general.
+
 - **A number too large for the database no longer answers 500.** An id of 20 or more digits in a
   path (`/api/hosts/<n>/…`), in a query parameter or in a request body reached SQLite, which
   refuses integers beyond 64 bits, and the route answered "Internal Server Error". 58 of the 90
