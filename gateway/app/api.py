@@ -2283,12 +2283,14 @@ class EnrollTokenIn(BaseModel):
     folder: str = ""              # subfolder SUB rădăcina tokenului ("" = chiar rădăcina)
     require_2fa: bool = False
     external_id: str = ""         # doar cu max_uses=1: id-ul maşinii în sistemul extern
+    host_name: str = ""           # doar cu max_uses=1: numele hostului ("" = hostname-ul maşinii)
 
 
 def _enroll_token_row(r) -> dict:
     return {"id": r["id"], "name": r["name"], "created": r["created"], "expires": r["expires"],
             "max_uses": r["max_uses"], "uses": r["uses"], "folder": r["folder"],
             "require_2fa": bool(r["require_2fa"]), "external_id": r["external_id"],
+            "host_name": r["host_name"],
             "revoked": bool(r["revoked"]), "expired": r["expires"] < time.time()}
 
 
@@ -2311,6 +2313,11 @@ async def create_enroll_token(body: EnrollTokenIn, request: Request,
                        "?external_id= on each install URL")
     if ext and await db.fetchone("SELECT 1 FROM hosts WHERE external_id=?", ext):
         raise ApiError(409, "host.externalIdTaken", "another host already has this external_id")
+    host_name = hostmodel.norm_host_name(body.host_name)
+    if host_name and max_uses != 1:
+        raise ApiError(400, "enroll.externalIdSingleUse",
+                       "host_name on the token needs max_uses=1; for several machines pass "
+                       "?name= on each install URL")
     now = time.time()
     # tokenurile emise trăiesc cel mult o oră: cele expirate de mult nu mai sunt evidenţă utilă
     # (emiterea şi fiecare înrolare sunt în audit), iar tabela ar creşte fără limită
@@ -2321,13 +2328,13 @@ async def create_enroll_token(body: EnrollTokenIn, request: Request,
     # trece amândouă de plafon
     inserted = await db.execute_returning(
         "INSERT INTO enroll_groups(name, token_hash, created, created_by, created_by_id, expires,"
-        " max_uses, folder, require_2fa, api_token_id, external_id)"
-        " SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE"
+        " max_uses, folder, require_2fa, api_token_id, external_id, host_name)"
+        " SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE"
         " (SELECT COUNT(*) FROM enroll_groups WHERE api_token_id=? AND created>?) < ?"
         " AND (SELECT COALESCE(SUM(max_uses), 0) FROM enroll_groups WHERE api_token_id=?"
         "      AND created>?) + ? <= ? RETURNING id",
         name, security.sha256_hex(raw), now, user["email"], tok["created_by_id"],
-        now + minutes * 60, max_uses, folder, int(body.require_2fa), tok["id"], ext,
+        now + minutes * 60, max_uses, folder, int(body.require_2fa), tok["id"], ext, host_name,
         tok["id"], now - 3600, ENROLL_API_PER_HOUR,
         tok["id"], now - 3600, max_uses, ENROLL_API_HOSTS_PER_HOUR)
     if inserted is None:
@@ -6476,12 +6483,12 @@ async def group_install_script(group_token: str, request: Request):
     # Dacă grupul are parolă, o verificăm ÎNAINTE de a consuma o utilizare (o greşeală n-ar trebui
     # să ardă un `uses`), plafonat per-grup ca tokenul din URL să nu fie oracol de brute-force.
     probe = await db.fetchone(
-        "SELECT id, pass_hash, api_token_id, external_id, created_by_id FROM enroll_groups"
+        "SELECT id, pass_hash, api_token_id, external_id, host_name, created_by_id FROM enroll_groups"
         " WHERE token_hash=? AND revoked=0 AND expires>?"
         " AND (max_uses=0 OR uses<max_uses)", th, time.time())
     if not probe:
         raise ApiError(404, "enroll.invalid", "invalid, expired, revoked or exhausted enroll token")
-    ext = None
+    ext = host_name = None
     if probe["api_token_id"]:
         # Emis prin API: valabil doar cât tokenul de automatizare care l-a emis mai există, n-a
         # expirat, iar creatorul lui mai poate adăuga hosturi. Acelaşi răspuns ca la un token
@@ -6498,6 +6505,9 @@ async def group_install_script(group_token: str, request: Request):
         if ext and await db.fetchone("SELECT 1 FROM hosts WHERE external_id=?", ext):
             raise ApiError(409, "host.externalIdTaken",
                            "a host with this external_id is already enrolled; retire it first")
+        # numele: fixat pe token sau dat în URL (`?name=`); nedat = hostname-ul raportat de agent
+        host_name = probe["host_name"] or hostmodel.norm_host_name(
+            request.query_params.get("name", ""))
     if probe["pass_hash"]:
         key = "genroll:%d" % probe["id"]
         allowed, retry = security.login_allowed(key)
@@ -6527,16 +6537,16 @@ async def group_install_script(group_token: str, request: Request):
             "INSERT INTO hosts(name, note, folder, token_hash, token_encrypted, created,"
             " connection_type, require_2fa, credential_policy, name_auto, external_id)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            "(enrolling…)", "", grp["folder"] or "", security.sha256_hex(token),
-            security.encrypt_secret(token), time.time(), "agent", int(grp["require_2fa"]), "stored", 1,
-            ext)
+            host_name or "(enrolling…)", "", grp["folder"] or "", security.sha256_hex(token),
+            security.encrypt_secret(token), time.time(), "agent", int(grp["require_2fa"]), "stored",
+            0 if host_name else 1, ext)
     except sqlite3.IntegrityError:
         # două instalări simultane cu acelaşi id extern: indexul unic a oprit-o pe a doua; îi dăm
         # utilizarea înapoi, ca o cursă pierdută să nu ardă un token cu o singură utilizare
         await db.execute("UPDATE enroll_groups SET uses = uses - 1 WHERE id=? AND uses>0", grp["id"])
         raise ApiError(409, "host.externalIdTaken",
                        "a host with this external_id is already enrolled; retire it first")
-    inthook.mark_enrolled({"id": host_id, "external_id": ext, "name": "(enrolling…)",
+    inthook.mark_enrolled({"id": host_id, "external_id": ext, "name": host_name or "(enrolling…)",
                            "folder": grp["folder"] or ""})
     log.info("host #%d auto-enrolled via group token '%s' from %s",
              host_id, grp["name"], security.client_ip(request))

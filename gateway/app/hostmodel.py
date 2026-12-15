@@ -147,6 +147,22 @@ def norm_external_url(raw) -> Optional[str]:
     return val
 
 
+HOST_NAME_MAX = 120
+
+
+def norm_host_name(raw, required: bool = False) -> Optional[str]:
+    """Numele dat unui host de o integrare (la înrolare sau la PATCH). `None` = nedat. Fără
+    caractere de control: numele ajunge în liste, jurnale şi în payload-ul webhook-ului."""
+    val = (raw or "").strip()
+    if not val and not required:
+        return None
+    if not val or len(val) > HOST_NAME_MAX or re.search(r"[\x00-\x1f\x7f]", val):
+        raise ApiError(400, "integration.badName",
+                       "name: 1-%d characters, no control characters" % HOST_NAME_MAX,
+                       vars={"max": HOST_NAME_MAX})
+    return val
+
+
 ENROLL_ROOT_MAX = 60
 _ENROLL_SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,39}$")
 ENROLL_SUB_DEPTH = 4

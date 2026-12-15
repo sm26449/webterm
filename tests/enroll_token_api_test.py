@@ -172,6 +172,32 @@ async def main():
         check("hostul vechi a rămas neatins", (await db.fetchone(
             "SELECT folder FROM hosts WHERE id=?", old))["folder"] == "productie")
 
+        # ── numele hostului: pe token (o utilizare) sau în URL-ul fiecărei maşini ─────────────
+        jn = (await t.post("/api/enroll-tokens", json={"host_name": " web-01 ", "folder": "web"})).json()
+        r = await anon.get("/install/group/%s.sh" % jn["token"])
+        h = await db.fetchone("SELECT * FROM hosts ORDER BY id DESC LIMIT 1")
+        check("host_name de pe token devine numele hostului şi nu mai e înlocuit de hostname",
+              r.status_code == 200 and h["name"] == "web-01" and h["name_auto"] == 0
+              and h["folder"] == "kolokat/web", repr((h["name"], h["name_auto"], h["folder"])))
+        r = await t.post("/api/enroll-tokens", json={"host_name": "x", "max_uses": 2})
+        check("host_name pe token cere o singură utilizare", r.status_code == 400, r.text)
+        for bad in ("x" * 121, "a\nb"):
+            r = await t.post("/api/enroll-tokens", json={"host_name": bad})
+            check("host_name invalid refuzat", r.status_code == 400
+                  and r.json().get("code") == "integration.badName", r.text)
+        jm = (await t.post("/api/enroll-tokens", json={"max_uses": 2, "folder": "web"})).json()
+        r = await anon.get("/install/group/%s.sh" % jm["token"], params={"name": "web-02", "external_id": "w2"})
+        h = await db.fetchone("SELECT * FROM hosts ORDER BY id DESC LIMIT 1")
+        check("?name= pe URL: numele maşinii", r.status_code == 200 and h["name"] == "web-02"
+              and h["name_auto"] == 0 and h["external_id"] == "w2", repr((h["name"], h["external_id"])))
+        r = await anon.get("/install/group/%s.sh" % jm["token"], params={"name": "x" * 121})
+        g = await db.fetchone("SELECT uses FROM enroll_groups WHERE id=?", jm["id"])
+        check("?name= invalid → 400, fără să ardă o utilizare", r.status_code == 400 and g["uses"] == 1, r.text)
+        r = await anon.get("/install/group/%s.sh" % jm["token"])
+        h = await db.fetchone("SELECT * FROM hosts ORDER BY id DESC LIMIT 1")
+        check("fără nume: placeholder până raportează agentul hostname-ul", r.status_code == 200
+              and h["name_auto"] == 1, repr((h["name"], h["name_auto"])))
+
         # ── listă şi revocare ────────────────────────────────────────────────────────────────
         lst = (await t.get("/api/enroll-tokens")).json()
         check("lista arată tokenurile emise, fără valoarea lor",
@@ -193,10 +219,11 @@ async def main():
         r = await t.delete("/api/enroll-tokens/%d" % ui)
         check("tokenul nu poate revoca un token de grup al altcuiva → 404", r.status_code == 404, str(r.status_code))
         check("…şi nu-l vede în listă", all(x["id"] != ui for x in (await t.get("/api/enroll-tokens")).json()))
-    r = await anon.get("/install/group/ui-group-token.sh", params={"external_id": "strain"})
+    r = await anon.get("/install/group/ui-group-token.sh", params={"external_id": "strain", "name": "strain"})
     h = await db.fetchone("SELECT * FROM hosts ORDER BY id DESC LIMIT 1")
-    check("token de grup din browser: merge ca înainte, ?external_id= ignorat",
-          r.status_code == 200 and h["external_id"] is None and h["folder"] == "productie", repr(dict(h))[:100])
+    check("token de grup din browser: merge ca înainte, ?external_id= şi ?name= ignorate",
+          r.status_code == 200 and h["external_id"] is None and h["folder"] == "productie"
+          and h["name_auto"] == 1, repr(dict(h))[:100])
 
     # ── limita pe oră ────────────────────────────────────────────────────────────────────────
     async with bearer(etok) as t:

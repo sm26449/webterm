@@ -851,6 +851,8 @@ MIGRATIONS = [
     "ALTER TABLE api_tokens ADD COLUMN enroll_root TEXT",
     "ALTER TABLE enroll_groups ADD COLUMN api_token_id INTEGER",
     "ALTER TABLE enroll_groups ADD COLUMN external_id TEXT",
+    # numele hostului, ales de sistemul extern la emiterea unui token cu o singură utilizare
+    "ALTER TABLE enroll_groups ADD COLUMN host_name TEXT",
 ]
 
 # tabele adăugate ulterior (executeScript de mai sus le creează pe DB-uri noi;

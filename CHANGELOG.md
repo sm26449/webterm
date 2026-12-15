@@ -17,7 +17,10 @@ back.
   machines only under a root folder that a person fixes when creating it; it cannot read the host
   list, run a command or touch an existing host, so a stolen one cannot reach the fleet. Until
   now enrollment tokens could only be created in the browser, which left an integration with a
-  long-lived group token to keep. See `docs/INTEGRATION-KOLOKAT.md`.
+  long-lived group token to keep. The enrollment can also set the host's name and its id in
+  the other system. See `docs/INTEGRATION-KOLOKAT.md`; the routes are described in
+  `docs/api/integration-openapi.json` (OpenAPI 3.1, generated from the code and checked by a
+  test).
 - **The same control plane keeps its hosts in step and retires them.** A token with the `hosts`
   scope (alone or together with `enroll`, same root folder) can rename, move between subfolders
   of the root, re-tag and retire the agent hosts found there, and find one by its `external_id`.

@@ -162,7 +162,7 @@ const en: Lang = {
     'err.link.invalid': "This link is invalid or has expired.",
     'err.token.invalid': "This token is invalid or has expired.",
     'err.enroll.invalid': "This enrolment token is invalid or has expired.",
-    'err.integration.badName': "The name must have 1 to {max} characters.",
+    'err.integration.badName': "The name must have 1 to {max} characters and no control characters.",
     'err.integration.cannotClear2fa': "A token can turn Require 2FA on, never off. A person does that in the browser.",
     'err.integration.changedMeanwhile': "The host changed meanwhile. Read it again and retry.",
     'err.enroll.badFolder': "Folder: up to 4 parts separated by /, each 1–40 characters (letters, digits, . _ - and spaces), starting with a letter or digit.",

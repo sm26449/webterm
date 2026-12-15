@@ -106,6 +106,7 @@ scope.
 | `folder` | string | `""` | Subfolder **under the root**: `project-x/nodes` → `kolokat/project-x/nodes`. Up to 4 parts, each 1–40 characters from letters, digits, `. _ -` and spaces. `..`, a leading dot or anything else → `400 enroll.badFolder`. |
 | `require_2fa` | boolean | `false` | New hosts are marked *Require 2FA*. |
 | `external_id` | string | `""` | Your id for the machine, stored on the host. Only with `max_uses: 1`. For several machines with one token, add `?external_id=<id>` to each machine's install URL instead. |
+| `host_name` | string | `""` | The host's name in EverShell, 1–120 characters. Only with `max_uses: 1`; for several machines add `?name=<name>` to each install URL. Empty: the host takes the machine's hostname when the agent first connects. |
 
 ```json
 {"id": 12, "token": "…", "expires": 1797000000.0, "max_uses": 3,
@@ -123,7 +124,7 @@ agent token, writes an audit entry (actor `group:<name>`) and raises the *host e
 | 403 | `token.missingScope` | The token lacks `enroll`. |
 | 403 | `enroll.notAllowed`, `authz.denied` | The token's creator no longer holds `hosts.create` or `hosts.enroll`. |
 | 403 | `enroll.tokenOnly` | Called with a browser session. In the browser use **+ host → Many machines**. |
-| 400 | `enroll.badFolder`, `enroll.badMaxUses`, `enroll.externalIdSingleUse`, `host.badExternalId` | Invalid input. |
+| 400 | `enroll.badFolder`, `enroll.badMaxUses`, `enroll.externalIdSingleUse`, `host.badExternalId`, `integration.badName` | Invalid input. |
 | 409 | `host.externalIdTaken` | A host with this `external_id` exists **anywhere in the installation**, not only under the root (also answered by the install URL, without spending a use). |
 | 429 | `enroll.rateLimited` | In the last hour this automation token issued 120 enrollment tokens, or tokens for 500 machines in total (the sum of `max_uses`). |
 

@@ -1,0 +1,1127 @@
+{
+ "components": {
+  "schemas": {
+   "EnrollToken": {
+    "properties": {
+     "created": {
+      "type": "number"
+     },
+     "expired": {
+      "type": "boolean"
+     },
+     "expires": {
+      "type": "number"
+     },
+     "external_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "folder": {
+      "type": "string"
+     },
+     "host_name": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "id": {
+      "type": "integer"
+     },
+     "max_uses": {
+      "type": "integer"
+     },
+     "name": {
+      "type": "string"
+     },
+     "require_2fa": {
+      "type": "boolean"
+     },
+     "revoked": {
+      "type": "boolean"
+     },
+     "uses": {
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "EnrollTokenIn": {
+    "properties": {
+     "expires_in_minutes": {
+      "default": 60,
+      "title": "Expires In Minutes",
+      "type": "integer"
+     },
+     "external_id": {
+      "default": "",
+      "title": "External Id",
+      "type": "string"
+     },
+     "folder": {
+      "default": "",
+      "title": "Folder",
+      "type": "string"
+     },
+     "host_name": {
+      "default": "",
+      "title": "Host Name",
+      "type": "string"
+     },
+     "max_uses": {
+      "default": 1,
+      "title": "Max Uses",
+      "type": "integer"
+     },
+     "name": {
+      "default": "",
+      "title": "Name",
+      "type": "string"
+     },
+     "require_2fa": {
+      "default": false,
+      "title": "Require 2Fa",
+      "type": "boolean"
+     }
+    },
+    "title": "EnrollTokenIn",
+    "type": "object"
+   },
+   "EnrollTokenIssued": {
+    "properties": {
+     "expires": {
+      "description": "Unix seconds.",
+      "type": "number"
+     },
+     "folder": {
+      "type": "string"
+     },
+     "id": {
+      "type": "integer"
+     },
+     "install_command": {
+      "description": "Shell one-liner: curl, wget or python3.",
+      "type": "string"
+     },
+     "install_url": {
+      "description": "GET it on the machine and pipe it to sh.",
+      "type": "string"
+     },
+     "max_uses": {
+      "type": "integer"
+     },
+     "token": {
+      "description": "The enrollment token. Returned once.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "Error": {
+    "properties": {
+     "code": {
+      "description": "Stable machine code, e.g. `host.externalIdTaken`.",
+      "type": "string"
+     },
+     "detail": {
+      "description": "English text for a person; do not parse it.",
+      "type": "string"
+     },
+     "vars": {
+      "additionalProperties": true,
+      "description": "Values the text mentions (limits, scope).",
+      "type": "object"
+     }
+    },
+    "required": [
+     "detail",
+     "code"
+    ],
+    "type": "object"
+   },
+   "HTTPValidationError": {
+    "properties": {
+     "detail": {
+      "items": {
+       "$ref": "#/components/schemas/ValidationError"
+      },
+      "title": "Detail",
+      "type": "array"
+     }
+    },
+    "title": "HTTPValidationError",
+    "type": "object"
+   },
+   "Host": {
+    "properties": {
+     "agent_version": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "external_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "external_url": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "folder": {
+      "description": "Full folder name, root included.",
+      "type": "string"
+     },
+     "hostname": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "id": {
+      "type": "integer"
+     },
+     "last_heartbeat": {
+      "description": "Unix seconds.",
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "name": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     },
+     "online": {
+      "description": "A heartbeat arrived in the last 90 seconds.",
+      "type": "boolean"
+     },
+     "require_2fa": {
+      "type": "boolean"
+     },
+     "tags": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "HostEvent": {
+    "properties": {
+     "host": {
+      "properties": {
+       "external_id": {
+        "type": "string"
+       },
+       "folder": {
+        "type": "string"
+       },
+       "id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
+     "id": {
+      "description": "The same on every retry; use it to drop duplicates.",
+      "type": "string"
+     },
+     "ts": {
+      "description": "Unix seconds, when the event was created.",
+      "type": "integer"
+     },
+     "type": {
+      "enum": [
+       "host.enrolled",
+       "host.online",
+       "host.offline",
+       "host.retired"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "type",
+     "ts",
+     "host"
+    ],
+    "type": "object"
+   },
+   "IntegrationHostPatch": {
+    "properties": {
+     "external_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "External Id"
+     },
+     "external_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "External Url"
+     },
+     "folder": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Folder"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Note"
+     },
+     "require_2fa": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Require 2Fa"
+     },
+     "tags": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tags"
+     }
+    },
+    "title": "IntegrationHostPatch",
+    "type": "object"
+   },
+   "RetireResult": {
+    "properties": {
+     "dry_run": {
+      "type": "boolean"
+     },
+     "external_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "id": {
+      "type": "integer"
+     },
+     "jump_targets": {
+      "type": "integer"
+     },
+     "live_sessions": {
+      "type": "integer"
+     },
+     "name": {
+      "type": "string"
+     },
+     "ok": {
+      "type": "boolean"
+     },
+     "online": {
+      "type": "boolean"
+     },
+     "retired": {
+      "type": "boolean"
+     },
+     "would_retire": {
+      "description": "Only with dry_run=true.",
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "ValidationError": {
+    "properties": {
+     "ctx": {
+      "title": "Context",
+      "type": "object"
+     },
+     "input": {
+      "title": "Input"
+     },
+     "loc": {
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "title": "Location",
+      "type": "array"
+     },
+     "msg": {
+      "title": "Message",
+      "type": "string"
+     },
+     "type": {
+      "title": "Error Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "loc",
+     "msg",
+     "type"
+    ],
+    "title": "ValidationError",
+    "type": "object"
+   }
+  },
+  "securitySchemes": {
+   "automationToken": {
+    "description": "An automation token (`wt_…`) created in Settings → Access & automation with the `enroll` and/or `hosts` scope and a root folder.",
+    "scheme": "bearer",
+    "type": "http"
+   }
+  }
+ },
+ "info": {
+  "description": "What an external control plane needs: enroll new machines, keep the hosts under a root folder in step, retire them, and receive host events. Every call carries an automation token (`Authorization: Bearer wt_…`) with the scope named on the operation; the token works only in the root folder fixed on it. Errors are `{detail, code, vars}`; branch on `code`. Full prose: docs/INTEGRATION-KOLOKAT.md and docs/AUTOMATION-TOKENS.md.",
+  "title": "EverShell integration API",
+  "version": "3.10.3"
+ },
+ "openapi": "3.1.0",
+ "paths": {
+  "/api/enroll-tokens": {
+   "get": {
+    "description": "Scope: `enroll`.",
+    "operationId": "get_enroll_tokens",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/EnrollToken"
+         },
+         "type": "array"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "List the enrollment tokens this automation token issued"
+   },
+   "post": {
+    "description": "Scope: `enroll`.",
+    "operationId": "post_enroll_tokens",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EnrollTokenIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/EnrollTokenIssued"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`enroll.badFolder`, `enroll.badMaxUses`, `enroll.externalIdSingleUse`, `host.badExternalId`, `integration.badName`"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.externalIdTaken`"
+     },
+     "429": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`enroll.rateLimited`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "Issue a short enrollment token"
+   }
+  },
+  "/api/enroll-tokens/{gid}": {
+   "delete": {
+    "description": "Scope: `enroll`.",
+    "operationId": "delete_enroll_tokens_gid",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "gid",
+      "required": true,
+      "schema": {
+       "title": "Gid",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "properties": {
+          "ok": {
+           "type": "boolean"
+          }
+         },
+         "type": "object"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`enrollgroup.missing`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "Revoke an enrollment token (idempotent)"
+   }
+  },
+  "/api/integration/hosts": {
+   "get": {
+    "description": "Scope: `hosts`.",
+    "operationId": "get_integration_hosts",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "external_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "External Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/Host"
+         },
+         "type": "array"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "List the agent hosts under the token's root folder"
+   }
+  },
+  "/api/integration/hosts/{host_id}": {
+   "delete": {
+    "description": "Scope: `hosts`.",
+    "operationId": "delete_integration_hosts_host_id",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "host_id",
+      "required": true,
+      "schema": {
+       "title": "Host Id",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "dry_run",
+      "required": false,
+      "schema": {
+       "default": false,
+       "title": "Dry Run",
+       "type": "boolean"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RetireResult"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.needs2faNoToken`, `authz.denied`, `token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.hasLiveSessions`, `host.hasJumpChildren`, `integration.changedMeanwhile`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "Retire a host (idempotent; `dry_run=true` changes nothing)"
+   },
+   "get": {
+    "description": "Scope: `hosts`.",
+    "operationId": "get_integration_hosts_host_id",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "host_id",
+      "required": true,
+      "schema": {
+       "title": "Host Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Host"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.missing`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "Read one host"
+   },
+   "patch": {
+    "description": "Scope: `hosts`.",
+    "operationId": "patch_integration_hosts_host_id",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "host_id",
+      "required": true,
+      "schema": {
+       "title": "Host Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/IntegrationHostPatch"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Host"
+          },
+          {
+           "properties": {
+            "changed": {
+             "type": "boolean"
+            }
+           },
+           "type": "object"
+          }
+         ]
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`integration.badName`, `enroll.badFolder`, `host.badExternalId`, `host.badExternalUrl`"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.needs2faNoToken`, `integration.cannotClear2fa`, `authz.denied`, `token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.missing`"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.externalIdTaken`, `host.hasJumpChildren`, `integration.changedMeanwhile`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "Change a host; only the fields sent are written"
+   }
+  },
+  "/healthz": {
+   "get": {
+    "description": "Sondă de sănătate (fără auth): confirmă că procesul răspunde și că DB-ul\ne accesibil. Folosită de Docker HEALTHCHECK ca să repornească un app blocat.",
+    "operationId": "healthz",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "properties": {
+          "ok": {
+           "type": "boolean"
+          }
+         },
+         "type": "object"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`gateway.dbUnavailable`"
+     }
+    },
+    "security": [],
+    "summary": "Liveness probe: the process answers and the database is reachable"
+   }
+  },
+  "/install/group/{group_token}": {
+   "get": {
+    "description": "No token header: the enrollment token is in the path (append `.sh`). Run on the machine, as the OS user the agent should run as.",
+    "operationId": "install_group",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "group_token",
+      "required": true,
+      "schema": {
+       "title": "Group Token",
+       "type": "string"
+      }
+     },
+     {
+      "description": "Your id for this machine (tokens issued through the API only).",
+      "in": "query",
+      "name": "external_id",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "description": "Host name, 1–120 characters; default: the machine's hostname.",
+      "in": "query",
+      "name": "name",
+      "required": false,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      },
+      "description": "The install script"
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.badExternalId`, `integration.badName`"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`enroll.invalid`: unknown, expired, revoked or used up"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.externalIdTaken` (no use is spent)"
+     }
+    },
+    "security": [],
+    "summary": "Download the install script; each successful GET creates one host"
+   }
+  }
+ },
+ "servers": [
+  {
+   "description": "Your gateway's public URL",
+   "url": "https://webterm.example"
+  }
+ ],
+ "webhooks": {
+  "hostEvent": {
+   "post": {
+    "description": "Only for hosts that have an external_id. Signed: `X-EverShell-Signature: sha256=<hex>` is HMAC-SHA256(secret, `<X-EverShell-Timestamp>.<raw body>`). Answer 2xx within 10 seconds; anything else (redirects included) is retried after 5 s, 30 s, 2 min and 10 min, then dropped.",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "X-EverShell-Event",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Delivery",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Timestamp",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Signature",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/HostEvent"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "2XX": {
+      "description": "Received"
+     }
+    },
+    "summary": "Host event sent to WEBTERM_INTEGRATION_WEBHOOK_URL"
+   }
+  }
+ }
+}

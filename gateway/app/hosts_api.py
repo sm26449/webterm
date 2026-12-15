@@ -970,7 +970,6 @@ async def forget_credentials(host_id: int, body: ForgetCredsIn,
 #   · bifa „Require 2FA" o poate doar PUNE.
 # Rute separate de cele din browser, înguste: nimic despre conexiune, credenţiale sau sesiuni.
 
-INTEGRATION_NAME_MAX = 120
 INTEGRATION_NOTE_MAX = 2000
 
 
@@ -1072,12 +1071,7 @@ async def integration_update_host(host_id: int, body: IntegrationHostPatch, requ
     # validarea intrării, fără stare: nimic de aici nu depinde de rândul citit mai sus
     new = {}
     if "name" in fields:
-        name = (fields["name"] or "").strip()
-        if not name or len(name) > INTEGRATION_NAME_MAX:
-            raise ApiError(400, "integration.badName",
-                           "name: 1-%d characters" % INTEGRATION_NAME_MAX,
-                           vars={"max": INTEGRATION_NAME_MAX})
-        new["name"] = name
+        new["name"] = hostmodel.norm_host_name(fields["name"], required=True)
     if "note" in fields:
         new["note"] = (fields["note"] or "").strip()[:INTEGRATION_NOTE_MAX]
     if "external_id" in fields:

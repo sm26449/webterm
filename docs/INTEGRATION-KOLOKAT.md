@@ -4,6 +4,10 @@ How a control plane that creates servers keeps EverShell in step with them. This
 what exists today; the parts of the integration that are not built yet are listed at the end, so
 nothing here is a promise about them.
 
+The machine-readable description is [`api/integration-openapi.json`](api/integration-openapi.json)
+(OpenAPI 3.1: every route, field, error code and the webhook). It is generated from the routes
+by `scripts/gen-openapi.py`, and a test fails when the file and the code disagree.
+
 ## The flow
 
 1. **Once, by a person.** In EverShell: Settings → Access & automation → Automation tokens →
@@ -32,6 +36,11 @@ nothing here is a promise about them.
 
    For a single machine, put `"external_id"` in step 2 (`max_uses: 1`) and run `install_command`
    unchanged.
+
+   **Name and folder.** The folder is chosen in step 2 (`folder`, under the root) and applies to
+   every machine enrolled with that token. The name defaults to the machine's hostname; to choose
+   it, send `"host_name"` in step 2 (single machine) or add `&name=node-17` to the install URL
+   (one token, several machines). Both can be changed later with the `hosts` scope.
 4. **The host appears by itself** in `kolokat/project-x/nodes`, named after the machine's
    hostname, with `external_id` set. People with a role on that folder see it at once.
 
@@ -128,8 +137,8 @@ machines that only have the VPN must be able to resolve and reach that name too.
 - Creating SSH/telnet hosts through the API (switches, PDUs).
 - Events for `agent.update_failed` and `security.*`; configuring the webhook in Settings (it is
   environment-only).
-- A health route for an external probe beyond `GET /healthz`, and an OpenAPI document. Until
-  then this page and AUTOMATION-TOKENS.md are the reference.
+- A health route for an external probe beyond `GET /healthz` (which answers whether the process
+  and its database are up, without version or agent-channel state).
 - "Open terminal" from the control plane: a deep link by `external_id`, or a signed launch
   assertion. People sign in to EverShell with their own account and second factor.
 - A non-interactive installer with JSON output and documented exit codes, `--gateway-ca`.
