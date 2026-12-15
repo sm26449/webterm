@@ -4210,6 +4210,7 @@ async def purge_host(host_id: int, *, _depth: int = 0) -> None:
         inthook.retired(gone)       # webhook-ul de integrare: `host.retired` (doar cu id extern)
     # starea din RAM cheiată pe host_id — ar fi moştenită de hostul următor cu acelaşi id
     pending_updates.pop(host_id, None)
+    _offline_sweep_logged.discard(host_id)
     update_blocked.pop(host_id, None)
     replacements.pop(host_id, None)
     _dial_locks.pop(host_id, None)
