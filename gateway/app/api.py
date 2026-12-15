@@ -1939,7 +1939,7 @@ async def me_permissions(user=Depends(security.require_user)):
 # Cerute de auditul extern pentru joburi de mentenanţă / monitorizare. Nu sunt conturi:
 # merg pe o listă albă mică (`security.require_scope`), au expirare obligatorie şi NU pot
 # atinge hosturile cu 2FA. Crearea/revocarea se fac doar din browser, cu re-auth.
-TOKEN_SCOPES = ("read", "run")
+TOKEN_SCOPES = ("read", "run", "enroll")
 TOKEN_MAX_DAYS = 365
 
 
@@ -1957,6 +1957,8 @@ class TokenIn(BaseModel):
     role_id: int = 0               # 3.6.10: orice rol (şi custom) după id; Owner refuzat
     scope_kind: str = "all"
     scope_value: str = ""
+    # scope-ul `enroll`: folderul sub care tokenul poate înrola maşini noi (obligatoriu cu el)
+    enroll_root: str = ""
 
 
 def _token_row(r) -> dict:
@@ -1969,7 +1971,8 @@ def _token_row(r) -> dict:
             "role_id": (r["role_id"] if "role_id" in keys else None) or None,
             "role_name": (r["role_name"] if "role_name" in keys else None) or "",
             "scope_kind": (r["scope_kind"] if "scope_kind" in keys else None) or "all",
-            "scope_value": (r["scope_value"] if "scope_value" in keys else None) or ""}
+            "scope_value": (r["scope_value"] if "scope_value" in keys else None) or "",
+            "enroll_root": (r["enroll_root"] if "enroll_root" in keys else None) or ""}
 
 
 async def _tokens_json(user, grants) -> list:
@@ -2133,19 +2136,40 @@ async def create_token(body: TokenIn, request: Request, user=Depends(authz.perm(
         raise ApiError(400, "token.nameRequired", "give it a name (so you know what you are revoking)")
     scopes = [s for s in body.scopes if s in TOKEN_SCOPES]
     if not scopes:
-        raise ApiError(400, "token.scopeRequired", "pick at least one scope (read / run)")
+        raise ApiError(400, "token.scopeRequired", "pick at least one scope (read / run / enroll)")
+    enroll_root = None
+    if "enroll" in scopes:
+        # Un token care înrolează creează hosturi într-un folder, deci în faţa oricui are un rol
+        # acolo: îl poate emite doar cine poate adăuga hosturi oriunde (ca tokenul de grup din UI),
+        # la scope `all` (o permisiune globală nu se citeşte dintr-un plafon de folder/host), iar
+        # folderul-rădăcină îl fixează omul, aici, nu automatizarea.
+        authz.require_global(grants, "hosts.create")
+        if len(scopes) > 1 or role is not None:
+            # singur pe token: amestecat cu read/run, un token furat ar şi vedea flota; iar un
+            # plafon de rol fără `hosts.enroll` (Operator, Viewer) l-ar goli în tăcere
+            raise ApiError(400, "token.enrollAlone",
+                           "the enroll scope cannot be combined with read/run or a role cap; "
+                           "create a separate token for it")
+        if tkind != "all":
+            raise ApiError(400, "token.enrollNeedsAll",
+                           "a token with the enroll scope cannot be limited to a folder, tag or "
+                           "host; its root folder is the limit")
+        enroll_root = hostmodel.norm_enroll_root(body.enroll_root)
     days = min(max(int(body.days), 1), TOKEN_MAX_DAYS)   # expirarea NU e opțională
     raw = security.TOKEN_PREFIX + security.new_token()
     inserted = await db.execute_returning(
         "INSERT INTO api_tokens(name, token_hash, scopes, created, created_by,"
-        " created_by_id, expires, role_id, scope_kind, scope_value) SELECT ?,?,?,?,?,?,?,?,?,? "
+        " created_by_id, expires, role_id, scope_kind, scope_value, enroll_root)"
+        " SELECT ?,?,?,?,?,?,?,?,?,?,? "
         "WHERE EXISTS (SELECT 1 FROM users WHERE id=? AND password_hash=?) RETURNING id",
         name, security.sha256_hex(raw), ",".join(scopes), time.time(), user["email"],
         user["id"], time.time() + days * 86400,
-        role.id if role else None, tkind, tvalue, user["id"], user["password_hash"])
+        role.id if role else None, tkind, tvalue, enroll_root, user["id"], user["password_hash"])
     if inserted is None:
         raise ApiError(401, "auth.wrongCurrentPassword", "account credentials changed; sign in again")
     cap = "%s @ %s" % (_role_label(role), authz.scope_label(tkind, tvalue)) if role else "no role cap"
+    if enroll_root:
+        cap += "; enrolls under '%s'" % enroll_root
     log.info("automation token created: %s (%s, %dd, %s) by %s", name, ",".join(scopes), days,
              cap, user["email"])
     audit.detail(request, "automation token %s created (%s; %s; %d days)" % (
@@ -2168,6 +2192,8 @@ async def revoke_token(tid: int, request: Request, user=Depends(authz.perm('toke
     if not row or (row["created_by_id"] != user["id"] and not grants.has_global("tokens.manage")):
         raise ApiError(404, "token.missing", "no such token")
     await db.execute("DELETE FROM api_tokens WHERE id=?", tid)
+    # tokenurile de înrolare emise de el mor odată cu el (maşinile deja înrolate rămân)
+    await db.execute("UPDATE enroll_groups SET revoked=1 WHERE api_token_id=? AND revoked=0", tid)
     log.warning("automation token revoked: %s (by %s)", row["name"], user["email"])
     return await _tokens_json(user, grants)
 
@@ -2224,6 +2250,117 @@ async def revoke_enroll_group(gid: int, user=Depends(authz.perm('hosts.create'))
     await db.execute("UPDATE enroll_groups SET revoked=1 WHERE id=?", gid)
     log.warning("group enroll token revoked: %s (by %s)", row["name"], user["email"])
     return await list_enroll_groups(user)
+
+
+# ── [enroll] Enrollment tokens issued by automation (scope `enroll`) ─────────────────────────────
+# Un control plane extern (Kolokat) cere, cu un token de automatizare cu scope `enroll`, un token
+# de înrolare SCURT (cel mult o oră, cu plafon de utilizări), îl rulează într-un job pe maşinile
+# lui noi, iar hosturile apar singure sub folderul-rădăcină al tokenului. Tokenul de automatizare
+# nu vede şi nu atinge niciun host existent; furat, poate doar înregistra maşini noi sub acea
+# rădăcină, fiecare înrolare fiind auditată şi alertată.
+ENROLL_API_MAX_MINUTES = 60
+ENROLL_API_MAX_USES = 500
+ENROLL_API_PER_HOUR = 120      # tokenuri emise de UN token de automatizare într-o oră
+
+
+class EnrollTokenIn(BaseModel):
+    name: str = ""
+    expires_in_minutes: int = ENROLL_API_MAX_MINUTES
+    max_uses: int = 1
+    folder: str = ""              # subfolder SUB rădăcina tokenului ("" = chiar rădăcina)
+    require_2fa: bool = False
+    external_id: str = ""         # doar cu max_uses=1: id-ul maşinii în sistemul extern
+
+
+def _enroll_token_row(r) -> dict:
+    return {"id": r["id"], "name": r["name"], "created": r["created"], "expires": r["expires"],
+            "max_uses": r["max_uses"], "uses": r["uses"], "folder": r["folder"],
+            "require_2fa": bool(r["require_2fa"]), "external_id": r["external_id"],
+            "revoked": bool(r["revoked"]), "expired": r["expires"] < time.time()}
+
+
+async def _enroll_api_token(request: Request, user) -> dict:
+    """Rândul tokenului de automatizare care face cererea. Rutele sunt DOAR pentru tokenuri: din
+    browser, un token reutilizabil de creare hosturi cere parola şi al doilea factor
+    (`/api/enroll-groups`), iar aici nu le cere nimeni."""
+    if not (isinstance(user, dict) and user.get("is_token")):     # cookie: `user` e un rând din DB
+        raise ApiError(403, "enroll.tokenOnly",
+                       "this route is for automation tokens with the enroll scope; in the browser "
+                       "use + host → Many machines")
+    tok = await db.fetchone("SELECT * FROM api_tokens WHERE id=?", user["token_id"])
+    root = (tok["enroll_root"] or "") if tok else ""
+    # creatorul trebuie să poată adăuga hosturi ACUM (un rol retras opreşte şi tokenul lui);
+    # fără rădăcină nu înrolăm nicăieri (fail closed)
+    creator = getattr(authz.grants_of(request), "creator", None)
+    if not root or creator is None or not creator.has_global("hosts.create"):
+        raise ApiError(403, "enroll.notAllowed",
+                       "this token can no longer enroll hosts (no root folder, or its creator "
+                       "may not add hosts any more)")
+    return dict(tok)
+
+
+@router.post("/api/enroll-tokens")
+async def create_enroll_token(body: EnrollTokenIn, request: Request,
+                              user=Depends(authz.perm('hosts.enroll', tokens='enroll'))):
+    tok = await _enroll_api_token(request, user)
+    name = (body.name.strip() or "api")[:60]
+    minutes = min(max(int(body.expires_in_minutes), 1), ENROLL_API_MAX_MINUTES)
+    max_uses = int(body.max_uses)
+    if not 1 <= max_uses <= ENROLL_API_MAX_USES:      # niciodată nelimitat (0) prin API
+        raise ApiError(400, "enroll.badMaxUses",
+                       "max_uses must be between 1 and %d" % ENROLL_API_MAX_USES,
+                       vars={"max": ENROLL_API_MAX_USES})
+    folder = hostmodel.enroll_folder(tok["enroll_root"], body.folder)
+    ext = hostmodel.norm_external_id(body.external_id)
+    if ext and max_uses != 1:
+        raise ApiError(400, "enroll.externalIdSingleUse",
+                       "external_id on the token needs max_uses=1; for several machines pass "
+                       "?external_id= on each install URL")
+    if ext and await db.fetchone("SELECT 1 FROM hosts WHERE external_id=?", ext):
+        raise ApiError(409, "host.externalIdTaken", "another host already has this external_id")
+    now = time.time()
+    recent = await db.fetchone("SELECT COUNT(*) AS n FROM enroll_groups WHERE api_token_id=?"
+                               " AND created>?", tok["id"], now - 3600)
+    if recent["n"] >= ENROLL_API_PER_HOUR:
+        raise ApiError(429, "enroll.rateLimited",
+                       "this automation token issued too many enrollment tokens in the last hour")
+    raw = security.new_token()
+    gid = await db.execute(
+        "INSERT INTO enroll_groups(name, token_hash, created, created_by, created_by_id, expires,"
+        " max_uses, folder, require_2fa, api_token_id, external_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        name, security.sha256_hex(raw), now, user["email"], tok["created_by_id"],
+        now + minutes * 60, max_uses, folder, int(body.require_2fa), tok["id"], ext)
+    audit.detail(request, "enrollment token '%s' issued (%d use(s), %d min, folder '%s'%s)" % (
+        name, max_uses, minutes, folder, ", external_id " + ext if ext else ""))
+    log.info("enrollment token issued by %s: %s (max_uses=%d, %dmin, folder=%s)",
+             user["email"], name, max_uses, minutes, folder)
+    # valoarea în clar se întoarce O SINGURĂ DATĂ; în DB stă doar hash-ul
+    return {"id": gid, "token": raw, "expires": now + minutes * 60, "max_uses": max_uses,
+            "folder": folder,
+            "install_url": "%s/install/group/%s.sh" % (config.PUBLIC_URL, raw),
+            "install_command": hostmodel.install_command(raw, "", group=True)}
+
+
+@router.get("/api/enroll-tokens")
+async def list_enroll_tokens(request: Request,
+                             user=Depends(authz.perm('hosts.enroll', tokens='enroll'))):
+    tok = await _enroll_api_token(request, user)
+    rows = await db.fetchall("SELECT * FROM enroll_groups WHERE api_token_id=?"
+                             " ORDER BY created DESC LIMIT 500", tok["id"])
+    return [_enroll_token_row(r) for r in rows]
+
+
+@router.delete("/api/enroll-tokens/{gid}")
+async def revoke_enroll_token(gid: int, request: Request,
+                              user=Depends(authz.perm('hosts.enroll', tokens='enroll'))):
+    tok = await _enroll_api_token(request, user)
+    # doar ale lui; al altcuiva arată ca unul inexistent. Idempotent: deja revocat = tot 200.
+    row = await db.fetchone("SELECT id FROM enroll_groups WHERE id=? AND api_token_id=?",
+                            gid, tok["id"])
+    if not row:
+        raise ApiError(404, "enrollgroup.missing", "no such enrollment token")
+    await db.execute("UPDATE enroll_groups SET revoked=1 WHERE id=?", gid)
+    return {"ok": True}
 
 
 # ── [totp] TOTP setup / activate / disable / recovery codes ───────────────────────────────────────
@@ -6333,10 +6470,28 @@ async def group_install_script(group_token: str, request: Request):
     # Dacă grupul are parolă, o verificăm ÎNAINTE de a consuma o utilizare (o greşeală n-ar trebui
     # să ardă un `uses`), plafonat per-grup ca tokenul din URL să nu fie oracol de brute-force.
     probe = await db.fetchone(
-        "SELECT id, pass_hash FROM enroll_groups WHERE token_hash=? AND revoked=0 AND expires>?"
+        "SELECT id, pass_hash, api_token_id, external_id, created_by_id FROM enroll_groups"
+        " WHERE token_hash=? AND revoked=0 AND expires>?"
         " AND (max_uses=0 OR uses<max_uses)", th, time.time())
     if not probe:
         raise ApiError(404, "enroll.invalid", "invalid, expired, revoked or exhausted enroll token")
+    ext = None
+    if probe["api_token_id"]:
+        # Emis prin API: valabil doar cât tokenul de automatizare care l-a emis mai există, n-a
+        # expirat, iar creatorul lui mai poate adăuga hosturi. Acelaşi răspuns ca la un token
+        # necunoscut (fără oracol despre motiv).
+        parent = await db.fetchone("SELECT created_by_id FROM api_tokens WHERE id=? AND expires>?",
+                                   probe["api_token_id"], time.time())
+        if (not parent or not parent["created_by_id"] or not (
+                await authz.grants_for_user(parent["created_by_id"])).has_global("hosts.create")):
+            raise ApiError(404, "enroll.invalid", "invalid, expired, revoked or exhausted enroll token")
+        # id-ul maşinii în sistemul extern: fixat pe token (o singură utilizare) sau dat de fiecare
+        # maşină în URL. Verificat ÎNAINTE de a consuma o utilizare.
+        ext = probe["external_id"] or hostmodel.norm_external_id(
+            request.query_params.get("external_id", ""))
+        if ext and await db.fetchone("SELECT 1 FROM hosts WHERE external_id=?", ext):
+            raise ApiError(409, "host.externalIdTaken",
+                           "a host with this external_id is already enrolled; retire it first")
     if probe["pass_hash"]:
         key = "genroll:%d" % probe["id"]
         allowed, retry = security.login_allowed(key)
@@ -6361,12 +6516,20 @@ async def group_install_script(group_token: str, request: Request):
         raise ApiError(404, "enroll.invalid", "invalid, expired, revoked or exhausted enroll token")
     # host nou cu token PROPRIU; numele e placeholder până raportează agentul hostname-ul (name_auto)
     token = security.new_token()
-    host_id = await db.execute(
-        "INSERT INTO hosts(name, note, folder, token_hash, token_encrypted, created,"
-        " connection_type, require_2fa, credential_policy, name_auto)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?)",
-        "(enrolling…)", "", grp["folder"] or "", security.sha256_hex(token),
-        security.encrypt_secret(token), time.time(), "agent", int(grp["require_2fa"]), "stored", 1)
+    try:
+        host_id = await db.execute(
+            "INSERT INTO hosts(name, note, folder, token_hash, token_encrypted, created,"
+            " connection_type, require_2fa, credential_policy, name_auto, external_id)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "(enrolling…)", "", grp["folder"] or "", security.sha256_hex(token),
+            security.encrypt_secret(token), time.time(), "agent", int(grp["require_2fa"]), "stored", 1,
+            ext)
+    except sqlite3.IntegrityError:
+        # două instalări simultane cu acelaşi id extern: indexul unic a oprit-o pe a doua; îi dăm
+        # utilizarea înapoi, ca o cursă pierdută să nu ardă un token cu o singură utilizare
+        await db.execute("UPDATE enroll_groups SET uses = uses - 1 WHERE id=? AND uses>0", grp["id"])
+        raise ApiError(409, "host.externalIdTaken",
+                       "a host with this external_id is already enrolled; retire it first")
     log.info("host #%d auto-enrolled via group token '%s' from %s",
              host_id, grp["name"], security.client_ip(request))
     await audit.record(time.time(), "group:" + grp["name"], security.client_ip(request), "POST",

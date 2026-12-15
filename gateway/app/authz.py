@@ -74,6 +74,10 @@ _CATALOGUE = (
     ("host.admin", "host", True),
     # global (honoured only from a binding at scope `all`)
     ("hosts.create", "global", False),
+    # Integrare (Kolokat): emite tokenuri de înrolare SCURTE prin API, doar sub folderul-rădăcină
+    # fixat pe tokenul de automatizare. Mai îngustă decât `hosts.create` (care mută şi hosturi
+    # existente între foldere), ca un token să o poată purta fără ca `TOKEN_NEVER` să se schimbe.
+    ("hosts.enroll", "global", False),
     ("hosts.export", "global", False),
     ("settings.manage", "global", False),
     ("users.manage", "global", False),
@@ -138,6 +142,8 @@ SCOPE_KINDS = ("all", "folder", "tag", "host")
 TOKEN_SCOPE_PERMS = {
     "read": frozenset({"host.view", "session.watch", "recording.view", "security.view"}),
     "run": frozenset({"host.view", "run"}),
+    # doar rutele `/api/enroll-tokens`; nu vede şi nu atinge niciun host existent
+    "enroll": frozenset({"hosts.enroll"}),
 }
 
 # 3.6.10 — what an automation token can NEVER hold, whatever role it is given and whoever created

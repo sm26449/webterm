@@ -180,7 +180,11 @@ def main():
                 tok_routes |= {(m, r.path) for m in _methods(r)}
     check("toate permisiunile declarate sunt în catalog", not unknown, str(unknown))
     expected_tok = {("GET", "/api/status"), ("GET", "/api/hosts"), ("GET", "/api/sessions"),
-                    ("POST", "/api/hosts/{host_id}/run")}
+                    ("POST", "/api/hosts/{host_id}/run"),
+                    # scope-ul `enroll` (integrare): emite/listează/revocă tokenuri de înrolare
+                    # scurte, sub folderul-rădăcină al tokenului; nimic despre hosturi existente
+                    ("POST", "/api/enroll-tokens"), ("GET", "/api/enroll-tokens"),
+                    ("DELETE", "/api/enroll-tokens/{gid}")}
     check("tokenurile de automatizare: EXACT lista albă de dinainte (status/hosts/sessions/run)",
           tok_routes == expected_tok, str(sorted(tok_routes ^ expected_tok)))
 

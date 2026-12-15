@@ -71,7 +71,8 @@ def _verdict(r, loc_code):
     c = U.code(r)
     if c == "auth.required" or (r.status_code == 401 and not c):
         return "unauth"
-    if c == "authz.denied":
+    # un token fără scope-ul rutei e refuzat înainte de permisiuni (tokenul matricei are read+run)
+    if c in ("authz.denied", "token.missingScope"):
         return "denied"
     if c == "authz.undeclared":
         return "undeclared"

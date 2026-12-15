@@ -1,0 +1,253 @@
+"""Scope-ul `enroll` al tokenurilor de automatizare: `/api/enroll-tokens`.
+
+De ce există fişierul: un control plane extern (Kolokat) cere prin API un token de înrolare scurt,
+îl rulează pe maşinile lui noi, iar hosturile apar singure în WebTerm. Tokenul de automatizare stă
+într-un alt sistem, deci presupunem că poate fi furat. Ce trebuie să rămână adevărat atunci:
+
+  1. poate DOAR să înregistreze maşini noi — nu vede şi nu atinge niciun host existent;
+  2. maşinile aterizează doar sub folderul-rădăcină ales de omul care a creat tokenul;
+  3. tokenurile emise sunt scurte (cel mult o oră), cu plafon de utilizări, niciodată nelimitate;
+  4. mor odată cu tokenul care le-a emis şi cu dreptul creatorului de a adăuga hosturi.
+"""
+import asyncio
+import os
+import sys
+import tempfile
+import time
+
+os.environ["WEBTERM_DATA_DIR"] = tempfile.mkdtemp()
+os.environ["WEBTERM_SETUP_TOKEN"] = "test-setup"
+os.environ["WEBTERM_PUBLIC_URL"] = "http://localhost:8000"
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gateway"))
+
+import httpx  # noqa: E402
+from app import api, authz, config, db, security  # noqa: E402
+
+_ORIGIN = {"origin": os.environ["WEBTERM_PUBLIC_URL"]}
+from app.main import app  # noqa: E402
+
+ok = 0
+total = 0
+PW = "parolabuna1"
+
+
+def check(name, cond, detail=""):
+    global ok, total
+    total += 1
+    ok += 1 if cond else 0
+    print(f"  {'PASS' if cond else 'FAIL'} {name}" + ("" if cond else f"  --  {detail}"))
+
+
+async def main():
+    config.ensure_dirs()
+    security.init_crypto(config.load_secret())
+    await db.connect()
+    await api.init_setup_token()
+    transport = httpx.ASGITransport(app=app)
+
+    def bearer(tok):
+        return httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30,
+                                 headers={"Authorization": "Bearer " + tok})
+    anon = httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30, headers=_ORIGIN) as c:
+        await c.post("/api/setup", json={"email": "a@b.co", "password": PW, "setup_token": "test-setup"})
+        old = (await c.post("/api/hosts", json={"name": "vechi", "folder": "productie"})).json()["id"]
+
+        # ── crearea tokenului de automatizare ────────────────────────────────────────────────
+        r = await c.post("/api/tokens", json={"name": "k", "scopes": ["enroll"], "current_password": PW})
+        check("enroll fără folder-rădăcină → 400", r.status_code == 400
+              and r.json().get("code") == "token.enrollRootRequired", r.text)
+        for bad in ("../x", "/", "a//b", "x" * 61, ".ascuns", "a/../b"):
+            r = await c.post("/api/tokens", json={"name": "k", "scopes": ["enroll"],
+                                                  "enroll_root": bad, "current_password": PW})
+            check("rădăcină refuzată: %r" % bad[:12], r.status_code == 400, r.text)
+        r = await c.post("/api/tokens", json={"name": "k", "scopes": ["enroll"], "enroll_root": "kolokat",
+                                              "scope_kind": "folder", "scope_value": "productie",
+                                              "current_password": PW})
+        check("enroll cu plafon de folder → 400", r.status_code == 400
+              and r.json().get("code") == "token.enrollNeedsAll", r.text)
+        for extra in ({"scopes": ["enroll", "read"]}, {"scopes": ["enroll", "run"]},
+                      {"scopes": ["enroll"], "role": "operator"}, {"scopes": ["enroll"], "role": "admin"}):
+            r = await c.post("/api/tokens", json={"name": "k", "enroll_root": "kolokat",
+                                                  "current_password": PW, **extra})
+            check("enroll amestecat (%s) → 400" % ",".join(map(str, extra.values()))[:30], r.status_code == 400
+                  and r.json().get("code") == "token.enrollAlone", r.text)
+        r = await c.post("/api/tokens", json={"name": "kolokat", "scopes": ["enroll"],
+                                              "enroll_root": " kolokat/ ", "current_password": PW})
+        check("token enroll creat", r.status_code == 200, r.text)
+        etok = r.json()["token"]
+        row = next(t for t in r.json()["tokens"] if t["name"] == "kolokat")
+        check("rădăcina e normalizată şi afişată", row["enroll_root"] == "kolokat", repr(row))
+        tid = row["id"]
+        rtok = (await c.post("/api/tokens", json={"name": "citire", "scopes": ["read"],
+                                                  "current_password": PW})).json()["token"]
+
+        r = await c.post("/api/enroll-tokens", json={"name": "din-browser"})
+        check("din browser (cookie) → 403 enroll.tokenOnly", r.status_code == 403
+              and r.json().get("code") == "enroll.tokenOnly", r.text)
+
+    # ── 1. ce NU poate tokenul enroll ────────────────────────────────────────────────────────
+    async with bearer(etok) as t:
+        for method, path in (("GET", "/api/hosts"), ("GET", "/api/status"), ("GET", "/api/sessions")):
+            r = await t.request(method, path)
+            check(f"enroll NU poate {method} {path}", r.status_code == 403, str(r.status_code))
+        for method, path in (("POST", "/api/hosts"), ("GET", "/api/enroll-groups"),
+                             ("PATCH", f"/api/hosts/{old}"), ("DELETE", f"/api/hosts/{old}"),
+                             ("GET", "/api/tokens"), ("GET", "/api/users")):
+            r = await t.request(method, path, json={"name": "x"} if method in ("POST", "PATCH") else None)
+            check(f"enroll NU poate {method} {path}", r.status_code == 401, str(r.status_code))
+        r = await t.post(f"/api/hosts/{old}/run", json={"command": "id"})
+        check("enroll NU poate rula comenzi", r.status_code == 403, str(r.status_code))
+    async with bearer(rtok) as t:
+        r = await t.post("/api/enroll-tokens", json={})
+        check("un token `read` NU poate emite tokenuri de înrolare", r.status_code == 403
+              and r.json().get("code") == "token.missingScope", r.text)
+    r = await anon.post("/api/enroll-tokens", json={})
+    check("fără token → 401", r.status_code == 401, str(r.status_code))
+
+    # ── 2 + 3. emiterea ──────────────────────────────────────────────────────────────────────
+    async with bearer(etok) as t:
+        r = await t.post("/api/enroll-tokens", json={})
+        check("emitere cu valorile implicite → 200", r.status_code == 200, r.text)
+        j = r.json()
+        check("implicit: o utilizare, cel mult o oră, chiar în rădăcină",
+              j["max_uses"] == 1 and 0 < j["expires"] - time.time() <= 3600 + 5 and j["folder"] == "kolokat", repr(j))
+        check("întoarce comanda de instalare cu tokenul",
+              j["token"] in j["install_command"] and j["install_url"].endswith("/install/group/%s.sh" % j["token"]))
+        check("în DB stă doar hash-ul", not await db.fetchone(
+            "SELECT 1 FROM enroll_groups WHERE token_hash=?", j["token"]))
+        r = await t.post("/api/enroll-tokens", json={"expires_in_minutes": 100000, "max_uses": 3,
+                                                     "folder": "proiect-x/noduri"})
+        j3 = r.json()
+        check("expirarea e plafonată la o oră", r.status_code == 200
+              and j3["expires"] - time.time() <= 3600 + 5, r.text)
+        check("subfolderul stă SUB rădăcină", j3["folder"] == "kolokat/proiect-x/noduri", j3.get("folder"))
+        for bad in (0, -1, 501):
+            r = await t.post("/api/enroll-tokens", json={"max_uses": bad})
+            check("max_uses=%d refuzat (niciodată nelimitat)" % bad, r.status_code == 400
+                  and r.json().get("code") == "enroll.badMaxUses", r.text)
+        for bad in ("../productie", "..", "a/../../productie", "/productie/../x", ".x", "a/b/c/d/e",
+                    "x" * 41, "a\nb", "a\\b"):
+            r = await t.post("/api/enroll-tokens", json={"folder": bad})
+            check("folder refuzat: %r" % bad[:18], r.status_code == 400
+                  and r.json().get("code") == "enroll.badFolder", r.text)
+        r = await t.post("/api/enroll-tokens", json={"folder": "/productie/"})
+        check("un folder „absolut” ajunge tot sub rădăcină", r.json().get("folder") == "kolokat/productie", r.text)
+        r = await t.post("/api/enroll-tokens", json={"max_uses": 2, "external_id": "srv-1"})
+        check("external_id pe token cere o singură utilizare", r.status_code == 400
+              and r.json().get("code") == "enroll.externalIdSingleUse", r.text)
+        r = await t.post("/api/enroll-tokens", json={"external_id": "srv 1"})
+        check("external_id invalid refuzat", r.status_code == 400, r.text)
+        jx = (await t.post("/api/enroll-tokens", json={"external_id": "srv-1", "require_2fa": True})).json()
+
+        # ── instalarea: hostul apare singur ──────────────────────────────────────────────────
+        r = await anon.get(j["install_url"].replace("http://localhost:8000", ""))
+        check("instalarea cu tokenul emis → script", r.status_code == 200 and "ptyd" in r.text, r.text[:80])
+        h = await db.fetchone("SELECT * FROM hosts ORDER BY id DESC LIMIT 1")
+        check("hostul nou e în folderul-rădăcină", h["folder"] == "kolokat" and h["id"] != old, h["folder"])
+        r = await anon.get("/install/group/%s.sh" % j["token"])
+        check("a doua utilizare a unui token cu o utilizare → 404", r.status_code == 404, str(r.status_code))
+
+        r = await anon.get("/install/group/%s.sh" % jx["token"])
+        h = await db.fetchone("SELECT * FROM hosts ORDER BY id DESC LIMIT 1")
+        check("external_id de pe token ajunge pe host, cu bifa 2FA",
+              r.status_code == 200 and h["external_id"] == "srv-1" and h["require_2fa"] == 1, repr(dict(h))[:120])
+        r = await t.post("/api/enroll-tokens", json={"external_id": "srv-1"})
+        check("external_id deja înrolat → 409 la emitere", r.status_code == 409
+              and r.json().get("code") == "host.externalIdTaken", r.text)
+
+        # mai multe maşini cu un token: id-ul extern vine în URL-ul fiecăreia
+        u3 = "/install/group/%s.sh" % j3["token"]
+        r = await anon.get(u3, params={"external_id": "node-a"})
+        h = await db.fetchone("SELECT * FROM hosts ORDER BY id DESC LIMIT 1")
+        check("?external_id= pe URL ajunge pe host", r.status_code == 200 and h["external_id"] == "node-a"
+              and h["folder"] == "kolokat/proiect-x/noduri", repr(dict(h))[:120])
+        r = await anon.get(u3, params={"external_id": "node-a"})
+        g3 = await db.fetchone("SELECT uses FROM enroll_groups WHERE id=?", j3["id"])
+        check("acelaşi id din nou → 409, fără să ardă o utilizare", r.status_code == 409 and g3["uses"] == 1,
+              "%s uses=%s" % (r.status_code, g3["uses"]))
+        r = await anon.get(u3, params={"external_id": "are spatiu"})
+        check("id invalid în URL → 400, fără host nou", r.status_code == 400, str(r.status_code))
+        check("hostul vechi a rămas neatins", (await db.fetchone(
+            "SELECT folder FROM hosts WHERE id=?", old))["folder"] == "productie")
+
+        # ── listă şi revocare ────────────────────────────────────────────────────────────────
+        lst = (await t.get("/api/enroll-tokens")).json()
+        check("lista arată tokenurile emise, fără valoarea lor",
+              len(lst) >= 4 and all("token" not in x and "token_hash" not in x for x in lst), repr(lst)[:100])
+        r = await t.delete("/api/enroll-tokens/%d" % j3["id"])
+        r2 = await t.delete("/api/enroll-tokens/%d" % j3["id"])
+        check("revocare, idempotentă", r.status_code == 200 and r2.status_code == 200, r.text)
+        r = await anon.get(u3, params={"external_id": "node-b"})
+        check("tokenul revocat nu mai înrolează", r.status_code == 404, str(r.status_code))
+        check("maşina deja înrolată rămâne", await db.fetchone(
+            "SELECT 1 FROM hosts WHERE external_id='node-a'") is not None)
+
+    # un token de grup creat din browser nu e vizibil/revocabil de token şi nu primeşte ?external_id=
+    await db.execute("INSERT INTO enroll_groups(name, token_hash, created, created_by, created_by_id,"
+                     " expires, max_uses, folder) VALUES('ui', ?, ?, 'a@b.co', 1, ?, 0, 'productie')",
+                     security.sha256_hex("ui-group-token"), time.time(), time.time() + 3600)
+    ui = (await db.fetchone("SELECT id FROM enroll_groups WHERE name='ui'"))["id"]
+    async with bearer(etok) as t:
+        r = await t.delete("/api/enroll-tokens/%d" % ui)
+        check("tokenul nu poate revoca un token de grup al altcuiva → 404", r.status_code == 404, str(r.status_code))
+        check("…şi nu-l vede în listă", all(x["id"] != ui for x in (await t.get("/api/enroll-tokens")).json()))
+    r = await anon.get("/install/group/ui-group-token.sh", params={"external_id": "strain"})
+    h = await db.fetchone("SELECT * FROM hosts ORDER BY id DESC LIMIT 1")
+    check("token de grup din browser: merge ca înainte, ?external_id= ignorat",
+          r.status_code == 200 and h["external_id"] is None and h["folder"] == "productie", repr(dict(h))[:100])
+
+    # ── limita pe oră ────────────────────────────────────────────────────────────────────────
+    async with bearer(etok) as t:
+        have = (await db.fetchone("SELECT COUNT(*) AS n FROM enroll_groups WHERE api_token_id=?", tid))["n"]
+        for _ in range(api.ENROLL_API_PER_HOUR - have):
+            await db.execute("INSERT INTO enroll_groups(name, token_hash, created, expires, max_uses,"
+                             " api_token_id) VALUES('f', ?, ?, ?, 1, ?)",
+                             security.new_token(), time.time(), time.time() + 60, tid)
+        r = await t.post("/api/enroll-tokens", json={})
+        check("peste limita pe oră → 429", r.status_code == 429
+              and r.json().get("code") == "enroll.rateLimited", r.text)
+        await db.execute("DELETE FROM enroll_groups WHERE name='f'")
+
+        # ── 4. moare cu părintele ────────────────────────────────────────────────────────────
+        live = (await t.post("/api/enroll-tokens", json={"max_uses": 5})).json()
+        u = "/install/group/%s.sh" % live["token"]
+        check("tokenul nou înrolează", (await anon.get(u)).status_code == 200)
+        # creatorul pierde dreptul de a adăuga hosturi: Owner → Viewer
+        saved = await db.fetchall("SELECT * FROM role_bindings")
+        viewer = (await db.fetchone("SELECT id FROM roles WHERE key='viewer'"))["id"]
+        await db.execute("UPDATE role_bindings SET role_id=?", viewer)
+        authz.bump_epoch()
+        r = await t.post("/api/enroll-tokens", json={})
+        check("creator fără drept de a adăuga hosturi → tokenul nu mai emite", r.status_code == 403, r.text)
+        check("…iar tokenurile deja emise nu mai înrolează", (await anon.get(u)).status_code == 404)
+        for b in saved:
+            await db.execute("UPDATE role_bindings SET role_id=? WHERE id=?", b["role_id"], b["id"])
+        authz.bump_epoch()
+        check("dreptul revenit → înrolează din nou", (await anon.get(u)).status_code == 200)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30, headers=_ORIGIN) as c:
+        await c.post("/api/login", json={"email": "a@b.co", "password": PW})
+        r = await c.post("/api/tokens/%d/revoke" % tid)
+        check("revocarea tokenului de automatizare", r.status_code == 200, r.text)
+    check("…opreşte şi tokenurile de înrolare emise de el", (await anon.get(u)).status_code == 404)
+    async with bearer(etok) as t:
+        check("…iar el însuşi nu mai e acceptat", (await t.post("/api/enroll-tokens", json={})).status_code == 401)
+
+    check("TOKEN_NEVER e neschimbat pentru hosturi", {"hosts.create", "host.edit", "host.admin"} <= authz.TOKEN_NEVER
+          and "hosts.enroll" not in authz.TOKEN_NEVER)
+    await anon.aclose()
+    print(f"\n{ok}/{total}")
+    return ok == total
+
+
+async def run():
+    try:
+        return await main()
+    finally:
+        await db.close()
+
+
+if __name__ == "__main__":
+    sys.exit(0 if asyncio.run(run()) else 1)

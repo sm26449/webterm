@@ -298,6 +298,7 @@ Derived capabilities, which deliberately have **no bit of their own**:
 | Permission | Covers |
 |---|---|
 | `hosts.create` | Add host, import CSV, test connection, pending SSH key, enroll groups (create, list, revoke). Also needed to move a host between folders or tags. |
+| `hosts.enroll` | Issue short enrollment tokens through the API (`/api/enroll-tokens`). Only an automation token with the `enroll` scope uses it, and only under the root folder fixed on that token; it does not see, move or edit existing hosts. Narrower than `hosts.create` so that a token can hold it while `hosts.create` stays in `TOKEN_NEVER`. |
 | `hosts.export` | CSV export. Filtered to visible hosts in any case. |
 | `settings.manage` | Command guard, watermark, SMTP/webhook (+ tests), alert thresholds, forward domain, deploy-key policy, update-check toggle and refresh. |
 | `users.manage` | Create and delete accounts; add and remove role bindings (subject to the no-escalation rule, §A.6.6). |
@@ -338,7 +339,7 @@ shell-integration command, own SSH keys (3.7), and `/api/me/permissions`.
 | Host: host.wake | ✓ | ✓ | ✓ | — |
 | Host: host.edit, host.admin | ✓ | ✓ | — | — |
 | Host: ssh.login (3.7) | ✓ | ✓ | ✓ | — |
-| Global: hosts.create, hosts.export | ✓ | ✓ | — | — |
+| Global: hosts.create, hosts.enroll, hosts.export | ✓ | ✓ | — | — |
 | Global: settings.manage | ✓ | ✓ | — | — |
 | Global: users.manage | ✓ | ✓ (cannot touch Owners) | — | — |
 | Global: roles.manage | ✓ | ✓ (no-escalation) | — | — |
@@ -480,6 +481,13 @@ These routes return data about more than one host. Each one filters with
   - tokens never satisfy step-up, so they cannot reach `require_2fa` hosts;
   - tokens are accepted only on routes whose `perm()` says `tokens=True`. That stays a short
     explicit allowlist: status, hosts, sessions, run, plus later what Q12 decides.
+- Scope `enroll` (integration with an external control plane): opens only `/api/enroll-tokens`
+  (issue, list, revoke short enrollment tokens). Its ceiling is the single permission
+  `hosts.enroll`; `TOKEN_NEVER` is unchanged, so such a token still cannot create, edit, move or
+  delete a host through any host route. Creating it needs `hosts.create` at scope `all` and a
+  **root folder**, stored on the token: every host it enrolls lands in that folder or below it.
+  The enrollment tokens it issues stop working when it is revoked or expires, or when its creator
+  loses `hosts.create`.
 - `security.require_scope` currently returns `{"id": None, …}`. With `authz.Principal`, the token
   finally has an `actor_id` (its creator) and `via=token:<id>` in the audit log.
 
@@ -1747,6 +1755,9 @@ describe the pre-3.6 state this design started from.
 | `/api/enroll-groups` | GET | `hosts.create` | G | ⚠ |
 | `/api/enroll-groups` | POST | `hosts.create` | G | the folder decides future access |
 | `/api/enroll-groups/{gid}/revoke` | POST | `hosts.create` | G | |
+| `/api/enroll-tokens` | POST | `hosts.enroll` | G | automation token with scope `enroll` only (a cookie gets 403 `enroll.tokenOnly`); ≤ 60 min, 1–500 uses, folder under the token's root; the creator must still hold `hosts.create` |
+| `/api/enroll-tokens` | GET | `hosts.enroll` | G | only the tokens this automation token issued |
+| `/api/enroll-tokens/{gid}` | DELETE | `hosts.enroll` | G | own only; idempotent |
 
 ### A.4 Instance settings, backups, signing (G)
 

@@ -243,6 +243,18 @@ See [design/ARCHITECTURE.md](design/ARCHITECTURE.md) for the agent's resilience
    step-up needs a human with a passkey. A token can never create accounts, touch
    the signing key, download backups (they contain the vault key) or open shares.
    If you don't run automation, don't create one.
+   **The `enroll` scope (integration with a control plane)** is a separate, narrower token: it
+   opens only `/api/enroll-tokens` and cannot be combined with `read`/`run`. What a stolen one
+   allows: registering attacker-controlled machines as new hosts, only in the root folder fixed
+   on the token (or below it), with short enrollment tokens (≤ 60 minutes, 1–500 uses, at most
+   120 issued per hour). What it does not allow: reading the host list, running a command,
+   opening a session, or changing, moving or deleting an existing host. The residual risk is a
+   **rogue host** shown next to real ones: someone with a role on that folder could open a
+   terminal on it and type a secret there. Mitigations: every enrollment is audited and alerted,
+   the folder is chosen by a person and not by the token, the enrollment tokens die with the
+   automation token or when its creator loses `hosts.create`, and a host reports its own
+   hostname and address in the list. Keep the root folder separate from folders people work in
+   by habit.
 7. **`insecure` mode** (TLS without validation) — an **opt-in** footgun for
    IP/self-signed deployments. Cert pinning makes it usable, but in production
    use a **domain + public CA**.

@@ -845,6 +845,12 @@ MIGRATIONS = [
     "ALTER TABLE hosts ADD COLUMN external_url TEXT",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_hosts_external_id ON hosts(external_id)"
     " WHERE external_id IS NOT NULL",
+    # scope-ul `enroll` al tokenurilor de automatizare: folderul-rădăcină sub care tokenul poate
+    # înrola (fixat de omul care l-a creat), iar pe tokenul de înrolare emis prin API: cine l-a
+    # emis (moare odată cu el) şi id-ul extern al maşinii (doar la o singură utilizare)
+    "ALTER TABLE api_tokens ADD COLUMN enroll_root TEXT",
+    "ALTER TABLE enroll_groups ADD COLUMN api_token_id INTEGER",
+    "ALTER TABLE enroll_groups ADD COLUMN external_id TEXT",
 ]
 
 # tabele adăugate ulterior (executeScript de mai sus le creează pe DB-uri noi;

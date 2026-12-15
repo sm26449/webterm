@@ -9,6 +9,19 @@ back.
 
 ## [Unreleased]
 
+### Added
+
+- **A control plane can enroll its new machines by itself.** An automation token with the new
+  `enroll` scope asks the gateway for a short enrollment token (at most an hour, 1–500 uses),
+  runs it on the machines it just created, and the hosts appear on their own. The token adds
+  machines only under a root folder that a person fixes when creating it; it cannot read the host
+  list, run a command or touch an existing host, so a stolen one cannot reach the fleet. Until
+  now enrollment tokens could only be created in the browser, which left an integration with a
+  long-lived group token to keep. See `docs/INTEGRATION-KOLOKAT.md`.
+- **Hosts carry an `external_id` and an `external_url`.** The id is the other system's name for
+  the machine (unique per installation, `GET /api/hosts?external_id=…` finds it); the URL links
+  back to that system's page and accepts only http(s).
+
 ## [3.10.3] — 2026-12-08 · agent (64)
 
 ### Fixed

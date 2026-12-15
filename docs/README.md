@@ -13,6 +13,7 @@ holds the user-facing guides and the internal architecture notes.
 - [RUNBOOK](RUNBOOK.md) — operations and recovery procedures, and what to do about each encryption-at-rest alarm in System health
 - [HOSTS](HOSTS.md) — connection types, tags, 2FA step-up, credential policies, install links, Wake-on-LAN, the OS-updates badge, agent client certificates (mTLS)
 - [AGENT-HANDSHAKE-LIMITS](AGENT-HANDSHAKE-LIMITS.md) — how `/agent/ws` resists floods: Traefik limits, the in-memory gate, allow/deny lists
+- [INTEGRATION-KOLOKAT](INTEGRATION-KOLOKAT.md) — an external control plane enrolls its new machines by itself: the `enroll` token, folders, `external_id`
 - [AUTOMATION-TOKENS](AUTOMATION-TOKENS.md) — API tokens for cron/CI/monitoring: scopes, curl examples, what they can never do
 - [ALERTS](ALERTS.md) — email and webhook alerts: every event, resource thresholds, muting; event publishing over MQTT (3.9)
 - [GUARDRAIL](GUARDRAIL.md) — confirm/block rules for dangerous commands, and where they apply

@@ -147,6 +147,39 @@ def norm_external_url(raw) -> Optional[str]:
     return val
 
 
+ENROLL_ROOT_MAX = 60
+_ENROLL_SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,39}$")
+ENROLL_SUB_DEPTH = 4
+
+
+def norm_enroll_root(raw) -> str:
+    """Folderul-rădăcină al unui token cu scope `enroll`, ales de omul care creează tokenul.
+    Obligatoriu: fără el tokenul ar putea pune maşini în ORICE folder, deci în faţa oricui are
+    un rol acolo."""
+    val = "/".join(seg.strip() for seg in (raw or "").strip().strip("/").split("/"))
+    if (not val or len(val) > ENROLL_ROOT_MAX
+            or not all(_ENROLL_SEG_RE.match(seg) for seg in val.split("/"))):
+        raise ApiError(400, "token.enrollRootRequired",
+                       "the enroll scope needs a root folder (letters, digits, . _ - and spaces, "
+                       "parts separated by /, at most %d characters)" % ENROLL_ROOT_MAX)
+    return val
+
+
+def enroll_folder(root: str, sub) -> str:
+    """Folderul în care aterizează hosturile: rădăcina, sau `rădăcină/sub`. `sub` vine de la
+    automatizare, deci e validat strâns: segmentele încep cu literă/cifră (fără `..`), cel mult
+    ENROLL_SUB_DEPTH niveluri. Rezultatul începe MEREU cu `rădăcină/` sau e chiar rădăcina."""
+    val = (sub or "").strip().strip("/")
+    if not val:
+        return root
+    segs = [seg.strip() for seg in val.split("/")]
+    if len(segs) > ENROLL_SUB_DEPTH or not all(_ENROLL_SEG_RE.match(seg) for seg in segs):
+        raise ApiError(400, "enroll.badFolder",
+                       "folder: up to %d parts separated by /, each 1-40 characters from letters, "
+                       "digits, . _ - and spaces, starting with a letter or digit" % ENROLL_SUB_DEPTH)
+    return root + "/" + "/".join(segs)
+
+
 # Politicile de credenţiale cunoscute. Serverul accepta ORICE text: un `credential_policy` scris
 # greşit printr-un client API (`"Ask"`, `"never"`) era tratat ca `stored` în unele locuri şi ca
 # altceva în altele (3.5.2). Refuzăm la intrare, cu cod.

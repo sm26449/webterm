@@ -253,6 +253,7 @@ export function capabilities(effective: readonly string[]): string[] {
 
 // ── 3.6.10: tokenuri cu rol + scope ──────────────────────────────────────────────────────────
 export type TokenRow = {
+  enroll_root?: string
   id: number; name: string; scopes: string; created: number; created_by: string; expires: number
   last_used: number | null; expired: boolean
   role?: string; role_id?: number | null; role_name?: string

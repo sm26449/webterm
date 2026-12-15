@@ -2,8 +2,8 @@
 
 API keys for scripts that have no browser and no passkey: a cron job that checks which hosts are
 offline, a CI step that runs one command on a host after a deploy, a monitoring probe that reads
-the gateway's status. A token is **not an account**: it opens a small, explicit whitelist of four
-endpoints and nothing else, it always expires, and it can never reach a host marked
+the gateway's status. A token is **not an account**: it opens a small, explicit whitelist of
+endpoints (four for `read`/`run`, three more for the separate `enroll` scope) and nothing else, it always expires, and it can never reach a host marked
 *Require 2FA*.
 
 Use a token when a machine needs to ask WebTerm something or run a non-interactive command.
@@ -57,6 +57,7 @@ carry no ambient cookie.
 |---|---|---|
 | `read` | `GET /api/status`, `GET /api/hosts`, `GET /api/sessions` | `/api/sessions` hides **every** session of a host marked *Require 2FA* when called with a token. |
 | `run` | `POST /api/hosts/{id}/run` | One command, one host, non-interactive. |
+| `enroll` | `POST /api/enroll-tokens`, `GET /api/enroll-tokens`, `DELETE /api/enroll-tokens/{id}` | Adds **new** machines only, under a root folder fixed on the token. Stands alone: it cannot be combined with `read`/`run` or a role. See [Enrolling new machines](#enrolling-new-machines-scope-enroll). |
 
 A token used on a whitelisted endpoint without the matching scope gets
 `403 the token does not have the '<scope>' scope`. A token used on any other endpoint is simply
@@ -78,6 +79,60 @@ A token acts **for the account that created it**, and only within what that acco
   revoking other people's tokens needs `tokens.manage`.
 
 Existing tokens keep working after the upgrade: their creators became Owners.
+
+### Enrolling new machines (scope `enroll`)
+
+For a control plane that creates servers and wants each one to appear here by itself
+([INTEGRATION-KOLOKAT.md](INTEGRATION-KOLOKAT.md) walks through the whole flow). The automation
+token does not install anything and does not see the fleet. It only asks the gateway for a
+**short enrollment token**, which the control plane then runs on its new machines.
+
+Creating the automation token (Settings → Access & automation → Automation tokens): tick
+**enroll** and enter the **root folder**, for example `kolokat`. Every host this token ever
+enrolls lands in that folder or in a subfolder of it. You need `hosts.create` over all hosts
+(Owner, Admin) to create it. The folder is the limit, so the token takes no role and no other
+scope.
+
+`POST /api/enroll-tokens`:
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | `api` | Shown in the audit log and in the enrollment alert. |
+| `expires_in_minutes` | integer | `60` | Clamped to **1–60**. |
+| `max_uses` | integer | `1` | **1–500** machines. There is no "unlimited". |
+| `folder` | string | `""` | Subfolder **under the root**: `project-x/nodes` → `kolokat/project-x/nodes`. Up to 4 parts, each 1–40 characters from letters, digits, `. _ -` and spaces. `..`, a leading dot or anything else → `400 enroll.badFolder`. |
+| `require_2fa` | boolean | `false` | New hosts are marked *Require 2FA*. |
+| `external_id` | string | `""` | Your id for the machine, stored on the host. Only with `max_uses: 1`. For several machines with one token, add `?external_id=<id>` to each machine's install URL instead. |
+
+```json
+{"id": 12, "token": "…", "expires": 1797000000.0, "max_uses": 3,
+ "folder": "kolokat/project-x/nodes",
+ "install_url": "https://webterm.example/install/group/….sh",
+ "install_command": "(U=\"https://…\"; if command -v curl … | sh)"}
+```
+
+The token value is returned once. Run `install_command` on each machine (as the user the agent
+should run as), or fetch `install_url` yourself. Each run creates one host with its own permanent
+agent token, writes an audit entry (actor `group:<name>`) and raises the *host enrolled* alert.
+
+| Status | Code | When |
+|---|---|---|
+| 403 | `token.missingScope` | The token lacks `enroll`. |
+| 403 | `enroll.notAllowed` | The token's creator may no longer add hosts. |
+| 403 | `enroll.tokenOnly` | Called with a browser session. In the browser use **+ host → Many machines**. |
+| 400 | `enroll.badFolder`, `enroll.badMaxUses`, `enroll.externalIdSingleUse`, `host.badExternalId` | Invalid input. |
+| 409 | `host.externalIdTaken` | A host with this `external_id` exists (also answered by the install URL, without spending a use). |
+| 429 | `enroll.rateLimited` | More than 120 enrollment tokens issued by this automation token in an hour. |
+
+`GET /api/enroll-tokens` lists what this automation token issued (never the values);
+`DELETE /api/enroll-tokens/{id}` revokes one (idempotent). Machines already enrolled keep
+working. Enrollment tokens also stop working when the automation token is revoked or expires, or
+when its creator loses the right to add hosts.
+
+**If this token is stolen:** the thief can register machines *they* control under the root
+folder, up to the hourly limit, and each one raises an alert. They cannot read the host list, run
+a command, open a session, or touch a host that already exists. Pick a root folder that no role
+gives people shell habits on (not your production folder), and revoke the token to stop it.
 
 ### The `run` request body (`RunIn`)
 
