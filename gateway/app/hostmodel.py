@@ -113,6 +113,40 @@ def norm_tags(s: str) -> str:
     return ",".join(tag_list(s))
 
 
+# Integrare cu un sistem extern (Kolokat): id-ul LUI pentru acest host şi linkul înapoi spre pagina
+# lui. Id-ul e doar o etichetă de căutare, unică pe instalare; nu decide accesul (folderul şi
+# etichetele o fac). Setul de caractere e strâns ca id-ul să încapă neschimbat într-un query string,
+# într-un jurnal şi într-un payload de webhook.
+_EXTERNAL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$")
+EXTERNAL_URL_MAX = 500
+
+
+def norm_external_id(raw) -> Optional[str]:
+    """`None`/gol = fără id extern. Altfel exact textul primit (fără normalizare de majuscule:
+    sistemul extern compară octet cu octet), sau 400."""
+    val = (raw or "").strip()
+    if not val:
+        return None
+    if not _EXTERNAL_ID_RE.match(val):
+        raise ApiError(400, "host.badExternalId",
+                       "external_id: 1-128 characters from letters, digits and . _ : @ / -, "
+                       "starting with a letter or digit")
+    return val
+
+
+def norm_external_url(raw) -> Optional[str]:
+    """Linkul e afişat ca ancoră în UI: doar http(s), fără spaţii sau caractere de control
+    (un `javascript:` aici ar fi XSS stocat din partea oricui poate edita hostul)."""
+    val = (raw or "").strip()
+    if not val:
+        return None
+    if (len(val) > EXTERNAL_URL_MAX or not re.match(r"^https?://[^\s/?#]+", val, re.I)
+            or re.search(r"[\s\x00-\x1f\x7f<>\"'`]", val)):
+        raise ApiError(400, "host.badExternalUrl",
+                       "external_url must be an http(s) URL of at most %d characters" % EXTERNAL_URL_MAX)
+    return val
+
+
 # Politicile de credenţiale cunoscute. Serverul accepta ORICE text: un `credential_policy` scris
 # greşit printr-un client API (`"Ask"`, `"never"`) era tratat ca `stored` în unele locuri şi ca
 # altceva în altele (3.5.2). Refuzăm la intrare, cu cod.

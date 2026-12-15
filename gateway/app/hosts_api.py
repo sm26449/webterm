@@ -120,6 +120,8 @@ def _host_json(row, crown: bool = False) -> dict:
         "ssh_port": row["ssh_port"],
         "auth_method": row["auth_method"],
         "require_2fa": bool(row["require_2fa"]),
+        "external_id": row["external_id"] if "external_id" in row.keys() else None,
+        "external_url": row["external_url"] if "external_url" in row.keys() else None,
         "credential_policy": row["credential_policy"],
         "has_credentials": bool(row["credential_encrypted"]),
         # alarmă de host-key schimbat (SSH direct/jump), persistentă până la accept/re-pin;
@@ -137,10 +139,16 @@ def _host_json(row, crown: bool = False) -> dict:
 
 
 @router.get("/api/hosts")
-async def list_hosts(request: Request,
+async def list_hosts(request: Request, external_id: Optional[str] = None,
                      user=Depends(authz.perm('host.view', list=True, tokens='read'))):
     vis = await authz.visible_hosts(authz.grants_of(request), "host.view")
-    rows = await db.fetchall("SELECT * FROM hosts ORDER BY name")
+    if external_id is not None:
+        # Căutare după id-ul sistemului extern: aceeaşi listă, filtrată. Un id necunoscut sau al
+        # unui host pe care apelantul nu-l vede dă `[]` în ambele cazuri (fără oracol de existenţă).
+        rows = await db.fetchall("SELECT * FROM hosts WHERE external_id=? ORDER BY name",
+                                 external_id.strip())
+    else:
+        rows = await db.fetchall("SELECT * FROM hosts ORDER BY name")
     gw_host = (await certmon.cert_renew_host_id()) if authz.grants_of(request).is_owner() else None
     crown = _sees_crown(request)
     out = []
@@ -274,6 +282,8 @@ class HostPatch(BaseModel):
     credential_policy: Optional[str] = None
     via_host_id: Optional[int] = None     # ssh-jump: hostul-agent prin care tunelăm
     tags: Optional[str] = None
+    external_id: Optional[str] = None     # id-ul hostului în sistemul extern (unic); "" = şterge
+    external_url: Optional[str] = None    # link http(s) înapoi spre pagina lui de acolo; "" = şterge
     alerts_muted: Optional[bool] = None   # opreşte alertele de host-offline pentru acest host
     pin_hostkey: Optional[str] = None     # vezi hostmodel.HostIn: doar cheia văzută de testul de conexiune
     pending_key_id: Optional[str] = None  # vezi hostmodel.HostIn: cheia generată în formular devine credenţialul
@@ -520,6 +530,12 @@ async def update_host(host_id: int, host: HostPatch, request: Request,
         sets.append("ssh_port=?"); vals.append(given["ssh_port"])
     if "tags" in given:
         sets.append("tags=?"); vals.append(hostmodel.norm_tags(given["tags"]))
+    ext_id_new = None
+    if "external_id" in given:
+        ext_id_new = hostmodel.norm_external_id(given["external_id"])
+        sets.append("external_id=?"); vals.append(ext_id_new)
+    if "external_url" in given:
+        sets.append("external_url=?"); vals.append(hostmodel.norm_external_url(given["external_url"]))
     if "alerts_muted" in given:
         # la re-activarea alertelor curăţăm şi dedup-ul (DB + backstop-ul RAM): un host încă
         # offline va re-declanşa o alertă la următorul sweep (vrei să ştii că e tot jos),
@@ -590,6 +606,13 @@ async def update_host(host_id: int, host: HostPatch, request: Request,
             # ultima, după toate validările: revendicarea şterge rândul în aşteptare
             sets.append("credential_encrypted=?")
             vals.append(await hostmodel.claim_pending_key(user["id"], pend_given))
+        if ext_id_new:
+            # unic pe instalare; verificat sub acelaşi lock ca scrierea, iar indexul unic din DB
+            # rămâne plasa de siguranţă. Răspunsul nu spune CARE host îl are (poate fi nevăzut).
+            if await db.fetchone("SELECT 1 FROM hosts WHERE external_id=? AND id<>?",
+                                 ext_id_new, host_id):
+                raise ApiError(409, "host.externalIdTaken",
+                               "another host already has this external_id")
         vals.append(host_id)
         await db.execute("UPDATE hosts SET %s WHERE id=?" % ", ".join(sets), *vals)
     if "name" in given and isinstance(given["name"], str) \

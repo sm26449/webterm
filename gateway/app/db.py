@@ -839,6 +839,12 @@ MIGRATIONS = [
     # live — scoaterea dispozitivului sau expirarea lui omoară şi linkurile date de pe el
     "ALTER TABLE sessions ADD COLUMN share_by_session TEXT",
     "ALTER TABLE sessions ADD COLUMN adopted_at REAL",
+    # Integrare cu un sistem extern (Kolokat): id-ul lui pentru host (unic pe instalare, căutat cu
+    # `GET /api/hosts?external_id=`) şi linkul înapoi spre pagina lui
+    "ALTER TABLE hosts ADD COLUMN external_id TEXT",
+    "ALTER TABLE hosts ADD COLUMN external_url TEXT",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_hosts_external_id ON hosts(external_id)"
+    " WHERE external_id IS NOT NULL",
 ]
 
 # tabele adăugate ulterior (executeScript de mai sus le creează pe DB-uri noi;
