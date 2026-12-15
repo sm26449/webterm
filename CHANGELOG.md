@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.11.0] — 2026-12-15 · agent (64)
+
 ### Added
 
 - **A control plane can enroll its new machines by itself.** An automation token with the new
