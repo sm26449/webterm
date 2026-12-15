@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.11.2] — 2026-12-15 · agent (64)
+
 ### Fixed
 
 - **Request bodies have a size limit, applied before anything is parsed.** The framework reads
