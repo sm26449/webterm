@@ -9,6 +9,71 @@ back.
 
 ## [Unreleased]
 
+### Security
+
+- **A root agent can no longer be steered into other folders by a local user (agent 65).** The
+  file operations checked only the last part of a path for symbolic links. A local user who
+  owned a folder on the way could replace it with a link between two clicks of the operator,
+  and an agent running as root then deleted, overwrote or changed permissions in the folder
+  the link pointed at. Reproduced: a root-only folder deleted, a `0600` file of root replaced,
+  and text chosen by the local user saved by the editor into a file of root. Upload, save,
+  rename, delete, chmod and new folder now resolve the parent folder step by step and act
+  relative to it, so a later swap changes nothing. A link that belongs to another user is
+  followed only into that user's own folders; otherwise the operation is refused with a
+  message that says so. Links of root and of the agent's own user work as before, and so does
+  a deploy layout such as `current -> releases/5` owned by a service user. Reading (listing,
+  download, preview) is unchanged. It needs three things at once (agent as root, a hostile
+  local user, an operator working in that user's folder), so hosts where every local user is
+  trusted were not exposed in practice.
+- **The temporary file of an upload is private, and cannot stall the agent (agent 65).** It
+  was created `0644` next to the destination, readable by anyone who could list the folder
+  while the upload ran; it is now `0600` and gets its final permissions when the upload
+  completes. It must also be a regular file of the agent's user with no other hard links: a
+  FIFO placed at its name froze every session on that host until the watchdog restarted the
+  agent, and a hard link there received the uploaded blocks.
+- **Permissions and owner when a file is replaced (agent 65).** A file put in place by another
+  user no longer lends its permissions to the file uploaded over it (in a shared folder that
+  gave the other user write access to it). Saving in the editor as root over another user's
+  file keeps it that user's; it used to become `root:root` with the old permission bits, so
+  its owner could no longer read it. `chmod` refuses a file that has other hard links.
+- **"Download as .tgz" no longer leaves a readable archive next to the folder.** The temporary
+  archive was `0644` for as long as the download took, so a local user who could list the
+  parent folder could read files inside it that they could not read directly. It is `0600`.
+- **A restored backup could leave the gateway unable to start.** A 3.7 archive holding one
+  `.wtx` recording file passed verification and was applied; after that every backup was
+  refused and the second restart stopped with "ambiguous" until someone deleted the file on
+  the server by hand. Such a member is now refused in a 3.7 archive.
+- **Checking the database inside a backup has a time limit.** A 700-byte upload whose `users`
+  table had a computed column kept the server busy for hours and held the restore lock, so no
+  one else could restore. The check now stops after three minutes (a real 280 MB database
+  takes under three seconds) and refuses tables that are virtual or have computed columns.
+- **Restore publishes the folder it verified.** The verified files were then used by path; a
+  process able to write into `backups/` could replace the folder after verification and have
+  its own database applied at the next start. The folder's identity is now checked when it is
+  published. Related, same precondition: the temporary file of a scheduled snapshot and a
+  stored `.wtsnap` no longer follow symbolic links.
+
+### Fixed
+
+- **One backup check or restore at a time, with room left on the disk.** Each holds the
+  uploaded file in memory (up to 512 MiB) and unpacks up to 2 GiB, and several in parallel
+  could exhaust both. A second one is refused with "another verification is in progress"
+  before its upload is read, and unpacking stops before the volume is left without space
+  for the live database.
+- **Crafted backup files answer "invalid file" instead of an internal error**: key-derivation
+  parameters the library rejects, very deeply nested settings, a creation date that is not a
+  number, and file names ending in a line break.
+- **FTPS backups were reported as failed after a successful upload** when the server answered
+  the timestamp query for some files and not for others; the listing failed while sorting.
+  Remote retention now orders by the date in the file name, not by the time the server
+  reports, and a listing is capped at 2000 names.
+
+### Changed
+
+- A newly uploaded file gets `0644` minus the agent's umask (it was always `0644`).
+- As root, an operation through another user's symbolic link that leads outside that user's
+  folders is refused: open the real folder instead.
+
 ## [3.11.2] — 2026-12-15 · agent (64)
 
 ### Fixed

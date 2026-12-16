@@ -125,6 +125,17 @@ See [design/ARCHITECTURE.md](design/ARCHITECTURE.md) for the agent's resilience
    dedicated `webterm` user, so it is that user's access; installing as the current user while
    root makes it root's. The agent itself never escalates. *Recommended mitigation:* keep the
    default dedicated user unless a host genuinely needs more.
+   **An agent that runs as root, on a host with other local users.** From agent 65 the file
+   operations that change something (upload, save, rename, delete, chmod, new folder) resolve
+   the parent folder through descriptors, and follow another user's symbolic link only into
+   that user's own folders. Before that, a local user could swap one of his folders for a link
+   between two clicks of the operator and have the root agent delete or overwrite elsewhere.
+   What stays as it is, on purpose: *reading* (listing, download, preview) follows links, since
+   the content goes to the operator, who holds those rights anyway; commands the operator types
+   or runs (`tar`, `git`, scripts) behave as they do in any root shell, so the Git panel's
+   stage and commit run the repository's own hooks and filters, exactly like `git` in a
+   terminal; and a local user can still make tmux refuse to start by creating
+   `/tmp/tmux-<uid>` first. Without `/proc` (not Linux) the path is validated but not pinned.
 2. **Roles separate hosts and shell / no-shell — not people sharing a shell.** Since 3.6.0
    every account has role bindings (Owner / Admin / Operator / Viewer over all hosts, a folder,
    a tag or one host — [ROLES.md](ROLES.md)). The gateway enforces two real boundaries: **which
@@ -235,6 +246,11 @@ See [design/ARCHITECTURE.md](design/ARCHITECTURE.md) for the agent's resilience
    overrides that). On a **protected** volume (3.8, encryption at rest) every backup and snapshot,
    scheduled ones included, is an encrypted `WTS1` container that needs the master key, and the
    host archive's passphrase is mandatory.
+   A `.wtsnap` left in `backups/` from before the migration stays listed and verifiable on a
+   protected volume, and it is **not authenticated**: whoever can write into that folder can
+   place one. Nothing is restored from it without an Owner's restore, and System health counts
+   these files so they can be removed. The data volume is one volume; no supported setup gives
+   someone write access to `backups/` alone.
 6. **Automation tokens bypass 2FA and passkeys by design.** A token is a bearer
    secret: whoever holds it acts without a second factor. That is why they are
    deliberately narrow — an explicit allowlist of read endpoints plus fleet `run`,
