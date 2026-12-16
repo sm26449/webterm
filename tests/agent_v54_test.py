@@ -173,8 +173,9 @@ r = by_id(ag, "f7")
 check("fs_read prin symlink către FIFO: refuzat", r and r["ok"] is False, r)
 fd, st = ptyd._open_regular(reg)
 import fcntl  # noqa: E402
-check("_open_regular scoate O_NONBLOCK după verificare",
-      not (fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_NONBLOCK) and stat.S_ISREG(st.st_mode))
+# v65: flagul RĂMÂNE pus (un „fişier obişnuit" din procfs, ca /proc/kmsg, ar bloca citirea)
+check("_open_regular lasă O_NONBLOCK pus (v65) pe un fişier obişnuit",
+      bool(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_NONBLOCK) and stat.S_ISREG(st.st_mode))
 os.close(fd)
 
 # ───────────────────────── 2. fs_crc32 pe worker ─────────────────────────

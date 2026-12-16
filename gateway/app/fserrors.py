@@ -23,6 +23,11 @@ _FILE_ERROR_CODES = (
     ("destination appeared", "copy.appeared"),
     ("no free name", "copy.noFreeName"),
     ("host offline", "host.offline"),
+    # agent v65: refuzurile noi ale operaţiilor care modifică (înaintea potrivirilor generale)
+    ("symbolic link owned by another user", "files.foreignSymlink"),
+    ("other hard links", "files.hardLinks"),
+    ("belongs to another user", "files.permissionDenied"),
+    ("would block", "files.notRegular"),
     ("not a regular file", "files.notRegular"),
     ("permission denied", "files.permissionDenied"),
     ("operation not permitted", "files.permissionDenied"),

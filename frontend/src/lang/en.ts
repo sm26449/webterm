@@ -267,6 +267,8 @@ const en: Lang = {
     'err.files.readOnly': "The file system is read-only there.",
     'err.files.notFound': "No such file or folder.",
     'err.files.noSpace': "No space left on the host.",
+    'err.files.foreignSymlink': "This path goes through a symbolic link that belongs to another user on the host and leads outside that user's folders. Open the real folder and try again.",
+    'err.files.hardLinks': "The file has other hard links, so changing it here would change those too. Refused.",
     'err.files.isDirectory': "That path is a folder, not a file.",
     'err.files.notDirectory': "That path is not a folder.",
     'err.files.exists': "Something with that name already exists.",

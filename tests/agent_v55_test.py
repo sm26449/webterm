@@ -147,7 +147,8 @@ os.chmod(src, 0o200)
 os.chmod(dst, 0o644)
 real_open = ptyd.os.open
 def deny_open(path, *a, **k):
-    if path == src:
+    # v65: agentul deschide sursa faţă de descriptorul părintelui (`/proc/self/fd/N/<nume>`)
+    if isinstance(path, str) and (path == src or path.endswith("/" + os.path.basename(src))):
         raise OSError(13, "Permission denied")
     return real_open(path, *a, **k)
 ptyd.os.open = deny_open

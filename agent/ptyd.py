@@ -47,7 +47,7 @@ import termios
 import threading
 import time
 
-AGENT_VERSION = 64
+AGENT_VERSION = 65
 
 # v62: ce ştie agentul, anunţat în `hello` (docs/design/AGENT-63.md §1). Gateway-ul decide după
 # capabilitate, nu după versiune: build-urile 62 abandonate în 3.7.1 (feat/agent62-autoclose) raportau
@@ -2296,7 +2296,9 @@ def _open_regular(path):
     înlocui ţinta (symlink → FIFO fără scriitor): `open(O_RDONLY)` pe FIFO BLOCHEAZĂ până
     apare un scriitor — pe thread-ul buclei, adică toate sesiunile îngheaţă şi watchdog-ul
     omoară agentul. `O_NONBLOCK` face ca open-ul pe FIFO să se întoarcă imediat, iar `fstat`
-    îl respinge; pe un fişier obişnuit flagul nu are efect, îl scoatem după verificare.
+    îl respinge; pe un fişier obişnuit flagul nu are efect. v65: îl LĂSĂM pus — unele fişiere din
+    procfs (`/proc/kmsg`) sunt „obişnuite" pentru fstat, dar citirea lor blochează; cu flagul,
+    citirea se întoarce imediat cu eroare în loc să îngheţe bucla.
     Symlink-urile se urmează ca până acum (editorul deschide `~/bin/x → /opt/…`), dar numai
     dacă ţinta e un fişier obişnuit. Întoarce (fd, stat); ridică OSError (EINVAL la tip greşit)."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | getattr(os, "O_CLOEXEC", 0))
@@ -2304,8 +2306,6 @@ def _open_regular(path):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise OSError(errno.EINVAL, "not a regular file (directory/device/socket/FIFO)")
-        fl = fcntl.fcntl(fd, fcntl.F_GETFL)
-        fcntl.fcntl(fd, fcntl.F_SETFL, fl & ~os.O_NONBLOCK)
     except BaseException:
         os.close(fd)
         raise
@@ -2318,6 +2318,8 @@ def _fs_read_chunk(path, offset):
     with os.fdopen(fd, "rb") as f:
         f.seek(offset)
         chunk = f.read(FS_CHUNK)
+        if chunk is None:                       # v65: citire care ar bloca (fd neblocant)
+            raise OSError(errno.EAGAIN, "reading this file would block")
     return {"path": path, "offset": offset, "size": st.st_size, "mtime": int(st.st_mtime),
             "eof": offset + len(chunk) >= st.st_size,
             "data_b64": base64.b64encode(chunk).decode()}
@@ -2335,6 +2337,162 @@ def _fs_crc32(path):
                 break
             crc = zlib.crc32(b, crc)
     return crc & 0xffffffff
+
+
+# ---------------------------------------------------------------------------
+# Căi fixate pentru operaţiile care MODIFICĂ (agent v65)
+# ---------------------------------------------------------------------------
+# Până la v64 fiecare op rezolva calea ca text. `O_NOFOLLOW` şi verificările de inode apără doar
+# ULTIMA componentă: un utilizator local care deţine un director de pe drum îl putea înlocui cu un
+# symlink între două clicuri ale operatorului, iar ştergerea / încărcarea / chmod-ul unui agent
+# root ateriza în directorul spre care arăta link-ul (verificarea de securitate din 2026-12-16:
+# `/etc/shadow` suprascris, un director al lui root şters, conţinut ales de atacator scris de
+# editor într-un fişier al lui root).
+#
+# Acum părintele se rezolvă componentă cu componentă, prin descriptori (`openat` cu O_NOFOLLOW),
+# iar operaţia se face faţă de descriptorul obţinut (`/proc/self/fd/N/<nume>`): o înlocuire făcută
+# după rezolvare nu mai schimbă nimic. Symlink-urile de pe drum se urmează în continuare
+# (`/var/run`, `~/current → releases/5`), cu o regulă: un link care NU e al lui root sau al
+# utilizatorului agentului e urmat doar dacă directorul în care ajungem e al proprietarului
+# link-ului. Cine îl trimite pe operator într-un loc pe care oricum îl deţine nu câştigă nimic;
+# cine îl trimite în altă parte e refuzat. Citirile (listare, descărcare) nu trec pe aici:
+# conţinutul ajunge la operator, care are oricum acele drepturi.
+_DIR_FLAGS = (os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+              | (getattr(os, "O_PATH", 0) or os.O_RDONLY))
+_PROC_FD = os.path.isdir("/proc/self/fd")
+_SYMLINK_HOPS = 40
+_FOREIGN_LINK = ("the path goes through a symbolic link owned by another user and leaves that "
+                 "user's folders (not followed)")
+# temp-ul de upload al gateway-ului: `<ţintă>.wtpart.<16–64 hex>`
+UPLOAD_TEMP_RE = re.compile(r"\.wtpart\.[0-9a-f]{16,64}\Z")
+
+
+def _read_umask():
+    m = os.umask(0o022)
+    os.umask(m)
+    return m
+
+
+# citit o singură dată, la pornire: `os.umask` e al întregului proces, iar agentul are fire
+_UMASK = _read_umask()
+
+
+def _pin_parent(path, create=False):
+    """Părintele lui `path` (cale absolută), rezolvat prin descriptori. → (fd, nume final).
+    `create`: componentele care lipsesc se creează (0755), pentru `fs_mkdir` cu `parents`.
+    Ridică OSError; EACCES cu `_FOREIGN_LINK` când drumul trece printr-un link străin."""
+    parts = [c for c in path.split("/") if c and c != "."]
+    if not parts or parts[-1] == "..":
+        raise OSError(errno.EINVAL, "refusing to operate on this path")
+    name = parts.pop()
+    todo = list(reversed(parts))
+    me = os.geteuid()
+    foreign = None
+    hops = made = 0
+    fd = os.open("/", _DIR_FLAGS)
+    try:
+        while todo:
+            comp = todo.pop()
+            try:
+                nfd = os.open(comp, _DIR_FLAGS, dir_fd=fd)
+            except OSError as e:
+                if e.errno == errno.ENOENT and create and made < 64:
+                    # crearea e deja o modificare: după un link străin, doar în folderele
+                    # proprietarului lui (verificarea de la sfârşit ar veni prea târziu)
+                    if foreign is not None and os.fstat(fd).st_uid != foreign:
+                        raise OSError(errno.EACCES, _FOREIGN_LINK)
+                    made += 1
+                    try:
+                        os.mkdir(comp, 0o755, dir_fd=fd)
+                    except FileExistsError:
+                        pass
+                    todo.append(comp)
+                    continue
+                if e.errno not in (errno.ENOTDIR, errno.ELOOP):
+                    raise
+                st = os.lstat(comp, dir_fd=fd)
+                if not stat.S_ISLNK(st.st_mode):
+                    raise
+                hops += 1
+                if hops > _SYMLINK_HOPS:
+                    raise OSError(errno.ELOOP, "too many symbolic links")
+                if st.st_uid != 0 and st.st_uid != me:
+                    if foreign is not None and foreign != st.st_uid:
+                        raise OSError(errno.EACCES, _FOREIGN_LINK)
+                    foreign = st.st_uid
+                target = os.readlink(comp, dir_fd=fd)
+                if target.startswith("/"):
+                    os.close(fd)
+                    fd = -1
+                    fd = os.open("/", _DIR_FLAGS)
+                todo.extend(reversed([c for c in target.split("/") if c and c != "."]))
+                continue
+            os.close(fd)
+            fd = nfd
+        if foreign is not None and os.fstat(fd).st_uid != foreign:
+            raise OSError(errno.EACCES, _FOREIGN_LINK)
+        return fd, name
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        raise
+
+
+class _Pinned(object):
+    """`with _Pinned(cale) as p:` → `p.path` e calea de folosit în apelurile de sistem: numele
+    final, faţă de descriptorul părintelui fixat. Fără /proc (alt sistem decât Linux) rămâne
+    calea-text, după aceeaşi validare a drumului (apărare parţială: fără fixare)."""
+
+    def __init__(self, path, create=False):
+        self.fd, self.name = _pin_parent(path, create)
+        self.path = ("/proc/self/fd/%d/%s" % (self.fd, self.name)) if _PROC_FD else path
+
+    def close(self):
+        if self.fd >= 0:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = -1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+def _open_upload(path, first):
+    """fd de scriere (append) pentru un bloc de upload. v65:
+      · părintele e fixat (`_Pinned`), ultima componentă nu urmează symlink-uri;
+      · O_NONBLOCK + fstat: doar fişier obişnuit. Un FIFO pus în locul temp-ului bloca open-ul pe
+        firul buclei, adică toate sesiunile hostului, până repornea watchdog-ul agentul;
+      · temp-ul de upload (`.wtpart.<hex>`) se creează 0600 (până la v64: 0644, citibil de oricine
+        putea lista directorul cât dura încărcarea), trebuie să fie al utilizatorului agentului şi
+        să nu aibă alte hardlinkuri (un link spre fişierul altcuiva pus la numele temp-ului primea
+        blocurile, iar reluarea primului bloc îl golea);
+      · golirea de la primul bloc se face DUPĂ aceste verificări (ftruncate), nu cu O_TRUNC."""
+    private = bool(UPLOAD_TEMP_RE.search(path))
+    flags = (os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+             | getattr(os, "O_CLOEXEC", 0))
+    with _Pinned(path) as pin:
+        fd = os.open(pin.path, flags | (os.O_CREAT if first else 0), 0o600 if private else 0o644)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file (directory/device/socket/FIFO)")
+        if private:
+            if st.st_uid != os.geteuid():
+                raise OSError(errno.EPERM, "the upload's temporary file belongs to another user")
+            if st.st_nlink != 1:
+                raise OSError(errno.EPERM, "the upload's temporary file has other hard links")
+        if first:
+            os.ftruncate(fd, 0)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 # ---------------------------------------------------------------------------
@@ -2377,6 +2535,9 @@ def _fs_chmod(path, mode):
         if ((st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino)
                 or not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode))):
             raise OSError(errno.EINVAL, "the path changed during chmod")
+        if stat.S_ISREG(st.st_mode) and st.st_nlink != 1:
+            # v65: un hardlink spre fişierul altcuiva, pus la această cale, i-ar schimba modul
+            raise OSError(errno.EPERM, "the file has other hard links")
         if o_path:
             os.chmod("/proc/self/fd/%d" % fd, mode)
         else:
@@ -3626,8 +3787,8 @@ class Agent:
 
         try:
             if off == 0:
-                # O_NOFOLLOW: nu scriem prin symlink (acelaşi motiv ca `fs_write` base64).
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+                # v65: părinte fixat, doar fişier obişnuit, temp privat (vezi _open_upload)
+                fd = _open_upload(path, True)
                 with os.fdopen(fd, "ab") as f:
                     f.write(data)
                 crc = zlib.crc32(data) & 0xffffffff
@@ -3636,7 +3797,7 @@ class Agent:
             else:
                 # Acelaşi anti-dublare-orbă ca v50: verificăm că offset-ul cerut e chiar dimensiunea
                 # curentă ÎNAINTE de scriere; la nepotrivire refuzăm cu conflict (nu lipim în mijloc).
-                fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+                fd = _open_upload(path, False)
                 with os.fdopen(fd, "ab") as f:
                     cur = os.fstat(f.fileno()).st_size
                     if cur == off:
@@ -3968,7 +4129,7 @@ class Agent:
                 # oricum aleator acum, dar e apărare în adâncime.
                 try:
                     if off == 0:
-                        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+                        fd = _open_upload(path, True)       # v65: vezi _open_upload
                         with os.fdopen(fd, "ab") as f:
                             f.write(data)
                         ok(path=path, written=len(data))
@@ -3977,7 +4138,7 @@ class Agent:
                         # `offset`. Dacă offset-ul cerut NU e dimensiunea curentă (cache vechi pe
                         # gateway, retry după un chunk parţial), un append orb ar dubla octeţi în
                         # mijloc. Verificăm ÎNAINTE de scriere; la nepotrivire refuzăm cu conflict.
-                        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+                        fd = _open_upload(path, False)
                         with os.fdopen(fd, "ab") as f:
                             cur = os.fstat(f.fileno()).st_size
                             if cur == off:
@@ -3993,10 +4154,13 @@ class Agent:
                 path = os.path.abspath(os.path.expanduser(msg["path"]))
                 parents = bool(msg.get("parents"))   # upload de folder: idempotent
                 try:
-                    if parents:
-                        os.makedirs(path, 0o755, exist_ok=True)
-                    else:
-                        os.mkdir(path, 0o755)
+                    # v65: părintele fixat; cu `parents`, componentele lipsă se creează pe drum
+                    with _Pinned(path, create=parents) as pin:
+                        try:
+                            os.mkdir(pin.path, 0o755)
+                        except FileExistsError:
+                            if not (parents and stat.S_ISDIR(os.lstat(pin.path).st_mode)):
+                                raise
                     ok(path=path)
                 except OSError as e:
                     err("fs_error", "%s: %s" % (path, e.strerror or e))
@@ -4013,7 +4177,8 @@ class Agent:
                     return err("bad_request", "mode must be an integer between 0 and 0o7777")
                 path = os.path.abspath(os.path.expanduser(p))
                 try:
-                    ok(path=path, mode=_fs_chmod(path, mode))
+                    with _Pinned(path) as pin:               # v65
+                        ok(path=path, mode=_fs_chmod(pin.path, mode))
                 except OSError as e:
                     err("fs_error", "%s: %s" % (path, e.strerror or e))
 
@@ -4022,30 +4187,62 @@ class Agent:
                 dst = os.path.abspath(os.path.expanduser(msg["to"]))
                 overwrite = bool(msg.get("overwrite"))
                 if_mtime = msg.get("if_mtime")   # None = fără verificare conflict
+                spin = dpin = None
                 try:
-                    if not overwrite and os.path.lexists(dst):
+                    # v65: ambele capete au părintele fixat; `srcp` / `dstp` sunt căile de folosit
+                    # în apelurile de sistem, `src` / `dst` rămân pentru mesaje şi răspuns
+                    spin = _Pinned(src)
+                    dpin = _Pinned(dst)
+                    srcp, dstp = spin.path, dpin.path
+                    if not overwrite and os.path.lexists(dstp):
                         err("fs_error", "the destination already exists")
-                    elif (if_mtime is not None and os.path.lexists(dst)
-                          and int(os.stat(dst).st_mtime) != int(if_mtime)):
+                    elif (if_mtime is not None and os.path.lexists(dstp)
+                          and int(os.stat(dstp).st_mtime) != int(if_mtime)):
                         # fișierul s-a schimbat între citire și salvare → nu-l
                         # suprascriem orbește (editare concurentă / din terminal)
                         err("conflict", "the file changed in the meantime")
                     else:
                         # commit upload = os.replace peste temp: fișierul final
-                        # moștenește permisiunile TEMP-ului (0644), nu ale țintei.
+                        # moștenește permisiunile TEMP-ului, nu ale țintei.
                         # Păstrăm modul original — altfel o cheie SSH 0600 devine
                         # world-readable la salvare (și SSH o refuză).
                         keep_mode = src_mode = None
+                        chown_to = None
                         fd = undo_mode = None
+                        # v65: temp-ul de upload e 0600; dacă nu moşteneşte modul unei ţinte,
+                        # primeşte la commit modul unui fişier nou (0666 fără umask)
+                        temp = bool(UPLOAD_TEMP_RE.search(src))
+                        source = target = None
+                        try:
+                            source = os.lstat(srcp)
+                        except OSError:
+                            source = None
                         if overwrite:
                             try:
-                                target = os.lstat(dst)
-                                source = os.lstat(src)
-                                if stat.S_ISREG(target.st_mode) and stat.S_ISREG(source.st_mode):
-                                    keep_mode = stat.S_IMODE(target.st_mode) & 0o777
-                                    src_mode = stat.S_IMODE(source.st_mode)
+                                target = os.lstat(dstp)
                             except OSError:
-                                keep_mode = None
+                                target = None
+                        if source is not None and stat.S_ISREG(source.st_mode):
+                            src_mode = stat.S_IMODE(source.st_mode)
+                            if target is not None and stat.S_ISREG(target.st_mode):
+                                if target.st_uid == source.st_uid:
+                                    keep_mode = stat.S_IMODE(target.st_mode) & 0o777
+                                elif if_mtime is not None and os.geteuid() == 0:
+                                    # v65: salvare din editor, ca root, peste fişierul ALTUI
+                                    # utilizator: rămâne al lui, cu modul lui. Până la v64 devenea
+                                    # root:root cu vechii biţi, deci proprietarul nu-l mai citea.
+                                    keep_mode = stat.S_IMODE(target.st_mode) & 0o777
+                                    chown_to = (target.st_uid, target.st_gid)
+                                elif temp:
+                                    # v65: o ţintă a ALTUI utilizator nu-şi mai dă modul fişierului
+                                    # încărcat. Într-un director partajat, cine punea dinainte un
+                                    # fişier 0777 la numele ţintei primea drept de scriere în
+                                    # fişierul încărcat de agent. Primeşte modul unui fişier nou,
+                                    # dar niciodată mai larg decât al ţintei (peste o cheie 0600 a
+                                    # altcuiva rămâne 0600).
+                                    keep_mode = (0o666 & ~_UMASK) & stat.S_IMODE(target.st_mode)
+                            elif temp and (target is None or not stat.S_ISLNK(target.st_mode)):
+                                keep_mode = 0o666 & ~_UMASK
                         try:
                             if keep_mode is not None:
                                 # v64: modul se pune prin descriptor, nu prin nume, în doi paşi, ca
@@ -4060,7 +4257,7 @@ class Agent:
                                 # fi înlocuită de un fişier citibil de toţi.
                                 must_narrow = bool(src_mode & ~keep_mode)
                                 try:
-                                    fd = os.open(src, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                                    fd = os.open(srcp, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
                                     st = os.fstat(fd)
                                     cur = stat.S_IMODE(st.st_mode)
                                     if not stat.S_ISREG(st.st_mode):
@@ -4072,6 +4269,11 @@ class Agent:
                                                           "is more permissive than the one it replaces")
                                         os.fchmod(fd, cur & keep_mode)
                                         undo_mode = cur
+                                    if chown_to is not None and st.st_nlink == 1:
+                                        try:
+                                            os.fchown(fd, chown_to[0], chown_to[1])
+                                        except OSError:
+                                            pass            # nu se poate (NFS): rămâne al agentului
                                 except OSError:
                                     # Refuzăm doar când ŞTIM că sursa e mai permisivă decât
                                     # destinaţia şi n-am putut-o restrânge. Altfel mutăm fără chmod,
@@ -4082,7 +4284,7 @@ class Agent:
                                         os.close(fd)
                                         fd = None
                             try:
-                                os.replace(src, dst) if overwrite else os.rename(src, dst)
+                                os.replace(srcp, dstp) if overwrite else os.rename(srcp, dstp)
                             except OSError:
                                 # mutarea n-a avut loc: sursa îşi recapătă modul (acelaşi descriptor)
                                 if undo_mode is not None:
@@ -4099,7 +4301,7 @@ class Agent:
                                 # nu face chmod pe un fişier pe care nu l-a pregătit el — ca root
                                 # ar schimba permisiuni asupra cărora apelantul n-are niciun drept.
                                 try:
-                                    ours, now = os.fstat(fd), os.lstat(dst)
+                                    ours, now = os.fstat(fd), os.lstat(dstp)
                                     if ((now.st_dev, now.st_ino) == (ours.st_dev, ours.st_ino)
                                             and ours.st_nlink == 1):
                                         os.fchmod(fd, keep_mode)
@@ -4111,33 +4313,47 @@ class Agent:
                         ok(path=dst)
                 except OSError as e:
                     err("fs_error", "%s: %s" % (src, e.strerror or e))
+                finally:
+                    for pin in (spin, dpin):
+                        if pin is not None:
+                            pin.close()
 
             elif op == "fs_delete":
                 path = os.path.abspath(os.path.expanduser(msg["path"]))
                 recursive = bool(msg.get("recursive"))
-                if recursive and os.path.isdir(path) and not os.path.islink(path):
+                # v65: părintele fixat; tot ce urmează lucrează pe `pin.path`
+                try:
+                    pin = _Pinned(path)
+                except OSError as e:
+                    return err("fs_error", "%s: %s" % (path, e.strerror or e))
+                if recursive and os.path.isdir(pin.path) and not os.path.islink(pin.path):
                     # G6: rmtree pe un arbore mare ar bloca event-loop-ul secunde → pe
                     # thread, cu reply asincron (send_ctrl e thread-safe prin outbox).
-                    def _rmtree(p=path, _rid=rid):
+                    # Firul ţine descriptorul părintelui până termină şi îl închide el.
+                    def _rmtree(p=path, _rid=rid, _pin=pin):
                         try:
-                            shutil.rmtree(p)
+                            shutil.rmtree(_pin.path)
                             self.send_ctrl({"ok": True, "id": _rid, "path": p})
                         except OSError as e:
                             self.send_ctrl({"ok": False, "id": _rid, "code": "fs_error",
                                             "msg": "%s: %s" % (p, e.strerror or e)})
+                        finally:
+                            _pin.close()
                     threading.Thread(target=_rmtree, daemon=True).start()
                     # nu răspundem aici — thread-ul trimite reply-ul
                 else:
                     try:
-                        if os.path.islink(path):
-                            os.unlink(path)           # nu urmări symlink-ul
-                        elif os.path.isdir(path):
-                            os.rmdir(path)
+                        if os.path.islink(pin.path):
+                            os.unlink(pin.path)       # nu urmări symlink-ul
+                        elif os.path.isdir(pin.path):
+                            os.rmdir(pin.path)
                         else:
-                            os.remove(path)
+                            os.remove(pin.path)
                         ok(path=path)
                     except OSError as e:
                         err("fs_error", "%s: %s" % (path, e.strerror or e))
+                    finally:
+                        pin.close()
 
             elif op == "session_cwd":
                 # directorul curent al shell-ului sesiunii, FĂRĂ shell integration:
