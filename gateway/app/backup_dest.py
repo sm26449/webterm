@@ -316,7 +316,12 @@ async def ftps_list(cfg: dict) -> list:
         out = []
         # serverul alege câte nume întoarce: le luăm pe cele mai noi după nume (ale noastre poartă
         # data în nume) şi ne oprim la un plafon, ca listarea să nu dureze oricât
-        for n in sorted((str(x) for x in names), reverse=True)[:FTPS_LIST_MAX]:
+        # întâi fişierele NOASTRE (arhivele şi jurnalele de ştergeri), apoi restul: într-un dosar cu
+        # mii de fişiere străine, plafonul nu are voie să le ascundă tocmai pe ale noastre
+        names = sorted((str(x) for x in names), reverse=True)
+        ours = [n for n in names if n.endswith((".wtbk", ".wtj"))]
+        rest = [n for n in names if not n.endswith((".wtbk", ".wtj"))]
+        for n in (ours + rest)[:FTPS_LIST_MAX]:
             b = n.rsplit("/", 1)[-1]
             if is_temp_name(b):                  # un `.part` NU e o arhivă validă
                 continue

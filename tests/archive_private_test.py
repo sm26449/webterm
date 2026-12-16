@@ -58,8 +58,25 @@ async def main():
           oct(stat.S_IMODE(st.st_mode)))
     names = subprocess.run(["tar", "-tzf", tmp], stdout=subprocess.PIPE).stdout.decode().split()
     check("arhiva conţine folderul cerut", "private/server.key" in names, str(names))
-    check("umask-ul e în comandă, înaintea lui tar", fake.cmds and fake.cmds[0].startswith("umask 077; tar "),
-          str(fake.cmds))
+    check("umask-ul e în comandă, înaintea lui tar, într-un `sh -c` (shell-ul de login poate să nu aibă umask)",
+          fake.cmds and fake.cmds[0].startswith("sh -c ") and "umask 077; exec tar " in fake.cmds[0], str(fake.cmds))
+    # cu `~` în cale: $HOME se expandează în shell-ul interior
+    home = tempfile.mkdtemp()
+    os.mkdir(os.path.join(home, "proiect"))
+    with open(os.path.join(home, "proiect", "f it's.txt"), "w") as f:
+        f.write("x")
+    old_home = os.environ.get("HOME")
+    os.environ["HOME"] = home
+    core.agent_or_raise = lambda host_id: fake
+    try:
+        tmp2 = await core.fs_archive_prepare(1, "~/proiect")
+    finally:
+        core.agent_or_raise = real
+        if old_home is not None:
+            os.environ["HOME"] = old_home
+    real_tmp = os.path.join(home, tmp2[2:]) if tmp2.startswith("~/") else tmp2
+    check("o cale cu `~` se arhivează, tot 0600", os.path.isfile(real_tmp) and stat.S_IMODE(os.stat(real_tmp).st_mode) == 0o600,
+          tmp2)
     print(f"\n{ok}/{total}")
     return ok == total
 

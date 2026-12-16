@@ -21,6 +21,7 @@ Fără dependințe noi: HTTP prin `urllib` (ca `updatecheck.py`), apelat din `as
 import asyncio
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -665,13 +666,17 @@ async def upload_backup(data: bytes | None = None, name: str = "") -> str:
     return name
 
 
+_SCHEDULED_NAME = re.compile(r"\Awebterm-[0-9]{8}-[0-9]{6}\.wtbk\Z")
+
+
 async def _prune_remote_direct(kind: str, cfg: dict, keep: int) -> None:
     """Retenţie la distanţă pe sftp/ftps: păstrăm cele mai recente `keep` arhive `webterm-*.wtbk`."""
     try:
-        files = [f for f in await backup_dest.list_backups(kind, cfg)
-                 if f["name"].startswith("webterm-") and f["name"].endswith(".wtbk")]
-        # „cele mai recente" după NUME (webterm-AAAALLZZ-hhmmss.wtbk), nu după ora spusă de
-        # server: o oră greşită sau aleasă de server făcea retenţia să şteargă tocmai copiile noi
+        # Doar copiile PROGRAMATE (webterm-AAAALLZZ-hhmmss.wtbk), ordonate după data din nume, nu
+        # după ora spusă de server (o oră greşită făcea retenţia să şteargă tocmai copiile noi).
+        # O copie manuală (`webterm-backup-<dată>.wtbk`, numele descărcării din interfaţă) pusă în
+        # acelaşi dosar nu e a retenţiei: nici nu se şterge, nici nu ocupă un loc din `keep`.
+        files = [f for f in await backup_dest.list_backups(kind, cfg) if _SCHEDULED_NAME.match(f["name"])]
         files.sort(key=lambda f: f["name"], reverse=True)
         for f in files[keep:]:
             await backup_dest.delete(kind, cfg, f["name"])

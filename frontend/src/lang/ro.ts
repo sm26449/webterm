@@ -312,6 +312,7 @@ const ro: Lang = {
     'err.backup.erasureUnsupported': "Acest backup conține înregistrări criptate sau un jurnal de ștergeri, pe care această instalare nu le poate restaura.",
     'err.backup.limitExceeded': "Backup-ul depășește o limită de siguranță (mărime, număr de fișiere sau mărime despachetată) — refuzat.",
     'err.backup.busy': "O altă verificare sau restaurare de backup e în curs. Încearcă din nou peste câteva momente.",
+    'err.backup.uploadTooSlow': "Încărcarea s-a oprit sau a durat prea mult. Încercați din nou pe o conexiune mai rapidă.",
     'err.backup.noSpace': "Nu este destul spațiu liber pe server pentru a despacheta acest backup.",
     'err.backup.restoreInProgress': "O restaurare este încă în curs de aplicare. Repornește gateway-ul ca să se termine înainte să pregătești alta.",
     'err.backup.noVaultKey': "Backupul nu conține cheia seifului — o restaurare ar lăsa credențialele salvate ilizibile.",

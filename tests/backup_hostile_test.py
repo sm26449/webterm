@@ -104,8 +104,10 @@ def good():
 
 
 def run(fn, *a, **kw):
+    """Ca rutele API: fişierul e ÎNCĂRCAT, deci baza din el se verifică în proces separat."""
     try:
-        return "OK", fn(*a, **kw)
+        with backup.untrusted_upload():
+            return "OK", fn(*a, **kw)
     except BaseException as e:  # noqa: BLE001
         return type(e).__name__, str(e)
 
@@ -149,6 +151,24 @@ async def ftps_checks():
         await cloudbackup._prune_remote_direct("ftps", {}, 14)
         check("retenţia la distanţă şterge cele mai vechi după NUME, orice oră ar spune serverul",
               sorted(fake.deleted) == names[:6], str(sorted(fake.deleted)))
+        # copii manuale în acelaşi dosar (`webterm-backup-…`, numele descărcării din interfaţă):
+        # sortate după nume ar fi fost „cele mai noi" şi retenţia ştergea toate copiile programate
+        manual = ["webterm-backup-2025-0%d-01.wtbk" % i for i in (1, 2, 3)]
+        sched = ["webterm-202612%02d-000000.wtbk" % i for i in (14, 15, 16)]
+        fake = FakeFTPS(manual + sched, {n: "213 20260101000000" for n in manual + sched})
+        backup_dest._ftps_op = lambda cfg, op, *a: op(fake, *a)
+        await cloudbackup._prune_remote_direct("ftps", {}, 3)
+        check("copiile manuale din acelaşi dosar nu fac retenţia să şteargă copiile programate", fake.deleted == [], str(fake.deleted))
+        await cloudbackup._prune_remote_direct("ftps", {}, 2)
+        check("…şi nu sunt şterse nici ele: pleacă doar cea mai veche copie programată", fake.deleted == [sched[0]], str(fake.deleted))
+        foreign = ["zz-%05d.bin" % i for i in range(3000)]
+        ours = ["webterm-202612%02d-000000.wtbk" % i for i in range(1, 17)] + ["0a1b.erasures.3.wtj"]
+        fake = FakeFTPS(foreign + ours, {})
+        fake.sendcmd = lambda c: "213 1"
+        backup_dest._ftps_op = lambda cfg, op, *a: op(fake, *a)
+        r = await backup_dest.list_backups("ftps", {})
+        got = {f["name"] for f in r}
+        check("într-un dosar cu mii de fişiere străine, plafonul nu le ascunde pe ale noastre", set(ours) <= got, str(len(got & set(ours))))
         fake = FakeFTPS(["webterm-%09d.wtbk" % i for i in range(20000)], {})
         fake.sendcmd = lambda c: "213 1"
         backup_dest._ftps_op = lambda cfg, op, *a: op(fake, *a)
@@ -182,8 +202,25 @@ async def ftps_checks():
 
     def probe():
         seen["budget"] = backup._BUDGET.get()
+        seen["untrusted"] = backup._UNTRUSTED.get()
     await asyncio.to_thread(backup_api._budgeted, probe)
-    check("verificarea rulează sub bugetul de disc al operaţiilor host", isinstance(seen.get("budget"), int) and seen["budget"] > 0, str(seen))
+    check("verificarea unui fişier încărcat rulează cu rezervă de disc şi cu baza în proces separat",
+          seen.get("budget") == backup.HEADROOM_MIN and seen.get("untrusted") is True, str(seen))
+    use("buget")
+    big = member("webterm.db", mk_db(os.path.join(ROOT, "seed2.db"))) + member("secret", SECRET) \
+        + member("transcripts/", typ=b"5") + member("transcripts/a.out", b"\0" * (24 << 20))
+
+    def no_room():
+        with backup.write_budget(1 << 60):          # rezervă imposibilă: orice scriere trebuie refuzată
+            return backup.verify_restorable(archive(big), PW)
+    try:
+        await asyncio.to_thread(no_room)
+        got = "OK"
+    except backup.NoSpace:
+        got = "NoSpace"
+    except Exception as e:  # noqa: BLE001
+        got = repr(e)[:120]
+    check("şi despachetarea unei arhive 3.7 respectă rezerva de disc", got == "NoSpace", got)
 
 
 def main():
@@ -221,29 +258,48 @@ def main():
         db = mk_db(os.path.join(ROOT, "virt.db"), users_sql="CREATE VIRTUAL TABLE users USING fts5(email, created)")
         r = run(backup.verify_restorable, archive(member("webterm.db", db), member("secret", SECRET)), PW)
         check("`users` ca tabelă virtuală e refuzată", r[0] == "ValueError" and "not an ordinary table" in r[1], str(r)[:120])
-    # termenul însuşi, pe o bază obişnuită cu destule rânduri: un termen deja trecut o opreşte
-    db = mk_db(os.path.join(ROOT, "rows.db"), extra=["CREATE TABLE extra(id INTEGER PRIMARY KEY, v TEXT)"]
-               + [("INSERT INTO extra(v) VALUES(?)", ("x" * 50,)) for _ in range(3000)])
-    blob = archive(member("webterm.db", db), member("secret", SECRET))
-    check("aceeaşi bază trece când are timp", run(backup.verify_restorable, blob, PW)[0] == "OK")
+    # ── o singură expresie fără salturi: un termen pe handler-ul SQLite nu o întrerupea, iar
+    # memoria creştea cu fiecare termen (revizuire: 874 B încărcaţi → 73 s şi 5 GB). Procesul-copil
+    # e oprit de sistem: la termen sau la plafonul de memorie.
+    term = "length(replace(hex(zeroblob(20000000+a)),'0','1'))"
+    bomb = ["CREATE TABLE extra(a INTEGER)", "INSERT INTO extra VALUES(1)"]
+    con = sqlite3.connect(os.path.join(ROOT, "bomb.db"))
+    con.close()
+    db = mk_db(os.path.join(ROOT, "bomb.db"), extra=bomb)
+    con = sqlite3.connect(os.path.join(ROOT, "bomb.db"))
+    con.execute("PRAGMA writable_schema=ON")
+    # indexul se scrie direct în schemă (crearea lui normală ar plăti aici costul expresiei)
+    con.execute("INSERT INTO sqlite_master(type,name,tbl_name,rootpage,sql) VALUES('index','extra_i','extra',?,?)",
+                (con.execute("SELECT rootpage FROM sqlite_master WHERE name='extra'").fetchone()[0] + 0,
+                 "CREATE INDEX extra_i ON extra(%s)" % "+".join([term] * 64)))
+    con.commit()
+    con.close()
+    with open(os.path.join(ROOT, "bomb.db"), "rb") as f:
+        db = f.read()
     old = backup.DB_CHECK_SECS
-    backup.DB_CHECK_SECS = -1
-    try:
-        r = run(backup.verify_restorable, blob, PW)
-        check("verificarea bazei se opreşte la termen", r[0] == "ValueError" and "too long" in r[1], str(r)[:120])
-    finally:
-        backup.DB_CHECK_SECS = old
-    # câteva rânduri foarte scumpe (index pe expresie): termenul le prinde, nu sare peste ele
-    heavy = ["CREATE TABLE extra(id INTEGER PRIMARY KEY)",
-             "CREATE INDEX extra_i ON extra(length(replace(hex(zeroblob(20000000 + id)),'0','1')))"]
-    db = mk_db(os.path.join(ROOT, "heavy.db"), extra=heavy + [("INSERT INTO extra(id) VALUES(?)", (i,)) for i in range(8)])
-    backup.DB_CHECK_SECS = 1
+    backup.DB_CHECK_SECS = 3
     try:
         t0 = time.monotonic()
         r = run(backup.verify_restorable, archive(member("webterm.db", db), member("secret", SECRET)), PW)
         took = time.monotonic() - t0
-        check("opt rânduri de câte ~0,4 s nu ocolesc un termen de 1 s", r[0] == "ValueError" and "too long" in r[1],
-              "%s %.1fs" % (str(r)[:100], took))
+        check("o bază-capcană e refuzată în limita de timp şi memorie (%.1f s)" % took,
+              r[0] == "ValueError" and took < 8, "%s %.1fs" % (str(r)[:120], took))
+    finally:
+        backup.DB_CHECK_SECS = old
+    # aceeaşi bază, verificată ca snapshot PROPRIU (în proces), nu are termenul încărcărilor:
+    # o bază legitimă mare trebuie să poată fi salvată şi restaurată
+    db = mk_db(os.path.join(ROOT, "rows.db"), extra=["CREATE TABLE extra(id INTEGER PRIMARY KEY, v TEXT)"]
+               + [("INSERT INTO extra(v) VALUES(?)", ("x" * 50,)) for _ in range(3000)])
+    backup.DB_CHECK_SECS = -1
+    try:
+        try:
+            since = backup._check_db(os.path.join(ROOT, "rows.db"))
+            own = ("OK", since)
+        except Exception as e:  # noqa: BLE001
+            own = (type(e).__name__, str(e))
+        check("verificarea unei baze proprii nu are termenul încărcărilor", own == ("OK", 1000.0), str(own)[:120])
+        r = run(backup.verify_restorable, archive(member("webterm.db", db), member("secret", SECRET)), PW)
+        check("…iar una încărcată, cu termenul depăşit, e refuzată", r[0] == "ValueError" and "too long" in r[1], str(r)[:120])
     finally:
         backup.DB_CHECK_SECS = old
     for label, val in (("BLOB", b"\xff"), ("+Inf", float("inf")), ("text", "abc")):
@@ -312,6 +368,33 @@ def main():
     finally:
         backup._extract_legacy_strict = real_extract
     check("înlocuirea a avut loc în test", bool(swapped))
+    # varianta cu symlink: `rmtree` nu-l scotea, iar rămas la numele setului bloca volumul
+    legacy_volume("swaplink")
+    evil2 = os.path.join(ROOT, "set-strain-2")
+    os.makedirs(evil2)
+    mk_db(os.path.join(evil2, "webterm.db"), email="plantat@rau.ro", token=False)
+    done = {}
+
+    def extract_then_link(raw, td, *a, **kw):
+        out = real_extract(raw, td, *a, **kw)
+        if os.path.basename(td).startswith(".restore-verify-") and not done:
+            os.rename(td, td + ".orig")
+            os.symlink(evil2, td)
+            done["at"] = td
+        return out
+    backup._extract_legacy_strict = extract_then_link
+    try:
+        r2 = run(backup.stage_restore, archive(*good()), PW)
+    finally:
+        backup._extract_legacy_strict = real_extract
+    check("un symlink la calea de verificare: refuzat", bool(done) and r2[0] == "ValueError", str(r2)[:120])
+    check("…şi nu rămâne nimic la numele setului (volumul nu devine ambiguu)",
+          not os.path.lexists(str(config.DATA_DIR / "restore-pending")), str(os.listdir(str(config.DATA_DIR))))
+    r3 = run(backup.volume_kind)
+    check("…deci volumul rămâne utilizabil", r3[0] == "OK", str(r3)[:120])
+    r3 = run(backup.stage_restore, archive(*good()), PW)
+    check("…şi următoarea restaurare se poate pregăti", r3[0] == "OK", str(r3)[:120])
+    legacy_volume("swap")
     check("staging-ul refuză un director de verificare înlocuit", r[0] == "ValueError" and "replaced" in r[1], str(r)[:120])
     run(backup.apply_pending_restore)
     check("baza vie a rămas a proprietarului", users() == ["owner@viu.ro"], str(users()))

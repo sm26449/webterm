@@ -78,9 +78,11 @@ def _check_gate():
 
 
 def _budgeted(fn, *args, **kwargs):
-    """`fn` sub bugetul de disc al operaţiilor host: se opreşte (şi curăţă) înainte să lase
-    gateway-ul fără loc pentru baza vie. Rulează în firul lui `to_thread` (ContextVar per fir)."""
-    with backup.write_budget(backup.headroom(backup._backup_dir())):
+    """`fn` ca verificare a unui fişier ÎNCĂRCAT: baza din el se verifică în proces separat
+    (`backup.untrusted_upload`), iar despachetarea lasă liber cel puţin 1 GiB pe volum pentru baza
+    vie (rezerva fixă, nu procentul operaţiilor host: 5 % dintr-un volum mare ar refuza şi o
+    verificare de câţiva KB). Rulează în firul lui `to_thread` (ContextVar per fir)."""
+    with backup.untrusted_upload(), backup.write_budget(backup.HEADROOM_MIN):
         return fn(*args, **kwargs)
 
 
@@ -414,6 +416,8 @@ async def backup_restore(request: Request, user=Depends(authz.perm('backups.mana
 
 
 UPLOAD_MAX = backup.UPLOAD_MAX          # R-M2: aceeaşi limită ca exportul (backup.py o impune la producere)
+UPLOAD_IDLE_SECS = 60                   # cel mult atât între două bucăţi ale fişierului
+UPLOAD_TOTAL_SECS = 3600                # 512 MiB într-o oră = 1,2 Mbit/s
 
 
 async def _read_upload(request: Request) -> bytes:
@@ -426,11 +430,24 @@ async def _read_upload(request: Request) -> bytes:
             raise ApiError(400, "backup.badFile", "invalid Content-Length")
         if int(cl) > UPLOAD_MAX:
             raise ApiError(413, "backup.tooLarge", "file too large")
+    # Încărcarea ţine poarta de verificare: una care picură octeţi ar bloca orice altă verificare
+    # sau restaurare. Deci un termen între două bucăţi şi unul pe total.
     buf = bytearray()
-    async for chunk in request.stream():
+    stream = request.stream().__aiter__()
+    deadline = time.monotonic() + UPLOAD_TOTAL_SECS
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            chunk = await asyncio.wait_for(stream.__anext__(), timeout=max(0.1, min(UPLOAD_IDLE_SECS, left)))
+        except StopAsyncIteration:
+            break
+        except asyncio.TimeoutError:
+            raise ApiError(408, "backup.uploadTooSlow", "the upload stalled or took too long")
         buf += chunk
         if len(buf) > UPLOAD_MAX:
             raise ApiError(413, "backup.tooLarge", "file too large")
+        if time.monotonic() > deadline:
+            raise ApiError(408, "backup.uploadTooSlow", "the upload stalled or took too long")
     return bytes(buf)
 
 

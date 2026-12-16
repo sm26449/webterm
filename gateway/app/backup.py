@@ -41,10 +41,11 @@ import secrets
 import shutil
 import sqlite3
 import stat
+import subprocess
+import sys
 import tarfile
 import tempfile
 import time
-import urllib.parse
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
@@ -54,6 +55,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from . import config
+from . import dbprobe
 from . import erasure
 from . import keyring as kr
 from . import keys as keystore
@@ -516,6 +518,8 @@ def _inspect(raw: bytes) -> dict:
             has_secret = secret is not None
             del secret
             arc.mem.clear()
+        except NoSpace:
+            raise                                   # „fără loc" nu e „fişier corupt"
         except (OSError, EOFError) as e:
             raise ValueError("corrupt file, or not a WebTerm backup") from e
     return {"has_secret": has_secret,
@@ -530,9 +534,13 @@ def prove_legacy_secret(db_dir: str, secret: bytes) -> str:
     ValueError naming the reason (never the key). → "proven" | "no-ciphertext"."""
     dfd = os.open(db_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        return legacyvault.prove_legacy_key(dfd, secret, base_path=db_dir,
-                                            deadline=time.monotonic() + DB_CHECK_SECS)
+        # termen doar pentru un fişier încărcat; volumul propriu şi operaţiile host nu au
+        return legacyvault.prove_legacy_key(
+            dfd, secret, base_path=db_dir,
+            deadline=(time.monotonic() + DB_CHECK_SECS) if _UNTRUSTED.get() else None)
     except keystore.BootRefused as e:
+        if e.reason == "legacy-db-check-timeout":
+            raise ValueError(_DB_TOO_SLOW) from None
         raise ValueError("the vault key in the backup does not open its own database (%s) — refused"
                          % e.reason) from None
     finally:
@@ -1045,7 +1053,7 @@ _REQUIRED_TABLES = ("users", "hosts", "sessions", "app_settings")
 # cât poate dura verificarea bazei dintr-o arhivă (integritate + interogări); o bază reală de
 # sute de MB trece în secunde
 DB_CHECK_SECS = 180
-_DB_TOO_SLOW = "the database in the backup takes too long to check — refused"
+_DB_TOO_SLOW = "the database in the backup takes too long or too much memory to check — refused"
 _PUB_HEX = re.compile(rb"^[0-9a-f]{64}\n?$")
 _KEYS_MISSING = ("this installation is protected but keys.wtk is missing — every backup and restore "
                  "is refused until the key manifest is back")
@@ -2924,82 +2932,85 @@ _VERIFY_CHECK = contextvars.ContextVar("wt_verify_check", default=None)
 
 def _check_db(path: str):
     """R-M2 restorable check: SQLite integrity AND the gateway's minimal schema (the tables every
-    EverShell database has), opened read-only. → MIN(users.created).
+    EverShell database has, as ordinary tables), opened read-only. → MIN(users.created).
     RC4 (e2e): immutable=1, ca la proba legacyvault — o copie 3.7 făcută cu API-ul de backup SQLite
     (scripts/backup.sh) are antetul în modul WAL, iar o deschidere `mode=ro` obişnuită crea
     webterm.db-wal/-shm în setul din staging, pe care verificarea arborelui îl refuza apoi („unexpected
     file”): restaurarea copiei de dinainte de migrare era imposibilă. Setul e privat (nimeni nu scrie
-    în el) şi un -wal venit din arhivă e refuzat de verificarea arborelui, deci immutable nu ascunde nimic."""
-    con = sqlite3.connect("file:%s?mode=ro&immutable=1" % urllib.parse.quote(path, safe="/"), uri=True)
+    în el) şi un -wal venit din arhivă e refuzat de verificarea arborelui, deci immutable nu ascunde nimic.
+
+    Două regimuri (vezi dbprobe.py): o bază ÎNCĂRCATĂ prin API (`untrusted_upload`) se verifică
+    într-un proces-copil cu memorie plafonată, oprit la `DB_CHECK_SECS`; bazele instalaţiei
+    (snapshot-uri proprii, operaţiile host) se verifică în proces, fără termen propriu — o bază
+    legitimă de câţiva GB trebuie să poată fi salvată şi restaurată."""
+    if _UNTRUSTED.get():
+        return _check_db_child(path)
     check = _VERIFY_CHECK.get()
     stopped = []
-    deadline = time.monotonic() + DB_CHECK_SECS
-
-    # Baza din arhivă e intrare străină: schema ei poate face orice interogare scumpă (o coloană
-    # generată cu o expresie grea făcea din 700 de octeţi încărcaţi ore de calcul, cu lacătul de
-    # restore ţinut). Deci ÎNTOTDEAUNA un termen, nu doar pentru nucleele de set (L4, faza 3: o
-    # depăşire a termenului snapshot-ului se propagă ca atare, nu ca „corupt").
-    def hook():
-        try:
-            if check is not None:
-                check()
-            if time.monotonic() > deadline:
-                raise ValueError(_DB_TOO_SLOW)
-        except BaseException as e:  # noqa: BLE001
-            stopped.append(e)
-            return 1
-        return 0
-    # la fiecare 200 de paşi ai maşinii SQLite, nu la 10000: un rând cu o expresie grea înseamnă
-    # câţiva paşi care durează fiecare zecimi de secundă, deci un pas rar ar sări peste termen
-    con.set_progress_handler(hook, 200)
-    try:
-        try:
-            con.execute("PRAGMA trusted_schema=OFF")
-            r = con.execute("PRAGMA integrity_check").fetchone()[0]
-        except sqlite3.Error:
-            if stopped:
-                raise stopped[0] from None
-            r = None
-        if r != "ok":
-            raise ValueError("the database in the backup is corrupt")
-        try:
-            tables = {row[0]: row[1] for row in
-                      con.execute("SELECT name, sql FROM sqlite_master WHERE type='table'")}
-        except sqlite3.Error:
-            if stopped:
-                raise stopped[0] from None
-            tables = {}
-        missing = [t for t in _REQUIRED_TABLES if t not in tables]
-        if missing:
-            raise ValueError("the database in the backup is not an EverShell database (missing tables: %s) "
-                             "— refused" % ", ".join(missing))
-        # Tabelele pe care le citim trebuie să fie tabele obişnuite: fără tabele virtuale (fts5,
-        # rtree) şi fără coloane generate sau ascunse. Schema gateway-ului nu are niciuna.
-        for t in _REQUIRED_TABLES:
+    hook = None
+    if check is not None:
+        # L4 (faza 3): verificarea de integritate a unui nucleu de set rulează sub termenul
+        # snapshot-ului; o depășire întrerupe SQLite și se propagă ca atare (nu ca „corupt")
+        def hook():
             try:
-                plain = str(tables[t] or "").lstrip().upper().startswith("CREATE TABLE") and all(
-                    row[6] == 0 for row in con.execute('PRAGMA table_xinfo("%s")' % t))
-            except sqlite3.Error:
-                if stopped:
-                    raise stopped[0] from None
-                plain = False
-            if not plain:
-                raise ValueError("the database in the backup is not an EverShell database (table %s is "
-                                 "not an ordinary table) — refused" % t)
-        try:
-            since = con.execute("SELECT MIN(created) FROM users").fetchone()[0]
-        except sqlite3.Error:
-            if stopped:
-                raise stopped[0] from None
-            return None
-        # ajunge în răspunsul JSON: doar un număr finit (un BLOB sau +Inf strica răspunsul DUPĂ ce
-        # restaurarea fusese deja pregătită)
-        if isinstance(since, bool) or not isinstance(since, (int, float)) or since != since \
-                or since in (float("inf"), float("-inf")):
-            return None
-        return since
+                check()
+            except BaseException as e:  # noqa: BLE001
+                stopped.append(e)
+                return 1
+            return 0
+    try:
+        return dbprobe.check(path, hook, 10000)
+    except dbprobe.Refused as e:
+        if stopped:
+            raise stopped[0] from None
+        raise ValueError(_db_refusal(e.reason, e.detail)) from None
+
+
+def _db_refusal(reason: str, detail: str) -> str:
+    if reason == "missing":
+        return ("the database in the backup is not an EverShell database (missing tables: %s) "
+                "— refused" % detail)
+    if reason == "not-ordinary":
+        return ("the database in the backup is not an EverShell database (table %s is not an "
+                "ordinary table) — refused" % detail)
+    return "the database in the backup is corrupt"
+
+
+def _check_db_child(path: str):
+    """`dbprobe.check` într-un proces separat: memoria e plafonată de sistem (RLIMIT_AS, pus de
+    copil la pornire), iar la termen copilul e oprit forţat. `-I`: fără variabile de mediu şi fără
+    directorul curent în calea de import."""
+    try:
+        r = subprocess.run([sys.executable, "-I", dbprobe.__file__, path], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=DB_CHECK_SECS,
+                           close_fds=True)
+    except subprocess.TimeoutExpired:
+        raise ValueError(_DB_TOO_SLOW) from None
+    try:
+        out = json.loads(r.stdout.decode("utf-8")) if r.returncode == 0 else None
+    except ValueError:
+        out = None
+    if not isinstance(out, dict):
+        # copil omorât (memorie) sau ieşire neaşteptată: baza nu se poate verifica în limite
+        raise ValueError(_DB_TOO_SLOW)
+    if not out.get("ok"):
+        raise ValueError(_db_refusal(str(out.get("reason")), str(out.get("detail") or "")[:200]))
+    since = out.get("since")
+    return since if isinstance(since, (int, float)) and not isinstance(since, bool) else None
+
+
+_UNTRUSTED = contextvars.ContextVar("wt_untrusted_db", default=False)
+
+
+@contextmanager
+def untrusted_upload():
+    """Tot ce se verifică în acest context e un fişier ÎNCĂRCAT (rutele API de verify / restore):
+    baza din el se verifică în proces separat, iar proba cheii 3.7 are termen."""
+    tok = _UNTRUSTED.set(True)
+    try:
+        yield
     finally:
-        con.close()
+        _UNTRUSTED.reset(tok)
 
 
 def _envelopes_for(mk: bytes, r: kr.Keyring) -> tuple:
@@ -3156,7 +3167,15 @@ def _publish_dir(td: str, dst: str) -> None:
     try:
         _same_dir(td, dst)
     except ValueError:
-        shutil.rmtree(dst, ignore_errors=True)
+        # `rmtree` nu scoate un symlink; rămas la numele setului, făcea volumul „ambiguu" (fără
+        # backup, fără restore, fără pornire)
+        try:
+            if stat.S_ISDIR(os.lstat(dst).st_mode):
+                shutil.rmtree(dst, ignore_errors=True)
+            else:
+                os.unlink(dst)
+        except OSError:
+            pass
         raise
     finally:
         _TD_PIN.pop(td, None)
@@ -3788,8 +3807,11 @@ def _extract_legacy_strict(raw: bytes, td: str, keep_files: bool = True, require
                 os.makedirs(os.path.join(td, parent), mode=0o700, exist_ok=True)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             with os.fdopen(fd, "wb") as out:
+                # sub bugetul de disc, ca extragerea WTS1: fără `metered`, o arhivă 3.7 (formatul
+                # îl alege cel care încarcă) scria până la 2 GiB oricât de puţin loc rămânea
+                mo = metered(out, "extracting the archive")
                 for b in arc.data():
-                    out.write(b)
+                    mo.write(b)
     except (FileExistsError, NotADirectoryError, IsADirectoryError):
         raise wts.SnapshotError("conflicting-members") from None
     if "webterm.db" not in arc.seen:

@@ -9,6 +9,12 @@ back.
 
 ## [Unreleased]
 
+## [3.12.0] — 2026-12-16 · agent (65)
+
+An independent security check of two areas an earlier review had only read: backup files the
+gateway did not produce, and the agent's file operations on a host with other local users. The
+agent changes, so every host updates its agent; nothing changes in how you use the product.
+
 ### Security
 
 - **A root agent can no longer be steered into other folders by a local user (agent 65).** The
@@ -45,8 +51,11 @@ back.
   the server by hand. Such a member is now refused in a 3.7 archive.
 - **Checking the database inside a backup has a time limit.** A 700-byte upload whose `users`
   table had a computed column kept the server busy for hours and held the restore lock, so no
-  one else could restore. The check now stops after three minutes (a real 280 MB database
-  takes under three seconds) and refuses tables that are virtual or have computed columns.
+  one else could restore, and a variant of it used gigabytes of memory. The database of an
+  uploaded file is now checked in a separate process with a memory ceiling, stopped after
+  three minutes (a real 280 MB database takes under three seconds); tables that are virtual
+  or have computed columns are refused. The installation's own snapshots are checked as
+  before, without a time limit, so a large database can still be backed up and restored.
 - **Restore publishes the folder it verified.** The verified files were then used by path; a
   process able to write into `backups/` could replace the folder after verification and have
   its own database applied at the next start. The folder's identity is now checked when it is
@@ -65,8 +74,12 @@ back.
   number, and file names ending in a line break.
 - **FTPS backups were reported as failed after a successful upload** when the server answered
   the timestamp query for some files and not for others; the listing failed while sorting.
-  Remote retention now orders by the date in the file name, not by the time the server
-  reports, and a listing is capped at 2000 names.
+  Remote retention on SFTP and FTPS now looks only at scheduled copies
+  (`webterm-YYYYMMDD-hhmmss.wtbk`) and orders them by the date in the name, not by the time
+  the server reports; a copy you uploaded by hand to the same folder is neither deleted nor
+  counted. An FTPS listing is capped at 2000 names, ours first.
+- **An upload of a backup file that stalls is dropped** after 60 seconds without data, or one
+  hour in total, so it cannot keep every other verification or restore waiting.
 
 ### Changed
 
