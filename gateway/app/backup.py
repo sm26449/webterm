@@ -41,8 +41,6 @@ import secrets
 import shutil
 import sqlite3
 import stat
-import subprocess
-import sys
 import tarfile
 import tempfile
 import time
@@ -536,8 +534,7 @@ def prove_legacy_secret(db_dir: str, secret: bytes) -> str:
     try:
         # termen doar pentru un fişier încărcat; volumul propriu şi operaţiile host nu au
         return legacyvault.prove_legacy_key(
-            dfd, secret, base_path=db_dir,
-            deadline=(time.monotonic() + DB_CHECK_SECS) if _UNTRUSTED.get() else None)
+            dfd, secret, base_path=db_dir, isolated=DB_CHECK_SECS if _UNTRUSTED.get() else None)
     except keystore.BootRefused as e:
         if e.reason == "legacy-db-check-timeout":
             raise ValueError(_DB_TOO_SLOW) from None
@@ -614,18 +611,13 @@ def verify_stored(name: str, keys=None) -> dict:
             raise ValueError(_WTS_ON_LEGACY)
         hk, _ = _host(keys)
         path = _open_stored_wts(name)
-        with _restore_lock():
-            td = _private_tmpdir()
-            try:
-                with open(os.open(str(path), _FILE_RO), "rb") as f:
-                    # un .wts stocat (programat, copie de siguranţă) nu mai are plafonul fix de 2 GiB:
-                    # bugetul e mărimea lui şi discul liber pe care se extrage
-                    info, _inner = _verify_wts(f, hk, td, max_plaintext=os.fstat(f.fileno()).st_size,
-                                               max_unpacked=max(0, free_bytes(td) - DISK_RESERVE))
-            finally:
-                shutil.rmtree(td, ignore_errors=True)
-        info.pop("_content", None)
-        return info
+        # un `.wts` stocat e autentificat cu cheia hostului (SNK): e snapshot-ul instalaţiei, nu un
+        # fişier încărcat, deci baza lui se verifică fără termenul încărcărilor (poate avea mulţi GB)
+        tok = _UNTRUSTED.set(False)
+        try:
+            return _verify_stored_wts(path, hk)
+        finally:
+            _UNTRUSTED.reset(tok)
     # un `.wtsnap` 3.7 rămas pe un volum protejat rămâne verificabil (§12.10); un volum ambiguu nu (H2)
     volume_kind()
     if "/" in name or "\\" in name or not name.endswith(".wtsnap"):
@@ -634,6 +626,21 @@ def verify_stored(name: str, keys=None) -> dict:
     if not info["has_secret"]:
         raise ValueError("backup without the vault key — a restore would leave the credentials "
                          "undecryptable")
+    return info
+
+
+def _verify_stored_wts(path, hk) -> dict:
+    with _restore_lock():
+        td = _private_tmpdir()
+        try:
+            with open(os.open(str(path), _FILE_RO), "rb") as f:
+                # un .wts stocat (programat, copie de siguranţă) nu mai are plafonul fix de 2 GiB:
+                # bugetul e mărimea lui şi discul liber pe care se extrage
+                info, _inner = _verify_wts(f, hk, td, max_plaintext=os.fstat(f.fileno()).st_size,
+                                           max_unpacked=max(0, free_bytes(td) - DISK_RESERVE))
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+    info.pop("_content", None)
     return info
 
 
@@ -2977,26 +2984,14 @@ def _db_refusal(reason: str, detail: str) -> str:
 
 
 def _check_db_child(path: str):
-    """`dbprobe.check` într-un proces separat: memoria e plafonată de sistem (RLIMIT_AS, pus de
-    copil la pornire), iar la termen copilul e oprit forţat. `-I`: fără variabile de mediu şi fără
-    directorul curent în calea de import."""
+    """`dbprobe.check` într-un proces separat: memoria e plafonată de sistem, iar la termen copilul
+    e oprit forţat."""
     try:
-        r = subprocess.run([sys.executable, "-I", dbprobe.__file__, path], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=DB_CHECK_SECS,
-                           close_fds=True)
-    except subprocess.TimeoutExpired:
+        return dbprobe.check_in_child(path, DB_CHECK_SECS)
+    except dbprobe.ProbeLimit:
         raise ValueError(_DB_TOO_SLOW) from None
-    try:
-        out = json.loads(r.stdout.decode("utf-8")) if r.returncode == 0 else None
-    except ValueError:
-        out = None
-    if not isinstance(out, dict):
-        # copil omorât (memorie) sau ieşire neaşteptată: baza nu se poate verifica în limite
-        raise ValueError(_DB_TOO_SLOW)
-    if not out.get("ok"):
-        raise ValueError(_db_refusal(str(out.get("reason")), str(out.get("detail") or "")[:200]))
-    since = out.get("since")
-    return since if isinstance(since, (int, float)) and not isinstance(since, bool) else None
+    except dbprobe.Refused as e:
+        raise ValueError(_db_refusal(e.reason, e.detail)) from None
 
 
 _UNTRUSTED = contextvars.ContextVar("wt_untrusted_db", default=False)

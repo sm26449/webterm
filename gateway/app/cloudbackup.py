@@ -689,8 +689,10 @@ async def _prune_remote(p: Provider, token: str, folder: str, keep: int) -> None
     """Retenție la distanță: păstrăm cele mai recente `keep` arhive DE-ALE NOASTRE.
     Ștergem doar fișiere `webterm-*.wtbk` — dosarul poate fi al userului, nu al nostru."""
     try:
-        files = [f for f in await _to_thread(p.list_files, token, folder)
-                 if f["name"].startswith("webterm-") and f["name"].endswith(".wtbk")]
+        # ca la sftp/ftps: doar copiile programate, după data din nume (o copie manuală
+        # `webterm-backup-<dată>.wtbk` din acelaşi dosar nici nu se şterge, nici nu ocupă un loc)
+        files = [f for f in await _to_thread(p.list_files, token, folder) if _SCHEDULED_NAME.match(f["name"])]
+        files.sort(key=lambda f: f["name"], reverse=True)
         for f in files[keep:]:
             await _to_thread(p.delete, token, f["id"])
     except CloudError as e:

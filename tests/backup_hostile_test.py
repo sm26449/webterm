@@ -161,6 +161,20 @@ async def ftps_checks():
         check("copiile manuale din acelaşi dosar nu fac retenţia să şteargă copiile programate", fake.deleted == [], str(fake.deleted))
         await cloudbackup._prune_remote_direct("ftps", {}, 2)
         check("…şi nu sunt şterse nici ele: pleacă doar cea mai veche copie programată", fake.deleted == [sched[0]], str(fake.deleted))
+        # aceeaşi regulă la providerii cu OAuth
+
+        class FakeProvider:
+            deleted = []
+
+            def list_files(self, token, folder):
+                return [{"name": n, "id": "id-" + n} for n in manual + sched]
+
+            def delete(self, token, fid):
+                self.deleted.append(fid)
+        prov = FakeProvider()
+        await cloudbackup._prune_remote(prov, "tok", "dosar", 2)
+        check("retenţia la providerii cloud: doar copiile programate, cea mai veche pleacă",
+              prov.deleted == ["id-" + sched[0]], str(prov.deleted))
         foreign = ["zz-%05d.bin" % i for i in range(3000)]
         ours = ["webterm-202612%02d-000000.wtbk" % i for i in range(1, 17)] + ["0a1b.erasures.3.wtj"]
         fake = FakeFTPS(foreign + ours, {})
@@ -286,6 +300,33 @@ def main():
               r[0] == "ValueError" and took < 8, "%s %.1fs" % (str(r)[:120], took))
     finally:
         backup.DB_CHECK_SECS = old
+    # ── şi INVENTARUL valorilor criptate rulează în procesul separat (a doua revizuire: rula în
+    # procesul gateway-ului, pe aceeaşi bază străină)
+    big_json = "[" + ",".join(["{}"] * 12000000) + "]"           # ~36 MB → sute de MB la parsare
+    db = mk_db(os.path.join(ROOT, "json.db"), extra=[("INSERT INTO app_settings VALUES('x', ?)", (big_json,))])
+    del big_json
+    import resource
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    t0 = time.monotonic()
+    r = run(backup.verify_restorable, archive(member("webterm.db", db), member("secret", SECRET)), PW)
+    took = time.monotonic() - t0
+    grew = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) >> 10
+    del db
+    check("JSON uriaş în app_settings: refuzat de procesul separat, fără ca memoria gateway-ului să crească (+%d MiB)" % grew,
+          r[0] == "ValueError" and grew < 200, "%s +%d MiB %.1fs" % (str(r)[:120], grew, took))
+    view = ["CREATE VIEW v AS SELECT 1 AS id, %s AS x_encrypted" % "+".join(["hex(zeroblob(20000000))"] * 16)]
+    try:
+        db = mk_db(os.path.join(ROOT, "fts.db"),
+                   extra=view + ["CREATE VIRTUAL TABLE t USING fts5(x_encrypted, content='v', content_rowid='id')"])
+    except sqlite3.Error:
+        db = None
+    if db is not None:
+        before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        t0 = time.monotonic()
+        r = run(backup.verify_restorable, archive(member("webterm.db", db), member("secret", SECRET)), PW)
+        grew = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) >> 10
+        check("tabelă virtuală peste un view cu expresie grea: refuzată repede, fără memorie în gateway",
+              r[0] == "ValueError" and time.monotonic() - t0 < 10 and grew < 200, "%s +%d MiB" % (str(r)[:120], grew))
     # aceeaşi bază, verificată ca snapshot PROPRIU (în proces), nu are termenul încărcărilor:
     # o bază legitimă mare trebuie să poată fi salvată şi restaurată
     db = mk_db(os.path.join(ROOT, "rows.db"), extra=["CREATE TABLE extra(id INTEGER PRIMARY KEY, v TEXT)"]

@@ -266,6 +266,7 @@ const ro: Lang = {
     'err.files.notFound': "Nu există un asemenea fișier sau dosar.",
     'err.files.noSpace': "Nu mai e spațiu pe host.",
     'err.files.foreignSymlink': "Calea trece printr-o legătură simbolică a altui utilizator de pe host și duce în afara folderelor lui. Deschideți folderul real și încercați din nou.",
+    'err.files.sharedDirSymlink': "Calea trece printr-o legătură simbolică aflată într-un folder în care pot scrie și alți utilizatori, deci nu este urmată. Deschideți folderul real și încercați din nou.",
     'err.files.hardLinks': "Fișierul are și alte legături (hard link), deci modificarea de aici le-ar schimba și pe acelea. Refuzat.",
     'err.files.isDirectory': "Calea aceea e un dosar, nu un fișier.",
     'err.files.notDirectory': "Calea aceea nu e un dosar.",

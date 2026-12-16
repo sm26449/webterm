@@ -25,9 +25,11 @@ agent changes, so every host updates its agent; nothing changes in how you use t
   and text chosen by the local user saved by the editor into a file of root. Upload, save,
   rename, delete, chmod and new folder now resolve the parent folder step by step and act
   relative to it, so a later swap changes nothing. A link that belongs to another user is
-  followed only into that user's own folders; otherwise the operation is refused with a
-  message that says so. Links of root and of the agent's own user work as before, and so does
-  a deploy layout such as `current -> releases/5` owned by a service user. Reading (listing,
+  followed only into folders that user owns; otherwise the operation is refused with a
+  message that says so. Links of root and of the agent's own user work as before, unless they
+  sit in a folder that other users can write to. A deploy layout such as
+  `current -> releases/5` owned by a service user keeps working, and folders a root agent
+  creates through such a link now belong to that user. Reading (listing,
   download, preview) is unchanged. It needs three things at once (agent as root, a hostile
   local user, an operator working in that user's folder), so hosts where every local user is
   trusted were not exposed in practice.
@@ -83,9 +85,10 @@ agent changes, so every host updates its agent; nothing changes in how you use t
 
 ### Changed
 
-- A newly uploaded file gets `0644` minus the agent's umask (it was always `0644`).
-- As root, an operation through another user's symbolic link that leads outside that user's
-  folders is refused: open the real folder instead.
+- As root, an operation through another user's symbolic link that lands in a folder that
+  user does not own is refused: open the real folder instead. The same for a link kept in a
+  folder that other users can write to.
+- A newly uploaded file is at most `0644`, less the agent's umask.
 
 ## [3.11.2] — 2026-12-15 · agent (64)
 

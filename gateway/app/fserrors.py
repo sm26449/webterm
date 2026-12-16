@@ -25,6 +25,7 @@ _FILE_ERROR_CODES = (
     ("host offline", "host.offline"),
     # agent v65: refuzurile noi ale operaţiilor care modifică (înaintea potrivirilor generale)
     ("symbolic link owned by another user", "files.foreignSymlink"),
+    ("folder that other users can write", "files.sharedDirSymlink"),
     ("other hard links", "files.hardLinks"),
     ("belongs to another user", "files.permissionDenied"),
     ("would block", "files.notRegular"),

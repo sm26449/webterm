@@ -58,8 +58,9 @@ async def main():
           oct(stat.S_IMODE(st.st_mode)))
     names = subprocess.run(["tar", "-tzf", tmp], stdout=subprocess.PIPE).stdout.decode().split()
     check("arhiva conţine folderul cerut", "private/server.key" in names, str(names))
-    check("umask-ul e în comandă, înaintea lui tar, într-un `sh -c` (shell-ul de login poate să nu aibă umask)",
-          fake.cmds and fake.cmds[0].startswith("sh -c ") and "umask 077; exec tar " in fake.cmds[0], str(fake.cmds))
+    check("fişierul e făcut 0600 înainte ca tar să scrie în el, fără shell imbricat",
+          fake.cmds and fake.cmds[0].startswith("touch ") and "; chmod 600 " in fake.cmds[0]
+          and "; tar -C " in fake.cmds[0] and "sh -c" not in fake.cmds[0], str(fake.cmds))
     # cu `~` în cale: $HOME se expandează în shell-ul interior
     home = tempfile.mkdtemp()
     os.mkdir(os.path.join(home, "proiect"))

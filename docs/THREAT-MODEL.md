@@ -130,11 +130,12 @@ See [design/ARCHITECTURE.md](design/ARCHITECTURE.md) for the agent's resilience
    the parent folder through descriptors, and follow another user's symbolic link only into
    that user's own folders. Before that, a local user could swap one of his folders for a link
    between two clicks of the operator and have the root agent delete or overwrite elsewhere.
-   Inside a folder a user owns, that user decides which name leads where: he can rename any
-   entry, a root-owned subfolder included. So an operator who works as root *inside another
-   user's folder* can still be led to another entry of that same folder (for example a
-   root-owned subfolder kept in that user's home), with or without a link. The agent cannot
-   tell that apart from a legitimate rename; keep root's own data out of other users' folders.
+   After such a link the operation must land in a folder that user owns; a root-owned
+   subfolder inside his folder is refused through his link, and folders a root agent creates
+   there become his. A link in a folder that other users can write to (not sticky) is not
+   followed either. What the agent cannot prevent: inside a folder a user owns, that user can
+   rename the entries, so an operator working as root *directly* in that folder can be led
+   from one entry to a sibling of it. Keep root's own data out of other users' folders.
    What stays as it is, on purpose: *reading* (listing, download, preview) follows links, since
    the content goes to the operator, who holds those rights anyway; commands the operator types
    or runs (`tar`, `git`, scripts) behave as they do in any root shell, so the Git panel's

@@ -268,6 +268,7 @@ const en: Lang = {
     'err.files.notFound': "No such file or folder.",
     'err.files.noSpace': "No space left on the host.",
     'err.files.foreignSymlink': "This path goes through a symbolic link that belongs to another user on the host and leads outside that user's folders. Open the real folder and try again.",
+    'err.files.sharedDirSymlink': "This path goes through a symbolic link that sits in a folder other users can write to, so it is not followed. Open the real folder and try again.",
     'err.files.hardLinks': "The file has other hard links, so changing it here would change those too. Refused.",
     'err.files.isDirectory': "That path is a folder, not a file.",
     'err.files.notDirectory': "That path is not a folder.",

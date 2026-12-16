@@ -2365,6 +2365,8 @@ _PROC_FD = os.path.isdir("/proc/self/fd")
 _SYMLINK_HOPS = 40
 _FOREIGN_LINK = ("the path goes through a symbolic link owned by another user and leaves that "
                  "user's folders (not followed)")
+_SHARED_DIR_LINK = ("the path goes through a symbolic link in a folder that other users can "
+                    "write to (not followed)")
 # temp-ul de upload al gateway-ului: `<ţintă>.wtpart.<16–64 hex>`
 UPLOAD_TEMP_RE = re.compile(r"\.wtpart\.[0-9a-f]{16,64}\Z")
 
@@ -2383,31 +2385,92 @@ def _read_link_at(dfd, comp):
     """(stat, ţintă) ale symlink-ului `comp` din directorul `dfd`, citite de pe ACELAŞI obiect.
     `lstat` urmat de `readlink` pe nume sunt două rezolvări: cine poate redenumi în acel director
     schimba link-ul între ele (proprietarul citit de la un link de încredere, ţinta de la al lui).
-    Cu O_PATH deschidem link-ul o dată şi luăm ambele de pe descriptor. Fără O_PATH: citim de două
-    ori şi cerem acelaşi inode şi aceeaşi schimbare (ctime), altfel refuzăm.
+    Cu O_PATH deschidem link-ul o dată şi luăm ambele de pe descriptor. Unde asta nu merge (alt
+    sistem, nucleu dinainte de 3.6): citim de două ori şi cerem acelaşi inode, acelaşi proprietar
+    şi aceeaşi schimbare (ctime), altfel refuzăm.
     Ridică OSError(ENOTDIR) dacă nu e symlink."""
     o_path = getattr(os, "O_PATH", 0)
     if o_path:
-        lfd = os.open(comp, o_path | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=dfd)
+        lfd = -1
         try:
-            st = os.fstat(lfd)
-            if not stat.S_ISLNK(st.st_mode):
-                raise OSError(errno.ENOTDIR, "not a directory")
-            return st, os.readlink("", dir_fd=lfd)
-        finally:
-            os.close(lfd)
+            lfd = os.open(comp, o_path | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=dfd)
+        except OSError as e:
+            if e.errno != errno.ELOOP:          # nucleu care ignoră O_PATH: open pe link dă ELOOP
+                raise
+        if lfd >= 0:
+            try:
+                try:
+                    st = os.fstat(lfd)
+                except OSError:
+                    st = None                   # nuclee 2.6.39–3.5: fstat pe O_PATH dă EBADF
+                if st is not None:
+                    if not stat.S_ISLNK(st.st_mode):
+                        raise OSError(errno.ENOTDIR, "not a directory")
+                    try:
+                        return st, os.readlink("", dir_fd=lfd)
+                    except OSError as e:
+                        if e.errno not in (errno.ENOENT, errno.EINVAL, errno.EBADF):
+                            raise
+            finally:
+                os.close(lfd)
     st = os.lstat(comp, dir_fd=dfd)
     if not stat.S_ISLNK(st.st_mode):
         raise OSError(errno.ENOTDIR, "not a directory")
     target = os.readlink(comp, dir_fd=dfd)
     st2 = os.lstat(comp, dir_fd=dfd)
-    if (st.st_dev, st.st_ino, st.st_ctime) != (st2.st_dev, st2.st_ino, st2.st_ctime):
+    if ((st.st_dev, st.st_ino, st.st_uid, st.st_ctime_ns)
+            != (st2.st_dev, st2.st_ino, st2.st_uid, st2.st_ctime_ns)):
         raise OSError(errno.EACCES, _FOREIGN_LINK)
     return st, target
 
 
+def _others_can_rename_in(dst):
+    """Pot şi ALŢI utilizatori decât proprietarul să mute intrări în directorul cu stat-ul `dst`?
+    Sticky (ca /tmp): nu, acolo doar proprietarul unei intrări o mută. Scriibil de oricine: da.
+    Scriibil de grup: da, dacă grupul are şi alţi membri decât proprietarul. Grupul privat al
+    utilizatorului (umask 002 pe Debian/Ubuntu/RHEL face directoarele 0775 cu el) nu se pune."""
+    if dst.st_mode & stat.S_ISVTX:
+        return False
+    if dst.st_mode & 0o002:
+        return True
+    if not dst.st_mode & 0o020:
+        return False
+    try:
+        import grp
+        owner = pwd.getpwuid(dst.st_uid)
+        members = [m for m in grp.getgrgid(dst.st_gid).gr_mem if m != owner.pw_name]
+        return owner.pw_gid != dst.st_gid or bool(members)
+    except (KeyError, ImportError, OSError):
+        return True                             # nu ştim cine e în grup → mai strict
+
+
+def _give_new_dir(dfd, comp, uid, me):
+    """Directorul abia creat de agentul ROOT într-un director al lui `uid` trece la `uid` (cu grupul
+    părintelui). Fără asta, următorul nivel al unui `mkdir -p` sau încărcarea în folderul nou ar fi
+    refuzate (directorul ar fi al lui root, nu al lui U).
+    Numele poate fi schimbat de U între `mkdir` şi deschidere, deci schimbăm proprietarul doar pe
+    descriptor şi doar dacă e un director GOL al agentului: un director gol al lui root, aflat în
+    directorul lui, U îl poate oricum şterge şi reface ca al lui — nu câştigă nimic."""
+    if me != 0:
+        return                                  # un agent neprivilegiat nu poate da fişiere altcuiva
+    try:
+        cfd = os.open(comp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+                      dir_fd=dfd)
+    except OSError:
+        return
+    try:
+        st = os.fstat(cfd)
+        if st.st_uid == me and not os.listdir(cfd):
+            os.fchown(cfd, uid, os.fstat(dfd).st_gid)
+    except OSError:
+        pass
+    finally:
+        os.close(cfd)
+
+
 def _pin_parent(path, create=False):
-    """Părintele lui `path` (cale absolută), rezolvat prin descriptori. → (fd, nume final).
+    """Părintele lui `path` (cale absolută), rezolvat prin descriptori. → (fd, nume final, U), unde
+    U e utilizatorul care controlează un link de pe drum (None dacă nu e niciunul).
     `create`: componentele care lipsesc se creează (0755), pentru `fs_mkdir` cu `parents`.
     Ridică OSError; EACCES cu `_FOREIGN_LINK` când drumul trece printr-un link străin.
 
@@ -2417,10 +2480,12 @@ def _pin_parent(path, create=False):
     într-un director de încredere e urmat fără condiţii, dacă directorul nu e deschis la scriere
     altora (sau e sticky, ca /tmp, unde doar proprietarul îşi mută intrările).
 
-    După un link controlat de un utilizator U, operaţia e admisă doar pe „teritoriul" lui U: am
-    ajuns într-un director al lui U şi de acolo doar am coborât. Sub un director al lui, U poate
-    oricum redenumi şi înlocui orice intrare, deci link-ul nu-i dă nimic în plus; un `..` sau o
-    ţintă absolută ne scot de pe teritoriu până reintrăm într-un director al lui U."""
+    După un link controlat de un utilizator U, operaţia e admisă doar într-un director AL lui U
+    (`anchored` = directorul în care suntem acum e al lui U). Un subdirector al lui root aflat
+    într-un director al lui U NU se admite: U nu-l poate muta în alt loc (nucleul refuză mutarea
+    unui director străin sub alt părinte), deci prin link ar ajunge unde prin redenumire nu poate.
+    Ca încărcarea unui folder printr-un asemenea link să meargă (`current -> releases/5` al unui
+    utilizator de serviciu), directoarele pe care agentul root le CREEAZĂ acolo trec la U."""
     parts = [c for c in path.split("/") if c and c != "."]
     if not parts or parts[-1] == "..":
         raise OSError(errno.EINVAL, "refusing to operate on this path")
@@ -2439,7 +2504,7 @@ def _pin_parent(path, create=False):
                 nfd = os.open(comp, _DIR_FLAGS, dir_fd=fd)
             except OSError as e:
                 if e.errno == errno.ENOENT and create and made < 64:
-                    # crearea e deja o modificare: după un link străin, doar pe teritoriul lui
+                    # crearea e deja o modificare: după un link străin, doar într-un director al lui U
                     if foreign is not None and not anchored:
                         raise OSError(errno.EACCES, _FOREIGN_LINK)
                     made += 1
@@ -2447,6 +2512,9 @@ def _pin_parent(path, create=False):
                         os.mkdir(comp, 0o755, dir_fd=fd)
                     except FileExistsError:
                         pass
+                    else:
+                        if foreign is not None:
+                            _give_new_dir(fd, comp, foreign, me)
                     todo.append(comp)
                     continue
                 if e.errno not in (errno.ENOTDIR, errno.ELOOP):
@@ -2461,10 +2529,10 @@ def _pin_parent(path, create=False):
                     who = st.st_uid
                 elif dst.st_uid not in trusted:
                     who = dst.st_uid
-                elif (dst.st_mode & 0o022) and not (dst.st_mode & stat.S_ISVTX):
+                elif _others_can_rename_in(dst):
                     # director de încredere, dar în care şi alţii pot muta intrări: nu ştim cine
                     # a pus link-ul aici
-                    raise OSError(errno.EACCES, _FOREIGN_LINK)
+                    raise OSError(errno.EACCES, _SHARED_DIR_LINK)
                 if who is not None:
                     if foreign is not None and foreign != who:
                         raise OSError(errno.EACCES, _FOREIGN_LINK)
@@ -2475,20 +2543,17 @@ def _pin_parent(path, create=False):
                     fd = os.open("/", _DIR_FLAGS)
                     anchored = False
                 elif foreign is not None:
-                    # ţintă relativă: pornim din directorul link-ului; e teritoriu doar dacă e al lui U
-                    anchored = anchored or dst.st_uid == foreign
+                    # ţintă relativă: pornim din directorul link-ului
+                    anchored = dst.st_uid == foreign
                 todo.extend(reversed([c for c in target.split("/") if c and c != "."]))
                 continue
             os.close(fd)
             fd = nfd
             if foreign is not None:
-                if comp == "..":
-                    anchored = False
-                elif not anchored and os.fstat(fd).st_uid == foreign:
-                    anchored = True
+                anchored = comp != ".." and os.fstat(fd).st_uid == foreign
         if foreign is not None and not anchored:
             raise OSError(errno.EACCES, _FOREIGN_LINK)
-        return fd, name
+        return fd, name, foreign
     except BaseException:
         if fd >= 0:
             os.close(fd)
@@ -2501,7 +2566,7 @@ class _Pinned(object):
     calea-text, după aceeaşi validare a drumului (apărare parţială: fără fixare)."""
 
     def __init__(self, path, create=False):
-        self.fd, self.name = _pin_parent(path, create)
+        self.fd, self.name, self.foreign = _pin_parent(path, create)
         self.path = ("/proc/self/fd/%d/%s" % (self.fd, self.name)) if _PROC_FD else path
 
     def close(self):
@@ -4220,6 +4285,11 @@ class Agent:
                         except FileExistsError:
                             if not (parents and os.path.isdir(pin.path)):
                                 raise
+                        else:
+                            if pin.foreign is not None:
+                                # într-un director al altui utilizator, ajuns prin link-ul lui:
+                                # folderul nou trece la el (vezi _give_new_dir)
+                                _give_new_dir(pin.fd, pin.name, pin.foreign, os.geteuid())
                     ok(path=path)
                 except OSError as e:
                     err("fs_error", "%s: %s" % (path, e.strerror or e))

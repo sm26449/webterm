@@ -387,6 +387,22 @@ if ROOT:
     r1, r2 = upload(L + "/current/a/b/f.txt", b"date")
     check("…şi încărcarea în folderul abia creat (al lui root, sub folderul lui) merge",
           r1.get("ok") and r2.get("ok") and os.path.isfile(L + "/releases/5/a/b/f.txt"), (r1, r2))
+    st_a, st_b = os.lstat(L + "/releases/5/a"), os.lstat(L + "/releases/5/a/b")
+    check("…folderele create acolo de agentul root sunt ale utilizatorului, nu ale lui root",
+          st_a.st_uid == NOBODY and st_b.st_uid == NOBODY, "%d %d" % (st_a.st_uid, st_b.st_uid))
+    # un subfolder AL LUI ROOT în folderul celuilalt utilizator: prin link-ul lui nu se ajunge acolo
+    # (prin redenumire nu-l poate muta sub alt părinte, deci link-ul i-ar da ceva în plus)
+    os.makedirs(L + "/backups/deep")
+    with open(L + "/backups/deep/shadow.bak", "w") as f:
+        f.write("al lui root\n")
+    as_other(lambda: os.symlink(L + "/backups/deep", L + "/site"))
+    r = op({"op": "fs_delete", "path": L + "/site/shadow.bak"})
+    check("subfolder al lui root în folderul altui utilizator, prin link-ul acestuia: refuzat",
+          r.get("ok") is False and os.path.exists(L + "/backups/deep/shadow.bak"), r)
+    r = op({"op": "fs_mkdir", "path": L + "/site/nou/x", "parents": True})
+    check("…nici mkdir -p acolo", r.get("ok") is False and not os.path.exists(L + "/backups/deep/nou"), r)
+    r = op({"op": "fs_delete", "path": L + "/backups/deep/shadow.bak"})
+    check("…dar direct, fără link, operatorul root îşi şterge fişierul", r.get("ok"), r)
     r = op({"op": "fs_delete", "path": L + "/current/a", "recursive": True})
     check("…şi ştergerea recursivă de acolo", r.get("ok") and not os.path.exists(L + "/releases/5/a"), r)
 
@@ -403,6 +419,8 @@ if ROOT:
     r = op({"op": "fs_delete", "path": openD + "/sys/tinta"})
     check("link al lui root într-un director scriibil de oricine, fără sticky: refuzat",
           r.get("ok") is False and os.path.exists(etc + "/tinta"), r)
+    r = op({"op": "fs_delete", "path": openD + "/sys/tinta"})
+    check("…cu un mesaj care spune de ce (folder scriibil de alţii)", "other users can write" in r.get("msg", ""), r)
     os.chmod(openD, 0o1777)
     r = op({"op": "fs_mkdir", "path": openD + "/sys/facut-de-agent"})
     check("acelaşi link într-un director sticky (ca /tmp): urmat", r.get("ok") and os.path.isdir(etc + "/facut-de-agent"), r)
@@ -443,6 +461,25 @@ if ROOT:
     os.waitpid(pid, 0)
     check("cursă reală pe un link de încredere (%d încercări): fişierul lui root nu e şters niciodată" % tries,
           lost == 0 and tries > 200, "pierdut de %d ori din %d" % (lost, tries))
+
+# folder propriu scriibil de grupul PRIVAT al utilizatorului (umask 002: 0775): link-urile proprii merg
+import grp  # noqa: E402
+import pwd  # noqa: E402
+me_pw = pwd.getpwuid(os.getuid())
+alone = [m for m in grp.getgrgid(me_pw.pw_gid).gr_mem if m != me_pw.pw_name] == []
+gdir = os.path.join(base, "grup")
+os.makedirs(os.path.join(gdir, "releases", "5"))
+os.chown(gdir, os.getuid(), me_pw.pw_gid)
+os.chmod(gdir, 0o2775)
+os.symlink("releases/5", os.path.join(gdir, "current"))
+r = op({"op": "fs_mkdir", "path": os.path.join(gdir, "current", "conf")})
+if alone:
+    check("link propriu într-un folder 2775 al grupului privat: urmat", r.get("ok"), r)
+else:
+    check("link propriu într-un folder scriibil de un grup cu alţi membri: refuzat", r.get("ok") is False, r)
+os.chmod(gdir, 0o777)
+r = op({"op": "fs_mkdir", "path": os.path.join(gdir, "current", "conf2")})
+check("acelaşi link într-un folder scriibil de oricine, fără sticky: refuzat", r.get("ok") is False, r)
 
 # ═════════════ 7. niciun descriptor rămas deschis ═════════════
 before = fds()

@@ -6428,10 +6428,12 @@ async def fs_archive_prepare(host_id: int, path: str) -> str:
 
     # `umask 077`: arhiva stă lângă ţintă cât durează descărcarea. Cu umask-ul obişnuit ieşea 0644,
     # deci un utilizator local care putea lista părintele citea din ea fişiere pe care direct nu le
-    # putea citi (un director 0700 arhivat de un agent root). Prin `sh -c`: comanda agentului
-    # rulează în shell-ul de login al utilizatorului, iar unele (nushell, xonsh) nu au `umask`.
-    cmd = "sh -c %s" % shlex.quote(
-        "umask 077; exec tar -C %s -czf %s -- %s" % (shq(parent), shq(tmp), shlex.quote(name)))
+    # putea citi (un director 0700 arhivat de un agent root). Fişierul se creează gol şi se face
+    # 0600 ÎNAINTE ca tar să scrie în el (tar îl goleşte, nu-i schimbă modul). Fără `umask` şi
+    # fără `sh -c`: comanda rulează în shell-ul de login al utilizatorului, iar unele (nushell,
+    # xonsh) nu au `umask` şi nu înţeleg ghilimelele imbricate; `a; b; c` merge în toate.
+    cmd = "touch %s; chmod 600 %s; tar -C %s -czf %s -- %s" % (
+        shq(tmp), shq(tmp), shq(parent), shq(tmp), shlex.quote(name))
     resp = await conn.run_command(cmd, cmd_timeout=280)
     if not resp.get("ok"):
         raise FileError(resp.get("msg") or "archive failed")

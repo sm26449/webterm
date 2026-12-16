@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gateway"))
 
 from cryptography.fernet import Fernet, InvalidToken  # noqa: E402
 
-from app import admin, backup, bootkeys, config, legacyvault, core, keys, security, syshealth  # noqa: E402
+from app import admin, backup, bootkeys, config, legacyvault, core, dbprobe, keys, security, syshealth  # noqa: E402
 
 ok = 0
 total = 0
@@ -686,12 +686,12 @@ def test_h4_inventory():
     d, secret = legacy_volume("h4-cap")
     _fill(d, [fernet(secret).encrypt(b"t").decode() for _ in range(6)])
     kf, _ = key_file("h4-cap")
-    saved = legacyvault._MAX_VAULT_VALUES
-    legacyvault._MAX_VAULT_VALUES = 5
+    saved = dbprobe._MAX_VAULT_VALUES
+    dbprobe._MAX_VAULT_VALUES = 5
     try:
         e = refusal({"WEBTERM_MASTER_KEY_FILE": kf})
     finally:
-        legacyvault._MAX_VAULT_VALUES = saved
+        dbprobe._MAX_VAULT_VALUES = saved
     check("inventar peste plafon → legacy-db-inventory-too-large", e is not None
           and e.reason == "legacy-db-inventory-too-large", e)
 

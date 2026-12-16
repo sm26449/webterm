@@ -10,31 +10,22 @@ re-exports it.
 INV-14 (docs/design/INVARIANTS.md): a foreign 32-byte file never becomes FK_legacy.
 """
 import base64
-import json
 import os
-import re
 import sqlite3
-import time
 import stat
 import urllib.parse
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from . import config, keys
+from . import config, dbprobe, keys
 
 DB_NAME = "webterm.db"
-# 3.8 (ENCRYPTION-AT-REST.md §12.2): prefixul numeşte cheia valorii (security le re-exportă)
-FK_PREFIX = "FK:"
-FK_LEGACY_PREFIX = "FKL:"
-# Un token Fernet: versiunea 0x80 → base64 url-safe începe cu „gA”; minim ~100 de caractere.
-_FERNET_RE = re.compile(r"^gA[A-Za-z0-9_-]{60,}={0,2}$")
-# H4: INVENTARUL e complet (fiecare rând al fiecărei coloane `*_encrypted` şi al app_settings,
-# citit în flux, fără LIMIT înaintea clasificării); doar DECRIPTAREA are buget. Plafonul
-# inventarului e un refuz explicit, niciodată „no-ciphertext”.
-_DECRYPT_BUDGET = 256         # valori încercate cel mult (regula „măcar una se decriptează”)
-_FIRST_PER_SOURCE = 4         # primele valori ale fiecărei surse intră în buget înaintea restului
-_MAX_VAULT_VALUES = 500_000   # valori de seif clasificate; peste → refuz legacy-db-inventory-too-large
-_JSON_DEPTH = 16
+# Constantele, clasificarea şi inventarul stau în dbprobe.py (doar biblioteca standard), ca
+# inventarul unei baze ÎNCĂRCATE să poată rula într-un proces separat; aici rămân numele lor.
+from .dbprobe import (FK_PREFIX, FK_LEGACY_PREFIX, _FERNET_RE, _DECRYPT_BUDGET,  # noqa: E402,F401
+                      _FIRST_PER_SOURCE, _MAX_VAULT_VALUES, _JSON_DEPTH, _Unclassifiable,
+                      VaultInventory, _vault_value, _classify_column, _walk_json,
+                      _classify_setting_str, _classify_setting, legacy_inventory, legacy_candidates)
 
 # ── item 3: FK_legacy proven on the database ────────────────────────────────
 
@@ -44,160 +35,12 @@ def _db_uri(dir_fd, base_path=None) -> str:
     # care l-a inventariat lock-ul. immutable=1: SQLite nu creează -wal/-shm şi nu ia lock-uri,
     # deci proba nu scrie nimic în volum (garanţia „refuz = nimic schimbat”). Fiindcă immutable
     # ignoră WAL-ul, un WAL nevid e refuzat ÎNAINTE de citire (H4).
+    return "file:%s?mode=ro&immutable=1" % urllib.parse.quote(_db_path(dir_fd, base_path), safe="/")
+
+
+def _db_path(dir_fd, base_path=None) -> str:
     base = "/proc/self/fd/%d" % dir_fd
-    path = os.path.join(base if os.path.isdir(base) else str(base_path or config.DATA_DIR), DB_NAME)
-    return "file:%s?mode=ro&immutable=1" % urllib.parse.quote(path, safe="/")
-
-
-class _Unclassifiable(Exception):
-    def __init__(self, reason, where):
-        super().__init__(where)
-        self.reason = reason
-        self.where = where
-
-
-class VaultInventory:
-    """H4: what the 3.7 schema can hold encrypted, classified exhaustively. `count` = every
-    vault-shaped value seen; `candidates` = the decryption budget (first values of each source
-    first, then the rest in order). A `FK:` value anywhere, an unclassifiable value or an
-    inventory over the cap raise _Unclassifiable while scanning."""
-
-    def __init__(self):
-        self.count = 0
-        self.candidates = []
-        self._rest = []
-        self._per_source = {}
-
-    def add(self, v, where):
-        self.count += 1
-        if self.count > _MAX_VAULT_VALUES:
-            raise _Unclassifiable("legacy-db-inventory-too-large", "more than %d encrypted values"
-                                  % _MAX_VAULT_VALUES)
-        n = self._per_source.get(where, 0)
-        self._per_source[where] = n + 1
-        if n < _FIRST_PER_SOURCE:
-            if len(self.candidates) < _DECRYPT_BUDGET:
-                self.candidates.append(v)
-        elif len(self.candidates) + len(self._rest) < _DECRYPT_BUDGET:
-            self._rest.append(v)
-
-    def budget(self):
-        return (self.candidates + self._rest)[:_DECRYPT_BUDGET]
-
-
-def _vault_value(v: str):
-    """Classify one string: "fk" (3.8 FK: prefix), "candidate" (a Fernet token, optionally with
-    the FKL: prefix), "bad" (vault-shaped but not a token: a broken FKL: value or a damaged
-    token), or None (not a vault value: a placeholder, plain text)."""
-    if v.startswith(FK_PREFIX):
-        return "fk"
-    if v.startswith(FK_LEGACY_PREFIX):
-        return "candidate" if _FERNET_RE.match(v[len(FK_LEGACY_PREFIX):]) else "bad"
-    if _FERNET_RE.match(v):
-        return "candidate"
-    return None
-
-
-def _classify_column(inv, v, where):
-    if v is None or v == "":
-        return
-    if not isinstance(v, str):
-        # 3.7 scrie doar text în coloanele *_encrypted: un BLOB/număr nu se poate clasifica
-        raise _Unclassifiable("legacy-db-unclassifiable", where)
-    kind = _vault_value(v)
-    if kind == "fk":
-        raise _Unclassifiable("legacy-db-has-protected-values", where)
-    if kind == "candidate":
-        inv.add(v, where)
-    elif kind == "bad" or v.startswith("gA"):
-        # „arată” a token (prefixul versiunii Fernet) dar nu e unul întreg: nu ştim ce e → refuz
-        raise _Unclassifiable("legacy-db-unclassifiable", where)
-    # altfel: placeholder / text fără formă de seif — nu dovedeşte şi nu infirmă cheia
-
-
-def _walk_json(inv, doc, where, depth=0):
-    if depth > _JSON_DEPTH:
-        raise _Unclassifiable("legacy-db-unclassifiable", where)
-    if isinstance(doc, dict):
-        items = doc.values()
-    elif isinstance(doc, list):
-        items = doc
-    else:
-        items = (doc,)
-    for x in items:
-        if isinstance(x, (dict, list)):
-            _walk_json(inv, x, where, depth + 1)
-        elif isinstance(x, str):
-            _classify_setting_str(inv, x, where)
-
-
-def _classify_setting_str(inv, v, where):
-    kind = _vault_value(v.strip())
-    if kind == "fk":
-        raise _Unclassifiable("legacy-db-has-protected-values", where)
-    if kind == "bad":
-        raise _Unclassifiable("legacy-db-unclassifiable", where)
-    if kind == "candidate":
-        inv.add(v.strip(), where)
-
-
-def _classify_setting(inv, key, value):
-    where = "app_settings[%s]" % str(key)[:64]
-    if value is None or value == "":
-        return
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        b = bytes(value)
-        if b"gA" in b or FK_PREFIX.encode() in b:
-            raise _Unclassifiable("legacy-db-unclassifiable", where)
-        return
-    if not isinstance(value, str):
-        return                                  # număr: nu e valoare de seif
-    v = value.strip()
-    if v[:1] in ("{", "["):
-        try:
-            doc = json.loads(v)
-        except RecursionError:
-            # imbricare absurdă: nu o putem parcurge, deci nu putem spune că nu ascunde o valoare
-            raise _Unclassifiable("legacy-db-unclassifiable", where) from None
-        except ValueError:
-            doc = None
-        if doc is None and v not in ("null",):
-            # nu se parsează, dar poate ascunde un token / un FK: → nu-l putem clasifica
-            if "gA" in v or FK_PREFIX in v:
-                raise _Unclassifiable("legacy-db-unclassifiable", where)
-            return
-        _walk_json(inv, doc, where)
-        return
-    _classify_setting_str(inv, v, where)
-
-
-def legacy_inventory(con) -> VaultInventory:
-    """H4: every encrypted value the 3.7 schema can hold, without knowing the schema version:
-    each `*_encrypted` column of each table (every non-empty row, streamed) and every
-    app_settings value that is, or holds as JSON at any depth, a Fernet token (SMTP password,
-    cloud credentials, the agents' CA key). Raises _Unclassifiable (see VaultInventory)."""
-    inv = VaultInventory()
-    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-    for t in tables:
-        qt = '"%s"' % t.replace('"', '""')
-        cols = [r[1] for r in con.execute("PRAGMA table_info(%s)" % qt)]
-        for c in cols:
-            if not str(c).endswith("_encrypted"):
-                continue
-            qc = '"%s"' % str(c).replace('"', '""')
-            where = "%s.%s" % (t, c)
-            # fără LIMIT: cursorul curge rând cu rând, clasificarea vede tot
-            for (v,) in con.execute("SELECT %s FROM %s WHERE %s IS NOT NULL" % (qc, qt, qc)):
-                _classify_column(inv, v, where)
-    if "app_settings" in tables:
-        for k, v in con.execute("SELECT key, value FROM app_settings"):
-            _classify_setting(inv, k, v)
-    return inv
-
-
-def legacy_candidates(con) -> list:
-    """The decryption budget of legacy_inventory (kept for callers and tests)."""
-    return legacy_inventory(con).budget()
+    return os.path.join(base if os.path.isdir(base) else str(base_path or config.DATA_DIR), DB_NAME)
 
 
 def _side_file_pending(dir_fd, name) -> bool:
@@ -210,7 +53,7 @@ def _side_file_pending(dir_fd, name) -> bool:
 
 
 def prove_legacy_key(dir_fd, secret: bytes, kind: str = keys.KIND_INVALID_KEY, base_path=None,
-                     deadline=None) -> str:
+                     isolated=None) -> str:
     """§12.9 checklist item 3 + 9, H4. Before `secret` becomes FK_legacy:
       - a non-empty `webterm.db-wal` (or a hot `-journal`) → refuse (`legacy-db-wal-pending`)
         BEFORE any read: the probe reads the file only (immutable, writes nothing), so values
@@ -237,33 +80,38 @@ def prove_legacy_key(dir_fd, secret: bytes, kind: str = keys.KIND_INVALID_KEY, b
     for side in ("-wal", "-journal"):
         if _side_file_pending(dir_fd, DB_NAME + side):
             raise keys.BootRefused("legacy-db-wal-pending", DB_NAME + side, kind)
-    try:
-        con = sqlite3.connect(_db_uri(dir_fd, base_path), uri=True, timeout=2)
-        late = []
-        if deadline is not None:
-            # `deadline` (time.monotonic) îl dă doar verificarea unei ARHIVE: schema ei e intrare
-            # străină şi poate face inventarul oricât de scump. Volumul propriu, la pornire, nu
-            # are termen (o bază mare şi legitimă trebuie să poată porni).
-            def hook():
-                if time.monotonic() > deadline:
-                    late.append(1)
-                    return 1
-                return 0
-            con.set_progress_handler(hook, 200)
+    if isolated is not None:
+        # `isolated` (secunde) îl dă doar verificarea unui fişier ÎNCĂRCAT: baza lui e intrare
+        # străină, iar inventarul (interogări pe schema ei, JSON din app_settings) poate fi făcut
+        # oricât de scump în timp şi memorie. Rulează deci în proces separat, cu memorie plafonată,
+        # oprit la termen (dbprobe.py); cheia NU ajunge acolo, decriptarea rămâne aici. Volumul
+        # propriu, la pornire, rămâne în proces şi fără termen (o bază mare trebuie să pornească).
         try:
-            inv = legacy_inventory(con)
-        finally:
-            con.close()
-    except _Unclassifiable as e:
-        raise keys.BootRefused(e.reason, e.where, kind) from None
-    except sqlite3.Error:
-        if late:
+            # calea reală a directorului (`/proc/self/fd/N` e al acestui proces, nu al copilului);
+            # apelantul dă un director de lucru privat
+            count, tried = dbprobe.inventory_in_child(
+                os.path.join(str(base_path or config.DATA_DIR), DB_NAME), isolated)
+        except dbprobe.ProbeLimit:
             raise keys.BootRefused("legacy-db-check-timeout", DB_NAME, kind) from None
-        raise keys.BootRefused("legacy-db-unreadable", DB_NAME, kind) from None
-    if not inv.count:
+        except _Unclassifiable as e:
+            raise keys.BootRefused(e.reason, e.where, kind) from None
+        except dbprobe.Refused:
+            raise keys.BootRefused("legacy-db-unreadable", DB_NAME, kind) from None
+    else:
+        try:
+            con = sqlite3.connect(_db_uri(dir_fd, base_path), uri=True, timeout=2)
+            try:
+                inv = legacy_inventory(con)
+            finally:
+                con.close()
+        except _Unclassifiable as e:
+            raise keys.BootRefused(e.reason, e.where, kind) from None
+        except sqlite3.Error:
+            raise keys.BootRefused("legacy-db-unreadable", DB_NAME, kind) from None
+        count, tried = inv.count, inv.budget()
+    if not count:
         return "no-ciphertext"
     f = Fernet(base64.urlsafe_b64encode(secret))
-    tried = inv.budget()
     for v in tried:
         if v.startswith(FK_LEGACY_PREFIX):
             v = v[len(FK_LEGACY_PREFIX):]
@@ -273,4 +121,4 @@ def prove_legacy_key(dir_fd, secret: bytes, kind: str = keys.KIND_INVALID_KEY, b
         except (InvalidToken, ValueError, TypeError):
             continue
     raise keys.BootRefused("legacy-key-unproven", "%s does not decrypt any of %d (of %d) encrypted "
-                           "value(s)" % (keys.LEGACY_SECRET, len(tried), inv.count), kind)
+                           "value(s)" % (keys.LEGACY_SECRET, len(tried), count), kind)
