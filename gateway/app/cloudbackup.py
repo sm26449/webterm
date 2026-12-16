@@ -670,10 +670,14 @@ async def _prune_remote_direct(kind: str, cfg: dict, keep: int) -> None:
     try:
         files = [f for f in await backup_dest.list_backups(kind, cfg)
                  if f["name"].startswith("webterm-") and f["name"].endswith(".wtbk")]
+        # „cele mai recente" după NUME (webterm-AAAALLZZ-hhmmss.wtbk), nu după ora spusă de
+        # server: o oră greşită sau aleasă de server făcea retenţia să şteargă tocmai copiile noi
+        files.sort(key=lambda f: f["name"], reverse=True)
         for f in files[keep:]:
             await backup_dest.delete(kind, cfg, f["name"])
-    except backup_dest.DestError as e:
-        log.warning("remote retention (direct) failed: %s", e)   # backup-ul urcat rămâne valid
+    except Exception as e:  # noqa: BLE001 — retenţia e best-effort: backup-ul urcat rămâne valid,
+        # iar o eroare neaşteptată aici nu are voie să-l raporteze drept eşuat
+        log.warning("remote retention (direct) failed: %s", e)
 
 
 async def _prune_remote(p: Provider, token: str, folder: str, keep: int) -> None:

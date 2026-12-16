@@ -6426,7 +6426,11 @@ async def fs_archive_prepare(host_id: int, path: str) -> str:
             return '"$HOME"/' + shlex.quote(p[2:])
         return shlex.quote(p)
 
-    cmd = "tar -C %s -czf %s -- %s" % (shq(parent), shq(tmp), shlex.quote(name))
+    # `umask 077`: arhiva stă lângă ţintă cât durează descărcarea. Cu umask-ul obişnuit ieşea 0644,
+    # deci un utilizator local care putea lista părintele citea din ea fişiere pe care direct nu le
+    # putea citi (un director 0700 arhivat de un agent root). Fără paranteze de subshell: comanda
+    # rulează în shell-ul de login al utilizatorului, iar `umask N; cmd` merge şi în fish.
+    cmd = "umask 077; tar -C %s -czf %s -- %s" % (shq(parent), shq(tmp), shlex.quote(name))
     resp = await conn.run_command(cmd, cmd_timeout=280)
     if not resp.get("ok"):
         raise FileError(resp.get("msg") or "archive failed")

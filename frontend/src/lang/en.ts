@@ -312,6 +312,7 @@ const en: Lang = {
     'err.backup.erasureUnsupported': "This backup holds encrypted recordings or an erasure journal, which this installation cannot restore.",
     'err.backup.limitExceeded': "The backup exceeds a safety limit (size, number of files or unpacked size) — refused.",
     'err.backup.busy': "Another backup verification or restore is in progress. Try again in a moment.",
+    'err.backup.noSpace': "Not enough free space on the server to unpack this backup.",
     'err.backup.restoreInProgress': "A restore is still being applied. Restart the gateway so it finishes before you stage another one.",
     'err.backup.noVaultKey': "The backup has no vault key — a restore would leave the stored credentials unreadable.",
     'err.backup.vaultKeyMismatch': "The backup's vault key does not decrypt its own database (a key from another installation?) — refused, nothing was changed.",

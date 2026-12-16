@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 import stat
 import urllib.parse
 
@@ -155,6 +156,9 @@ def _classify_setting(inv, key, value):
     if v[:1] in ("{", "["):
         try:
             doc = json.loads(v)
+        except RecursionError:
+            # imbricare absurdă: nu o putem parcurge, deci nu putem spune că nu ascunde o valoare
+            raise _Unclassifiable("legacy-db-unclassifiable", where) from None
         except ValueError:
             doc = None
         if doc is None and v not in ("null",):
@@ -205,7 +209,8 @@ def _side_file_pending(dir_fd, name) -> bool:
         return True                     # nu ştim → tratat ca nescris în fişier (mai strict)
 
 
-def prove_legacy_key(dir_fd, secret: bytes, kind: str = keys.KIND_INVALID_KEY, base_path=None) -> str:
+def prove_legacy_key(dir_fd, secret: bytes, kind: str = keys.KIND_INVALID_KEY, base_path=None,
+                     deadline=None) -> str:
     """§12.9 checklist item 3 + 9, H4. Before `secret` becomes FK_legacy:
       - a non-empty `webterm.db-wal` (or a hot `-journal`) → refuse (`legacy-db-wal-pending`)
         BEFORE any read: the probe reads the file only (immutable, writes nothing), so values
@@ -234,6 +239,17 @@ def prove_legacy_key(dir_fd, secret: bytes, kind: str = keys.KIND_INVALID_KEY, b
             raise keys.BootRefused("legacy-db-wal-pending", DB_NAME + side, kind)
     try:
         con = sqlite3.connect(_db_uri(dir_fd, base_path), uri=True, timeout=2)
+        late = []
+        if deadline is not None:
+            # `deadline` (time.monotonic) îl dă doar verificarea unei ARHIVE: schema ei e intrare
+            # străină şi poate face inventarul oricât de scump. Volumul propriu, la pornire, nu
+            # are termen (o bază mare şi legitimă trebuie să poată porni).
+            def hook():
+                if time.monotonic() > deadline:
+                    late.append(1)
+                    return 1
+                return 0
+            con.set_progress_handler(hook, 200)
         try:
             inv = legacy_inventory(con)
         finally:
@@ -241,6 +257,8 @@ def prove_legacy_key(dir_fd, secret: bytes, kind: str = keys.KIND_INVALID_KEY, b
     except _Unclassifiable as e:
         raise keys.BootRefused(e.reason, e.where, kind) from None
     except sqlite3.Error:
+        if late:
+            raise keys.BootRefused("legacy-db-check-timeout", DB_NAME, kind) from None
         raise keys.BootRefused("legacy-db-unreadable", DB_NAME, kind) from None
     if not inv.count:
         return "no-ciphertext"

@@ -38,6 +38,7 @@ CONNECT_TIMEOUT = 30.0
 OP_TIMEOUT = 60.0                 # makedirs / open / write(chunk) / rename / listdir / remove
 WRITE_CHUNK = 1024 * 1024         # 1 MiB per write
 FTPS_SOCKET_TIMEOUT = 30          # ftplib: timeout de socket = per operaţie de reţea
+FTPS_LIST_MAX = 2000              # câte nume întrebăm de dată (un MDTM per nume); restul se ignoră
 # Upload-ul merge într-un nume TEMPORAR şi se redenumeşte la final: un upload parţial nu mai
 # apare ca `webterm-*.wtbk` valid care să conteze la retenţie şi să evacueze o arhivă bună.
 PART_SUFFIX = ".part"
@@ -313,16 +314,20 @@ async def ftps_list(cfg: dict) -> list:
         except ftplib.error_perm:
             names = []
         out = []
-        for n in names:
+        # serverul alege câte nume întoarce: le luăm pe cele mai noi după nume (ale noastre poartă
+        # data în nume) şi ne oprim la un plafon, ca listarea să nu dureze oricât
+        for n in sorted((str(x) for x in names), reverse=True)[:FTPS_LIST_MAX]:
             b = n.rsplit("/", 1)[-1]
             if is_temp_name(b):                  # un `.part` NU e o arhivă validă
                 continue
-            ts = 0
+            # `ts` e MEREU text: amestecul de text (MDTM răspuns) şi 0 (MDTM refuzat, de pildă la
+            # un subdirector) făcea sortarea să pice cu TypeError
+            ts = ""
             try:
                 r = ftps.sendcmd("MDTM " + n)     # "213 YYYYMMDDhhmmss"
-                ts = r.split()[-1] if r[:3] == "213" else 0
+                ts = str(r.split()[-1]) if r[:3] == "213" and r.split() else ""
             except ftplib.all_errors:
-                ts = 0
+                ts = ""
             out.append({"name": b, "id": n, "ts": ts})
         out.sort(key=lambda f: f["ts"], reverse=True)
         return out

@@ -95,7 +95,11 @@ def _fresh_prefix():
 def _kdf(passphrase, salt, log2n, r, p):
     if not isinstance(passphrase, str) or not passphrase:
         raise WtbkError("no-passphrase")
-    return Scrypt(salt=salt, length=kr.KEY_LEN, n=1 << log2n, r=r, p=p).derive(passphrase.encode("utf-8"))
+    try:
+        return Scrypt(salt=salt, length=kr.KEY_LEN, n=1 << log2n, r=r, p=p).derive(passphrase.encode("utf-8"))
+    except (MemoryError, ValueError):
+        # parametri pe care biblioteca îi refuză: fişier invalid, nu eroare de server
+        raise WtbkError("bad-kdf-params") from None
 
 
 def _chunks_for(plain_len):
@@ -280,6 +284,10 @@ def check_kdf_params(log2n, r, p):
     if not LOG2_N_RANGE[0] <= log2n <= LOG2_N_RANGE[1] or not 1 <= r or not 1 <= p <= SCRYPT_MAX_P:
         raise WtbkError("bad-kdf-params")
     if 128 * r * (1 << log2n) > SCRYPT_MAX_MEM:
+        raise WtbkError("bad-kdf-params")
+    # limita scrypt-ului însuşi (RFC 7914: N < 2^(128·r/8)); fără ea OpenSSL refuza parametrii cu
+    # MemoryError, care ieşea din rută ca 500, înainte de orice verificare a conţinutului
+    if log2n >= 16 * r:
         raise WtbkError("bad-kdf-params")
 
 

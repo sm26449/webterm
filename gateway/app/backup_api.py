@@ -63,6 +63,31 @@ def _backup_value_error(e: Exception) -> ApiError:
     return ApiError(400, code, msg)
 
 
+# ── o singură verificare / restaurare de fişier odată, cu rezervă de disc ───────────────────────
+# Fiecare astfel de cerere ţine în memorie fişierul încărcat (până la 512 MiB) şi despachetează
+# până la 2 GiB în `backups/.work`. Fără poartă, câteva cereri paralele ale aceluiaşi cont
+# umpleau memoria şi discul gateway-ului (verificarea de securitate din 2026-12-16). A doua
+# cerere e refuzată, nu pusă la coadă, ÎNAINTE să-i citim corpul.
+_CHECK_GATE = asyncio.Lock()
+
+
+def _check_gate():
+    if _CHECK_GATE.locked():
+        raise ApiError(409, "backup.busy", backup._BUSY)
+    return _CHECK_GATE
+
+
+def _budgeted(fn, *args, **kwargs):
+    """`fn` sub bugetul de disc al operaţiilor host: se opreşte (şi curăţă) înainte să lase
+    gateway-ul fără loc pentru baza vie. Rulează în firul lui `to_thread` (ContextVar per fir)."""
+    with backup.write_budget(backup.headroom(backup._backup_dir())):
+        return fn(*args, **kwargs)
+
+
+def _no_space(e: backup.NoSpace) -> ApiError:
+    return ApiError(507, "backup.noSpace", str(e))
+
+
 def _cloud_api_error(e: Exception) -> ApiError:
     """CloudError (provider/reţea/validare) → cod; detaliul providerului rămâne în `detail`."""
     msg = str(e) or "cloud backup failed"
@@ -358,20 +383,26 @@ async def backup_restore(request: Request, user=Depends(authz.perm('backups.mana
     # ar putea încărca o arhivă a lui şi ar prelua instanţa. Aceeaşi clasă cu descărcarea.
     await stepup.require_reauth_for_secret(
         user, urllib.parse.unquote(request.headers.get("X-Reauth-Pass", "")), "restore")
-    data = await _read_upload(request)
-    if not data:
-        raise ApiError(400, "backup.emptyFile", "empty file")
-    try:
-        fetch = None
-        if txhub.active():
-            # 3.8 PR6a: dovada continuităţii ştergerilor vine şi de la destinaţiile off-host (§12.11.4)
-            fetch = erasure.sync_fetcher(asyncio.get_running_loop(), await erasure.destinations())
-        info = await asyncio.to_thread(backup.stage_restore, data, passphrase, erasure_fetch=fetch)
-    except ValueError as e:
-        raise _backup_value_error(e)           # parolă greșită / fișier corupt / DB invalid
-    except Exception as e:
-        log.exception("restore failed")
-        raise ApiError(500, "backup.restoreFailed", "restore failed: %s" % e)
+    async with _check_gate():
+        data = await _read_upload(request)
+        if not data:
+            raise ApiError(400, "backup.emptyFile", "empty file")
+        try:
+            fetch = None
+            if txhub.active():
+                # 3.8 PR6a: dovada continuităţii ştergerilor vine şi de la destinaţiile off-host (§12.11.4)
+                fetch = erasure.sync_fetcher(asyncio.get_running_loop(), await erasure.destinations())
+            info = await asyncio.to_thread(_budgeted, backup.stage_restore, data, passphrase,
+                                           erasure_fetch=fetch)
+        except ValueError as e:
+            raise _backup_value_error(e)           # parolă greșită / fișier corupt / DB invalid
+        except backup.NoSpace as e:
+            raise _no_space(e)
+        except Exception as e:
+            log.exception("restore failed")
+            raise ApiError(500, "backup.restoreFailed", "restore failed: %s" % e)
+        finally:
+            del data
     # aplicarea reală se face la boot (apply_pending_restore) după restart. Repornim
     # procesul după ce răspunsul pleacă — containerul (restart: unless-stopped) revine.
     async def _restart_soon():
@@ -416,12 +447,15 @@ async def backup_verify_stored(name: str, request: Request,
     """Verify a stored scheduled snapshot: unpack + `PRAGMA integrity_check` + the vault key is
     there. Nothing is restored, nothing leaves the server."""
     _check_stored_name(name)
-    try:
-        info = await asyncio.to_thread(backup.verify_stored, name)
-    except FileNotFoundError:
-        raise ApiError(404, "backup.missing", "no such backup")
-    except ValueError as e:
-        raise _backup_value_error(e)
+    async with _check_gate():
+        try:
+            info = await asyncio.to_thread(_budgeted, backup.verify_stored, name)
+        except FileNotFoundError:
+            raise ApiError(404, "backup.missing", "no such backup")
+        except ValueError as e:
+            raise _backup_value_error(e)
+        except backup.NoSpace as e:
+            raise _no_space(e)
     await _restore_verified(request, name[:80])
     return {"ok": True, **info}
 
@@ -433,13 +467,18 @@ async def backup_verify_upload(request: Request, user=Depends(authz.perm('backup
     passphrase = urllib.parse.unquote(request.headers.get("X-Restore-Pass", ""))
     if not passphrase:
         raise ApiError(400, "backup.passphraseMissing", "the backup passphrase is missing")
-    data = await _read_upload(request)
-    if not data:
-        raise ApiError(400, "backup.emptyFile", "empty file")
-    try:
-        info = await asyncio.to_thread(backup.verify_restorable, data, passphrase)
-    except ValueError as e:
-        raise _backup_value_error(e)
+    async with _check_gate():
+        data = await _read_upload(request)
+        if not data:
+            raise ApiError(400, "backup.emptyFile", "empty file")
+        try:
+            info = await asyncio.to_thread(_budgeted, backup.verify_restorable, data, passphrase)
+        except ValueError as e:
+            raise _backup_value_error(e)
+        except backup.NoSpace as e:
+            raise _no_space(e)
+        finally:
+            del data
     await _restore_verified(request, "uploaded file")
     return {"ok": True, **info}
 

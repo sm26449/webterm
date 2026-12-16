@@ -362,7 +362,15 @@ def _atomic_write(path, data: bytes, mode: int = 0o600) -> None:
     path = str(path)
     tmp = path + TMP_SUFFIX
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        # Numele temp-ului e previzibil (`webterm-<secundă>.wtsnap.tmp`). Cu O_TRUNC fără O_EXCL,
+        # cine putea scrie doar în `backups/` punea acolo un symlink şi snapshot-ul în clar (DB +
+        # cheia seifului) era scris în fişierul spre care arăta. Scoatem ce e la acel nume şi
+        # creăm exclusiv, fără să urmăm legături (ca `_wts_to_file`).
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
         try:
             os.write(fd, data)
             _fsync(fd)
@@ -462,10 +470,24 @@ def encrypt_stored(name: str, passphrase: str, keys=None, mk=None) -> bytes:
     if "/" in name or "\\" in name or not name.endswith(".wtsnap"):
         raise ValueError("invalid name")
     volume_kind()                                  # H2: un volum ambiguu nu livrează nimic
-    path = _backup_dir() / name
-    if not path.exists():
-        raise FileNotFoundError(name)
-    return encrypt(path.read_bytes(), passphrase)
+    return encrypt(_read_stored_snap(name), passphrase)
+
+
+def _read_stored_snap(name: str) -> bytes:
+    """Octeţii unui `.wtsnap` stocat: fişier obişnuit, fără să urmăm legături. `path.read_bytes()`
+    urma un symlink, deci `x.wtsnap -> keys.wtk` pus în `backups/` făcea descărcarea să livreze
+    alt fişier al volumului, criptat cu parola celui care descarcă."""
+    try:
+        fd = os.open(str(_backup_dir() / name), _FILE_RO)
+    except OSError:
+        raise FileNotFoundError(name) from None
+    with open(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise FileNotFoundError(name)
+        if st.st_size > RESTORE_MAX_UNCOMPRESSED:
+            raise ValueError("backup too large")
+        return f.read(RESTORE_MAX_UNCOMPRESSED + 1)
 
 
 # --------------------------------------------------------------- verify/restore
@@ -508,7 +530,8 @@ def prove_legacy_secret(db_dir: str, secret: bytes) -> str:
     ValueError naming the reason (never the key). → "proven" | "no-ciphertext"."""
     dfd = os.open(db_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        return legacyvault.prove_legacy_key(dfd, secret, base_path=db_dir)
+        return legacyvault.prove_legacy_key(dfd, secret, base_path=db_dir,
+                                            deadline=time.monotonic() + DB_CHECK_SECS)
     except keystore.BootRefused as e:
         raise ValueError("the vault key in the backup does not open its own database (%s) — refused"
                          % e.reason) from None
@@ -599,12 +622,7 @@ def verify_stored(name: str, keys=None) -> dict:
     volume_kind()
     if "/" in name or "\\" in name or not name.endswith(".wtsnap"):
         raise ValueError("invalid name")
-    path = _backup_dir() / name
-    if not path.is_file() or path.is_symlink():
-        raise FileNotFoundError(name)
-    if path.stat().st_size > RESTORE_MAX_UNCOMPRESSED:
-        raise ValueError("backup too large")
-    info = _inspect(path.read_bytes())
+    info = _inspect(_read_stored_snap(name))
     if not info["has_secret"]:
         raise ValueError("backup without the vault key — a restore would leave the credentials "
                          "undecryptable")
@@ -689,6 +707,7 @@ def _stage_legacy_volume(raw: bytes, progress) -> dict:
                 _fsync_dir(os.path.join(td, rel))
             _fsync_dir(td)
             _step("legacy:extracted")
+            _same_dir(td)
             # R-M1: de aici volumul se schimbă
             progress.mutated = True
             if os.path.lexists(str(flag)):
@@ -697,8 +716,8 @@ def _stage_legacy_volume(raw: bytes, progress) -> dict:
             if os.path.lexists(str(rd)):
                 trash = tempfile.mkdtemp(prefix=VERIFY_PREFIX + "old-", dir=str(_backup_dir()))
                 os.rename(str(rd), os.path.join(trash, "set"))
-            os.rename(td, str(rd))
-            td = None
+            published, td = td, None
+            _publish_dir(published, str(rd))
             _fsync_dir(_backup_dir())
             _fsync_dir(config.DATA_DIR)
             _step("legacy:renamed")
@@ -993,13 +1012,14 @@ _SIGNING = ("agent-signing.key", "agent-signing.pub")
 JOURNAL_MEMBER = erasure.JOURNAL_NAME
 _TOP_FILES = frozenset({"webterm.db", KEYS_NAME, *_SIGNING, JOURNAL_MEMBER})
 _REC_STATES = frozenset({"included", "legacy", "excluded", "not-requested", "one-kind"})
-_SID_HEX = re.compile(r"^[0-9a-f]{32}$")
-_NAME_PART = re.compile(r"^[A-Za-z0-9_@+=-][A-Za-z0-9._@+=-]{0,254}$")
+# `\Z`, nu `$`: `$` se potriveşte şi înaintea unui „\n" de la coadă, deci `a.out\n` trecea drept nume
+_SID_HEX = re.compile(r"^[0-9a-f]{32}\Z")
+_NAME_PART = re.compile(r"^[A-Za-z0-9_@+=-][A-Za-z0-9._@+=-]{0,254}\Z")
 _TX_DEPTH = 4
 # H3: inventarul transcripturilor e o listă de PERMISIUNI, nu de excluderi: doar înregistrările
 # pe care le scrie core.py (`<sid>.out`, `<sid>.cast`), la rădăcină şi în `arhiva/`.
-_TX_FILE = re.compile(r"^[A-Za-z0-9_-]{1,128}\.(out|cast)$")
-_TX_GEN = re.compile(r"^([0-9a-f]{32})\.(out|cast)\.([0-9a-f]{32})\.wtx$")
+_TX_FILE = re.compile(r"^[A-Za-z0-9_-]{1,128}\.(out|cast)\Z")
+_TX_GEN = re.compile(r"^([0-9a-f]{32})\.(out|cast)\.([0-9a-f]{32})\.wtx\Z")
 _TX_ARCHIVE = "arhiva"
 _TX_DIRS = frozenset({"transcripts", "transcripts/" + _TX_ARCHIVE})
 _LEGACY_IMPORT_FILES = frozenset({"webterm.db", *_SIGNING})
@@ -1009,19 +1029,23 @@ _PAX_MAX = 8 * 1024
 _PAX_KEYS_LEGACY = frozenset({"path", "mtime", "atime", "ctime", "uid", "gid", "uname", "gname"})
 _MEM_CAP = {CONTENT_MANIFEST: CONTENT_MANIFEST_MAX, KEYS_NAME: kr.MAN_MAX_LEN, "secret": kr.KEY_LEN,
             "agent-signing.key": SIGNING_MAX, "agent-signing.pub": SIGNING_MAX}
-_SHA_HEX = re.compile(r"^[0-9a-f]{64}$")
+_SHA_HEX = re.compile(r"^[0-9a-f]{64}\Z")
 _BUSY = "another backup verification or restore is in progress — try again in a moment"
 # R-H1: un jurnal de apply neterminat (flag `applying`/`committed`) se reia, nu se înlocuieşte
 _IN_PROGRESS = ("a restore is being applied and its journal is not finished — restart the gateway "
                 "so it completes before another restore is staged")
 # R-H1: fiecare set staged are directorul lui (`restore-pending.<generaţie>`); flagul îl numeşte
 SET_PREFIX = "restore-pending."
-_GEN_HEX = re.compile(r"^[0-9a-f]{32}$")
+_GEN_HEX = re.compile(r"^[0-9a-f]{32}\Z")
 # R-M2: un export oferit pentru descărcare / upload trebuie să încapă în ruta de restore
 UPLOAD_MAX = 512 * 1024 * 1024
 _WTBK_OVERHEAD = len(_MAGIC) + _SALT + _NONCE + 16
 # R-M2: verificarea „restaurabilă” cere schema minimă a gateway-ului, nu doar un SQLite integru
 _REQUIRED_TABLES = ("users", "hosts", "sessions", "app_settings")
+# cât poate dura verificarea bazei dintr-o arhivă (integritate + interogări); o bază reală de
+# sute de MB trece în secunde
+DB_CHECK_SECS = 180
+_DB_TOO_SLOW = "the database in the backup takes too long to check — refused"
 _PUB_HEX = re.compile(rb"^[0-9a-f]{64}\n?$")
 _KEYS_MISSING = ("this installation is protected but keys.wtk is missing — every backup and restore "
                  "is refused until the key manifest is back")
@@ -1320,12 +1344,15 @@ def _safe_name(name: str) -> str:
     return name
 
 
-def _is_tx_file(name: str) -> bool:
+def _is_tx_file(name: str, profile: str = "wts1") -> bool:
     parts = name.split("/")
     if parts[0] != "transcripts":
         return False
     if len(parts) == 2 and _TX_GEN.match(parts[1]):
-        return True                              # PR6c: o generaţie WTX1 (doar direct sub transcripts/)
+        # PR6c: o generaţie WTX1 (doar direct sub transcripts/). DOAR într-un set protejat: într-o
+        # arhivă 3.7 un `.wtx` ajungea pe un volum fără keys.wtk, care apoi refuza orice backup şi,
+        # la a doua pornire, refuza să pornească („ambiguous") până îl ştergea cineva de mână.
+        return profile == "wts1"
     if len(parts) == 2:
         base = parts[1]
     elif len(parts) == 3 and parts[1] == _TX_ARCHIVE:
@@ -1342,7 +1369,7 @@ def _allowed(name: str, is_dir: bool, profile: str = "wts1") -> bool:
         if profile == "wts1":
             return name in _TOP_FILES or name == CONTENT_MANIFEST
         return name in _LEGACY_IMPORT_FILES or name == "secret"
-    return _is_tx_file(name)
+    return _is_tx_file(name, profile)
 
 
 # ---------------------------------------------------------------- strict tar (M1)
@@ -2906,19 +2933,28 @@ def _check_db(path: str):
     con = sqlite3.connect("file:%s?mode=ro&immutable=1" % urllib.parse.quote(path, safe="/"), uri=True)
     check = _VERIFY_CHECK.get()
     stopped = []
-    if check is not None:
-        # L4 (faza 3): verificarea de integritate a unui nucleu de set rulează sub termenul
-        # snapshot-ului; o depășire întrerupe SQLite și se propagă ca atare (nu ca „corupt")
-        def hook():
-            try:
+    deadline = time.monotonic() + DB_CHECK_SECS
+
+    # Baza din arhivă e intrare străină: schema ei poate face orice interogare scumpă (o coloană
+    # generată cu o expresie grea făcea din 700 de octeţi încărcaţi ore de calcul, cu lacătul de
+    # restore ţinut). Deci ÎNTOTDEAUNA un termen, nu doar pentru nucleele de set (L4, faza 3: o
+    # depăşire a termenului snapshot-ului se propagă ca atare, nu ca „corupt").
+    def hook():
+        try:
+            if check is not None:
                 check()
-            except BaseException as e:  # noqa: BLE001
-                stopped.append(e)
-                return 1
-            return 0
-        con.set_progress_handler(hook, 10000)
+            if time.monotonic() > deadline:
+                raise ValueError(_DB_TOO_SLOW)
+        except BaseException as e:  # noqa: BLE001
+            stopped.append(e)
+            return 1
+        return 0
+    # la fiecare 200 de paşi ai maşinii SQLite, nu la 10000: un rând cu o expresie grea înseamnă
+    # câţiva paşi care durează fiecare zecimi de secundă, deci un pas rar ar sări peste termen
+    con.set_progress_handler(hook, 200)
     try:
         try:
+            con.execute("PRAGMA trusted_schema=OFF")
             r = con.execute("PRAGMA integrity_check").fetchone()[0]
         except sqlite3.Error:
             if stopped:
@@ -2927,17 +2963,41 @@ def _check_db(path: str):
         if r != "ok":
             raise ValueError("the database in the backup is corrupt")
         try:
-            tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            tables = {row[0]: row[1] for row in
+                      con.execute("SELECT name, sql FROM sqlite_master WHERE type='table'")}
         except sqlite3.Error:
-            tables = set()
+            if stopped:
+                raise stopped[0] from None
+            tables = {}
         missing = [t for t in _REQUIRED_TABLES if t not in tables]
         if missing:
             raise ValueError("the database in the backup is not an EverShell database (missing tables: %s) "
                              "— refused" % ", ".join(missing))
+        # Tabelele pe care le citim trebuie să fie tabele obişnuite: fără tabele virtuale (fts5,
+        # rtree) şi fără coloane generate sau ascunse. Schema gateway-ului nu are niciuna.
+        for t in _REQUIRED_TABLES:
+            try:
+                plain = str(tables[t] or "").lstrip().upper().startswith("CREATE TABLE") and all(
+                    row[6] == 0 for row in con.execute('PRAGMA table_xinfo("%s")' % t))
+            except sqlite3.Error:
+                if stopped:
+                    raise stopped[0] from None
+                plain = False
+            if not plain:
+                raise ValueError("the database in the backup is not an EverShell database (table %s is "
+                                 "not an ordinary table) — refused" % t)
         try:
-            return con.execute("SELECT MIN(created) FROM users").fetchone()[0]
+            since = con.execute("SELECT MIN(created) FROM users").fetchone()[0]
         except sqlite3.Error:
+            if stopped:
+                raise stopped[0] from None
             return None
+        # ajunge în răspunsul JSON: doar un număr finit (un BLOB sau +Inf strica răspunsul DUPĂ ce
+        # restaurarea fusese deja pregătită)
+        if isinstance(since, bool) or not isinstance(since, (int, float)) or since != since \
+                or since in (float("inf"), float("-inf")):
+            return None
+        return since
     finally:
         con.close()
 
@@ -3061,7 +3121,45 @@ def _transcode(src, hk: HostKeys, out, mk=None) -> None:
 # ---------------------------------------------------------------- operations lock (H1, M3)
 def _private_tmpdir() -> str:
     # sub backups/ (acelaşi filesystem ca restore-pending/ → rename atomic), 0700
-    return tempfile.mkdtemp(prefix=VERIFY_PREFIX, dir=str(_backup_dir()))
+    td = tempfile.mkdtemp(prefix=VERIFY_PREFIX, dir=str(_backup_dir()))
+    st = os.lstat(td)
+    if len(_TD_PIN) > 64:                       # verificările simple nu publică: uităm ce nu mai există
+        for gone in [k for k in _TD_PIN if not os.path.lexists(k)]:
+            _TD_PIN.pop(gone, None)
+    _TD_PIN[td] = (st.st_dev, st.st_ino)
+    return td
+
+
+# Directorul de verificare e folosit apoi DOAR prin cale. Cine putea scrie în `backups/` îl putea
+# înlocui după verificare cu un arbore al lui, iar staging-ul publica ce găsea la acea cale (o
+# bază străină aplicată la pornire, fără nicio cheie). Ţinem minte inode-ul creat de noi şi îl
+# comparăm înainte de publicare şi, definitiv, DUPĂ rename (ce a ajuns în set e ce am creat noi).
+_TD_PIN: dict = {}
+_TD_SWAPPED = "the restore staging directory was replaced while it was being verified — refused"
+
+
+def _same_dir(td: str, at=None) -> None:
+    """Refuză dacă directorul de la `at` (implicit `td`) nu e cel creat de `_private_tmpdir`."""
+    pin = _TD_PIN.get(td)
+    try:
+        st = os.lstat(at if at is not None else td)
+    except OSError:
+        raise ValueError(_TD_SWAPPED) from None
+    if pin is None or not stat.S_ISDIR(st.st_mode) or (st.st_dev, st.st_ino) != pin:
+        raise ValueError(_TD_SWAPPED)
+
+
+def _publish_dir(td: str, dst: str) -> None:
+    """`os.rename(td, dst)` care verifică, după mutare, că în `dst` a ajuns directorul nostru; un
+    arbore străin e scos înainte să existe vreun flag care să-l numească."""
+    os.rename(td, dst)
+    try:
+        _same_dir(td, dst)
+    except ValueError:
+        shutil.rmtree(dst, ignore_errors=True)
+        raise
+    finally:
+        _TD_PIN.pop(td, None)
 
 
 @contextmanager
@@ -3298,6 +3396,7 @@ def _stage_publish(td: str, staged_blob: bytes, mk: bytes, progress=None, erasur
     removed. A crash anywhere leaves the old flag with its complete set, or the new flag with
     its complete set (never a flag without its set). An `applying`/`committed` flag is refused."""
     ring = _open_ring(staged_blob, mk, "staged keys.wtk")
+    _same_dir(td)
     files, dirs = _tree(td)
     entries = []
     for rel in sorted(files):
@@ -3319,8 +3418,9 @@ def _stage_publish(td: str, staged_blob: bytes, mk: bytes, progress=None, erasur
     _refuse_active_journal()
     gen = doc["generation"]
     progress = progress if progress is not None else StageProgress()
+    _same_dir(td)
     progress.mutated = True                     # R-M1: prima schimbare a directorului de date
-    os.rename(td, str(_set_dir(gen)))
+    _publish_dir(td, str(_set_dir(gen)))
     _fsync_dir(_backup_dir())
     _fsync_dir(config.DATA_DIR)
     _step("stage:renamed")
