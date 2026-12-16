@@ -251,9 +251,9 @@ check("offset greşit: conflict, nimic scris", r.get("code") == "offset_conflict
 r = write(tmp, b"de la capat")
 with open(tmp, "rb") as f:
     check("reluarea primului bloc goleşte temp-ul", r.get("ok") and f.read() == b"de la capat", r)
-want = 0o666 & ~ptyd._UMASK
+want = 0o644 & ~ptyd._UMASK
 r = op({"op": "fs_rename", "path": tmp, "to": os.path.join(up, "nou.txt"), "overwrite": True})
-check("fişier NOU după commit: modul obişnuit (0666 fără umask), nu 0600",
+check("fişier NOU după commit: modul obişnuit (0644 fără umask), nu 0600",
       r.get("ok") and mode(os.path.join(up, "nou.txt")) == want, oct(mode(os.path.join(up, "nou.txt"))))
 key = os.path.join(up, "cheie")
 with open(key, "w") as f:
@@ -352,6 +352,97 @@ if ROOT:
     as_other(plant_tmp)
     r = write(foreign_tmp, b"date", offset=0)
     check("temp de upload care e al altui utilizator: refuzat", r.get("ok") is False, r)
+
+# ═════════════ 6b. după revizuirea independentă: cine CONTROLEAZĂ un link, teritoriu, curse ═════════════
+lnk = os.path.join(up, "leg")
+os.symlink("direct.txt", lnk)
+r1, r2 = upload(lnk, b"peste link")
+check("încărcare peste un symlink final: îl înlocuieşte cu un fişier 0644 fără umask (nu 0600)",
+      r2.get("ok") and not os.path.islink(lnk) and mode(lnk) == (0o644 & ~ptyd._UMASK), oct(mode(lnk)))
+os.symlink("real", os.path.join(mine, "catre-dir"))
+r = op({"op": "fs_mkdir", "path": os.path.join(mine, "catre-dir"), "parents": True})
+check("fs_mkdir cu parents peste un symlink către un folder: e deja acolo, ca până la v64", r.get("ok"), r)
+old_umask = ptyd._UMASK
+ptyd._UMASK = 0
+r1, r2 = upload(os.path.join(up, "umask0.txt"), b"x")
+check("cu umask 0, un fişier nou nu e mai larg de 0644", r2.get("ok") and mode(os.path.join(up, "umask0.txt")) == 0o644,
+      oct(mode(os.path.join(up, "umask0.txt"))))
+ptyd._UMASK = old_umask
+
+if ROOT:
+    # un link AL LUI ROOT aflat într-un director al celuilalt utilizator: acela îl poate muta, deci
+    # îl controlează el. Spre un loc care nu e al lui → refuzat.
+    app = os.path.join(L, "app")
+    as_other(lambda: os.mkdir(app))
+    os.symlink(etc, os.path.join(app, "sys"))                   # root:root, ţintă absolută spre etc
+    with open(etc + "/tinta", "w") as f:
+        f.write("al lui root\n")
+    r = op({"op": "fs_delete", "path": app + "/sys/tinta"})
+    check("link al lui root pus într-un director al altcuiva, spre un director al lui root: refuzat",
+          r.get("ok") is False and os.path.exists(etc + "/tinta"), r)
+    # layout de deploy: `current -> releases/5` al celuilalt utilizator; agentul root lucrează sub el
+    r = op({"op": "fs_mkdir", "path": L + "/current/a/b", "parents": True})
+    check("mkdir -p prin link-ul altui utilizator, pe teritoriul lui: merge",
+          r.get("ok") and os.path.isdir(L + "/releases/5/a/b"), r)
+    r1, r2 = upload(L + "/current/a/b/f.txt", b"date")
+    check("…şi încărcarea în folderul abia creat (al lui root, sub folderul lui) merge",
+          r1.get("ok") and r2.get("ok") and os.path.isfile(L + "/releases/5/a/b/f.txt"), (r1, r2))
+    r = op({"op": "fs_delete", "path": L + "/current/a", "recursive": True})
+    check("…şi ştergerea recursivă de acolo", r.get("ok") and not os.path.exists(L + "/releases/5/a"), r)
+
+    def up_and_out():
+        os.symlink("releases/5/../../../etc", L + "/iesire")
+    as_other(up_and_out)
+    r = op({"op": "fs_delete", "path": L + "/iesire/tinta"})
+    check("link relativ care urcă cu `..` în afara teritoriului: refuzat", r.get("ok") is False and os.path.exists(etc + "/tinta"), r)
+    # director al lui root deschis la scriere tuturor, FĂRĂ sticky: nu ştim cine a pus link-ul
+    openD = os.path.join(base, "deschis")
+    os.mkdir(openD)
+    os.chmod(openD, 0o777)
+    os.symlink(etc, os.path.join(openD, "sys"))
+    r = op({"op": "fs_delete", "path": openD + "/sys/tinta"})
+    check("link al lui root într-un director scriibil de oricine, fără sticky: refuzat",
+          r.get("ok") is False and os.path.exists(etc + "/tinta"), r)
+    os.chmod(openD, 0o1777)
+    r = op({"op": "fs_mkdir", "path": openD + "/sys/facut-de-agent"})
+    check("acelaşi link într-un director sticky (ca /tmp): urmat", r.get("ok") and os.path.isdir(etc + "/facut-de-agent"), r)
+
+    # cursă REALĂ: celălalt utilizator schimbă întruna, la acelaşi nume, un link al lui root spre
+    # folderul lui cu un link al lui spre directorul lui root, în timp ce agentul şterge prin el
+    race = os.path.join(L, "race")
+    as_other(lambda: (os.mkdir(race), os.mkdir(race + "/real")))
+    os.symlink("real", race + "/good")                           # al lui root, în directorul celuilalt
+    stop = race + "/stop"
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setgroups([])
+            os.setgid(NOBODY)
+            os.setuid(NOBODY)
+            os.symlink(etc, race + "/bad")
+            os.rename(race + "/good", race + "/cur")
+            a, b = race + "/bad", race + "/cur"
+            end = time.time() + 20
+            while time.time() < end and not os.path.exists(stop):
+                os.rename(a, race + "/tmp")                      # trei mutări = schimb între cele două
+                os.rename(b, a)
+                os.rename(race + "/tmp", b)
+        finally:
+            os._exit(0)
+    time.sleep(0.2)
+    lost = tries = 0
+    t_end = time.time() + 3
+    while time.time() < t_end:
+        if not os.path.exists(etc + "/tinta"):
+            lost += 1
+            with open(etc + "/tinta", "w") as f:
+                f.write("al lui root\n")
+        op({"op": "fs_delete", "path": race + "/cur/tinta"})
+        tries += 1
+    as_other(lambda: open(stop, "w").close())
+    os.waitpid(pid, 0)
+    check("cursă reală pe un link de încredere (%d încercări): fişierul lui root nu e şters niciodată" % tries,
+          lost == 0 and tries > 200, "pierdut de %d ori din %d" % (lost, tries))
 
 # ═════════════ 7. niciun descriptor rămas deschis ═════════════
 before = fds()

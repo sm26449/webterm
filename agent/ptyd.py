@@ -2333,6 +2333,8 @@ def _fs_crc32(path):
     with os.fdopen(fd, "rb", buffering=0) as f:
         while True:
             b = f.read(1 << 20)
+            if b is None:                       # v65: fd neblocant; nu e sfârşit de fişier
+                raise OSError(errno.EAGAIN, "reading this file would block")
             if not b:
                 break
             crc = zlib.crc32(b, crc)
@@ -2377,17 +2379,57 @@ def _read_umask():
 _UMASK = _read_umask()
 
 
+def _read_link_at(dfd, comp):
+    """(stat, ţintă) ale symlink-ului `comp` din directorul `dfd`, citite de pe ACELAŞI obiect.
+    `lstat` urmat de `readlink` pe nume sunt două rezolvări: cine poate redenumi în acel director
+    schimba link-ul între ele (proprietarul citit de la un link de încredere, ţinta de la al lui).
+    Cu O_PATH deschidem link-ul o dată şi luăm ambele de pe descriptor. Fără O_PATH: citim de două
+    ori şi cerem acelaşi inode şi aceeaşi schimbare (ctime), altfel refuzăm.
+    Ridică OSError(ENOTDIR) dacă nu e symlink."""
+    o_path = getattr(os, "O_PATH", 0)
+    if o_path:
+        lfd = os.open(comp, o_path | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=dfd)
+        try:
+            st = os.fstat(lfd)
+            if not stat.S_ISLNK(st.st_mode):
+                raise OSError(errno.ENOTDIR, "not a directory")
+            return st, os.readlink("", dir_fd=lfd)
+        finally:
+            os.close(lfd)
+    st = os.lstat(comp, dir_fd=dfd)
+    if not stat.S_ISLNK(st.st_mode):
+        raise OSError(errno.ENOTDIR, "not a directory")
+    target = os.readlink(comp, dir_fd=dfd)
+    st2 = os.lstat(comp, dir_fd=dfd)
+    if (st.st_dev, st.st_ino, st.st_ctime) != (st2.st_dev, st2.st_ino, st2.st_ctime):
+        raise OSError(errno.EACCES, _FOREIGN_LINK)
+    return st, target
+
+
 def _pin_parent(path, create=False):
     """Părintele lui `path` (cale absolută), rezolvat prin descriptori. → (fd, nume final).
     `create`: componentele care lipsesc se creează (0755), pentru `fs_mkdir` cu `parents`.
-    Ridică OSError; EACCES cu `_FOREIGN_LINK` când drumul trece printr-un link străin."""
+    Ridică OSError; EACCES cu `_FOREIGN_LINK` când drumul trece printr-un link străin.
+
+    Cine „controlează" un symlink: proprietarul lui, iar dacă acela e de încredere (root sau
+    utilizatorul agentului), proprietarul DIRECTORULUI în care stă — cine deţine directorul poate
+    muta acolo un link al lui root făcut pentru alt loc, deci îi alege ţinta. Un link de încredere
+    într-un director de încredere e urmat fără condiţii, dacă directorul nu e deschis la scriere
+    altora (sau e sticky, ca /tmp, unde doar proprietarul îşi mută intrările).
+
+    După un link controlat de un utilizator U, operaţia e admisă doar pe „teritoriul" lui U: am
+    ajuns într-un director al lui U şi de acolo doar am coborât. Sub un director al lui, U poate
+    oricum redenumi şi înlocui orice intrare, deci link-ul nu-i dă nimic în plus; un `..` sau o
+    ţintă absolută ne scot de pe teritoriu până reintrăm într-un director al lui U."""
     parts = [c for c in path.split("/") if c and c != "."]
     if not parts or parts[-1] == "..":
         raise OSError(errno.EINVAL, "refusing to operate on this path")
     name = parts.pop()
     todo = list(reversed(parts))
     me = os.geteuid()
-    foreign = None
+    trusted = (0, me)
+    foreign = None              # U: utilizatorul care controlează un link de pe drum
+    anchored = False            # suntem pe teritoriul lui U
     hops = made = 0
     fd = os.open("/", _DIR_FLAGS)
     try:
@@ -2397,9 +2439,8 @@ def _pin_parent(path, create=False):
                 nfd = os.open(comp, _DIR_FLAGS, dir_fd=fd)
             except OSError as e:
                 if e.errno == errno.ENOENT and create and made < 64:
-                    # crearea e deja o modificare: după un link străin, doar în folderele
-                    # proprietarului lui (verificarea de la sfârşit ar veni prea târziu)
-                    if foreign is not None and os.fstat(fd).st_uid != foreign:
+                    # crearea e deja o modificare: după un link străin, doar pe teritoriul lui
+                    if foreign is not None and not anchored:
                         raise OSError(errno.EACCES, _FOREIGN_LINK)
                     made += 1
                     try:
@@ -2410,26 +2451,42 @@ def _pin_parent(path, create=False):
                     continue
                 if e.errno not in (errno.ENOTDIR, errno.ELOOP):
                     raise
-                st = os.lstat(comp, dir_fd=fd)
-                if not stat.S_ISLNK(st.st_mode):
-                    raise
+                st, target = _read_link_at(fd, comp)
                 hops += 1
                 if hops > _SYMLINK_HOPS:
                     raise OSError(errno.ELOOP, "too many symbolic links")
-                if st.st_uid != 0 and st.st_uid != me:
-                    if foreign is not None and foreign != st.st_uid:
+                dst = os.fstat(fd)
+                who = None
+                if st.st_uid not in trusted:
+                    who = st.st_uid
+                elif dst.st_uid not in trusted:
+                    who = dst.st_uid
+                elif (dst.st_mode & 0o022) and not (dst.st_mode & stat.S_ISVTX):
+                    # director de încredere, dar în care şi alţii pot muta intrări: nu ştim cine
+                    # a pus link-ul aici
+                    raise OSError(errno.EACCES, _FOREIGN_LINK)
+                if who is not None:
+                    if foreign is not None and foreign != who:
                         raise OSError(errno.EACCES, _FOREIGN_LINK)
-                    foreign = st.st_uid
-                target = os.readlink(comp, dir_fd=fd)
+                    foreign = who
                 if target.startswith("/"):
                     os.close(fd)
                     fd = -1
                     fd = os.open("/", _DIR_FLAGS)
+                    anchored = False
+                elif foreign is not None:
+                    # ţintă relativă: pornim din directorul link-ului; e teritoriu doar dacă e al lui U
+                    anchored = anchored or dst.st_uid == foreign
                 todo.extend(reversed([c for c in target.split("/") if c and c != "."]))
                 continue
             os.close(fd)
             fd = nfd
-        if foreign is not None and os.fstat(fd).st_uid != foreign:
+            if foreign is not None:
+                if comp == "..":
+                    anchored = False
+                elif not anchored and os.fstat(fd).st_uid == foreign:
+                    anchored = True
+        if foreign is not None and not anchored:
             raise OSError(errno.EACCES, _FOREIGN_LINK)
         return fd, name
     except BaseException:
@@ -3738,6 +3795,8 @@ class Agent:
                 with os.fdopen(fd, "rb", buffering=0) as f:
                     while True:
                         b = f.read(1 << 20)
+                        if b is None:           # v65: fd neblocant; nu e sfârşit de fişier
+                            raise OSError(errno.EAGAIN, "reading this file would block")
                         if not b:
                             break
                         crc = zlib.crc32(b, crc)
@@ -4159,7 +4218,7 @@ class Agent:
                         try:
                             os.mkdir(pin.path, 0o755)
                         except FileExistsError:
-                            if not (parents and stat.S_ISDIR(os.lstat(pin.path).st_mode)):
+                            if not (parents and os.path.isdir(pin.path)):
                                 raise
                     ok(path=path)
                 except OSError as e:
@@ -4208,9 +4267,9 @@ class Agent:
                         # world-readable la salvare (și SSH o refuză).
                         keep_mode = src_mode = None
                         chown_to = None
-                        fd = undo_mode = None
+                        fd = undo_mode = undo_owner = None
                         # v65: temp-ul de upload e 0600; dacă nu moşteneşte modul unei ţinte,
-                        # primeşte la commit modul unui fişier nou (0666 fără umask)
+                        # primeşte la commit modul unui fişier nou (0644 fără umask)
                         temp = bool(UPLOAD_TEMP_RE.search(src))
                         source = target = None
                         try:
@@ -4240,9 +4299,11 @@ class Agent:
                                     # fişierul încărcat de agent. Primeşte modul unui fişier nou,
                                     # dar niciodată mai larg decât al ţintei (peste o cheie 0600 a
                                     # altcuiva rămâne 0600).
-                                    keep_mode = (0o666 & ~_UMASK) & stat.S_IMODE(target.st_mode)
-                            elif temp and (target is None or not stat.S_ISLNK(target.st_mode)):
-                                keep_mode = 0o666 & ~_UMASK
+                                    keep_mode = (0o644 & ~_UMASK) & stat.S_IMODE(target.st_mode)
+                            elif temp:
+                                # fişier nou (sau peste un symlink, pe care mutarea îl înlocuieşte):
+                                # 0644 fără umask, niciodată mai larg decât dădea v64
+                                keep_mode = 0o644 & ~_UMASK
                         try:
                             if keep_mode is not None:
                                 # v64: modul se pune prin descriptor, nu prin nume, în doi paşi, ca
@@ -4272,6 +4333,7 @@ class Agent:
                                     if chown_to is not None and st.st_nlink == 1:
                                         try:
                                             os.fchown(fd, chown_to[0], chown_to[1])
+                                            undo_owner = (st.st_uid, st.st_gid)
                                         except OSError:
                                             pass            # nu se poate (NFS): rămâne al agentului
                                 except OSError:
@@ -4286,7 +4348,13 @@ class Agent:
                             try:
                                 os.replace(srcp, dstp) if overwrite else os.rename(srcp, dstp)
                             except OSError:
-                                # mutarea n-a avut loc: sursa îşi recapătă modul (acelaşi descriptor)
+                                # mutarea n-a avut loc: sursa îşi recapătă proprietarul şi modul
+                                # (acelaşi descriptor), ca o reîncercare să nu găsească un temp străin
+                                if undo_owner is not None:
+                                    try:
+                                        os.fchown(fd, undo_owner[0], undo_owner[1])
+                                    except OSError:
+                                        pass
                                 if undo_mode is not None:
                                     try:
                                         os.fchmod(fd, undo_mode)
