@@ -47,7 +47,8 @@ agent changes, so every host updates its agent; nothing changes in how you use t
 - **"Download as .tgz" no longer leaves a readable archive next to the folder (agent 65).**
   The temporary archive was `0644` for as long as the download took, so a local user who could
   list the parent folder could read files inside it that they could not read directly. The
-  agent now runs the archive command under a private file mask, so the file is `0600` from the
+  agent now runs the archive command in a plain shell under a private file mask (a login
+  profile cannot reset it), so the file is `0600` from the
   moment it appears. A host still on an older agent keeps the old behaviour until it updates.
 - **A restored backup could leave the gateway unable to start.** A 3.7 archive holding one
   `.wtx` recording file passed verification and was applied; after that every backup was

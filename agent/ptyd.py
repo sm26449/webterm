@@ -3706,9 +3706,10 @@ class Agent:
         tastare), capturează stdout/stderr + exit code, trimite reply-ul cu id-ul
         cererii. `umask` (v65): masca sub care rulează comanda — gateway-ul o cere pentru arhiva
         temporară de la „Download as .tgz", ca fişierul să fie privat din clipa în care apare.
-        Se pune de un `/bin/sh` care apoi devine shell-ul de login (`exec`), cu shell-ul şi
-        comanda ca ARGUMENTE: fără ghilimele imbricate şi fără să ceară `umask` shell-ului
-        utilizatorului (nushell, xonsh nu-l au). Rulează într-un thread; send_ctrl e thread-safe (outbox). Niciun
+        Cu `umask`, comanda rulează în `/bin/sh` simplu, NU în shell-ul de login: profilul de login
+        (`umask 022` în /etc/profile pe RHEL, în ~/.profile) ar pune masca la loc înainte de
+        comandă, iar unele shell-uri (nushell, xonsh) nu au `umask` şi nu înţeleg ghilimelele
+        POSIX. Apelantul trimite deci o comandă POSIX care nu depinde de profil. Rulează într-un thread; send_ctrl e thread-safe (outbox). Niciun
         privilegiu nou: agentul rulează oricum comenzi ca tine în PTY — aici doar le
         capturează.
 
@@ -3724,7 +3725,7 @@ class Agent:
         try:
             argv = [shell, "-lc", cmd]
             if umask is not None:
-                argv = ["/bin/sh", "-c", 'umask %03o; exec "$0" -lc "$1"' % umask, shell, cmd]
+                argv = ["/bin/sh", "-c", 'umask %03o; eval "$0"' % umask, cmd]
             p = subprocess.Popen(
                 argv, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,

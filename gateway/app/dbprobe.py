@@ -310,6 +310,14 @@ def _child_inventory(path):
         con.execute("PRAGMA trusted_schema=OFF")
         # o bază 3.7 nu are tabele virtuale; una (fts5 peste un view cu o expresie grea) făcea din
         # citirea unei coloane un calcul oricât de scump
+        # ce spune SQLite însuşi despre tabele (un comentariu între CREATE şi VIRTUAL păcălea
+        # potrivirea pe text); pe un SQLite fără `table_list` (< 3.37) rămâne textul
+        try:
+            kinds = [str(row[2]) for row in con.execute("PRAGMA table_list")]
+        except sqlite3.Error:
+            kinds = []
+        if "virtual" in kinds:
+            raise _Unclassifiable("legacy-db-unclassifiable", "virtual table")
         for (sql,) in con.execute("SELECT sql FROM sqlite_master WHERE type='table'"):
             if _VIRTUAL_RE.match(str(sql or "")):
                 raise _Unclassifiable("legacy-db-unclassifiable", "virtual table")

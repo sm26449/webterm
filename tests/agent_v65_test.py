@@ -547,6 +547,18 @@ check("`run` cu umask 077: fişierul creat de comandă e 0600 din prima clipă",
 out2 = os.path.join(base, "fara-umask.txt")
 ptyd.Agent._run_command(ag, 22, "echo x > '%s'; echo \"$0\" 'cu spatii' \"it's\"" % out2, 20)
 check("`run` fără umask: ca înainte", ag.replies[-1].get("exit_code") == 0 and mode(out2) == (0o666 & ~ptyd._UMASK), oct(mode(out2)))
+# profilul de login nu are voie să pună masca la loc (RHEL: `umask 022` în /etc/profile)
+for prof in (".profile", ".bash_profile", ".bashrc", ".zshenv"):
+    with open(os.path.join(os.environ["HOME"], prof), "w") as f:
+        f.write("umask 022\n")
+out3 = os.path.join(base, "cu-profil.txt")
+ptyd.Agent._run_command(ag, 24, "echo x > '%s'" % out3, 20, 0o077)
+check("`run` cu umask: un profil de login cu `umask 022` nu-l anulează",
+      ag.replies[-1].get("exit_code") == 0 and mode(out3) == 0o600, oct(mode(out3)) if os.path.exists(out3) else ag.replies[-1])
+for prof in (".profile", ".bash_profile", ".bashrc", ".zshenv"):
+    os.unlink(os.path.join(os.environ["HOME"], prof))
+ptyd.Agent._run_command(ag, 25, 'printf %s "$HOME"', 20, 0o077)
+check("`run` cu umask: $HOME rămâne al agentului", (ag.replies[-1].get("stdout") or "") == os.environ["HOME"], ag.replies[-1])
 ptyd.Agent._run_command(ag, 23, "printf '%s' \"a'b c\"; exit 7", 20, 0o027)
 check("`run` cu umask: comanda ajunge neschimbată la shell (ghilimele, cod de ieşire)",
       ag.replies[-1].get("exit_code") == 7 and "a'b c" in (ag.replies[-1].get("stdout") or ""), ag.replies[-1])

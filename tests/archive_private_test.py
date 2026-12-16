@@ -15,6 +15,9 @@ import tempfile
 os.environ["WEBTERM_DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gateway"))
 
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "agent"))
+
+import ptyd  # noqa: E402
 from app import core  # noqa: E402
 
 ok = 0
@@ -28,19 +31,23 @@ def check(name, cond, detail=""):
     print(f"  {'PASS' if cond else 'FAIL'} {name}" + ("" if cond else f"  --  {detail}"))
 
 
-class FakeAgent:
+class RealAgentRun:
+    """`conn.run_command` servit de `Agent._run_command` adevărat (agent/ptyd.py), nu de o imitaţie:
+    forma în care agentul aplică masca e exact ce se testează."""
+
     def __init__(self):
         self.cmds = []
         self.umasks = []
+        ag = object.__new__(ptyd.Agent)
+        ag.replies = []
+        ag.send_ctrl = ag.replies.append
+        self.ag = ag
 
     async def run_command(self, cmd, cmd_timeout=0, umask=None):
         self.cmds.append(cmd)
         self.umasks.append(umask)
-        # exact forma în care agentul (v65) aplică masca: un /bin/sh care devine shell-ul de login
-        argv = ["sh", "-c", cmd] if umask is None else \
-            ["/bin/sh", "-c", 'umask %03o; exec "$0" -c "$1"' % umask, "sh", cmd]
-        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        return {"ok": True, "exit_code": r.returncode, "stderr": r.stderr.decode()}
+        await asyncio.to_thread(ptyd.Agent._run_command, self.ag, 1, cmd, 30, umask)
+        return self.ag.replies[-1]
 
 
 async def main():
@@ -48,7 +55,7 @@ async def main():
     os.mkdir(os.path.join(base, "private"), 0o700)
     with open(os.path.join(base, "private", "server.key"), "w") as f:
         f.write("KEY\n")
-    fake = FakeAgent()
+    fake = RealAgentRun()
     real = core.agent_or_raise
     core.agent_or_raise = lambda host_id: fake
     old = os.umask(0o022)                  # umask-ul unui agent pornit de systemd sau cron
@@ -66,8 +73,11 @@ async def main():
     check("gateway-ul cere agentului masca 077 şi trimite un tar simplu (fără umask sau shell în comandă)",
           fake.umasks == [0o077] and fake.cmds[0].startswith("tar -C ") and "umask" not in fake.cmds[0]
           and "touch" not in fake.cmds[0], str((fake.cmds, fake.umasks)))
-    # cu `~` în cale: $HOME se expandează în shell-ul interior
+    # cu `~` în cale, şi cu un profil de login care pune `umask 022` (RHEL): tot 0600
     home = tempfile.mkdtemp()
+    for prof in (".profile", ".bash_profile"):
+        with open(os.path.join(home, prof), "w") as f:
+            f.write("umask 022\n")
     os.mkdir(os.path.join(home, "proiect"))
     with open(os.path.join(home, "proiect", "f it's.txt"), "w") as f:
         f.write("x")
