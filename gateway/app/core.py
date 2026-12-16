@@ -3034,12 +3034,14 @@ class AgentConnection(SessionSource):
         """Cere ACESTUI agent (vecin în LAN cu ţinta) să trimită un magic packet WoL."""
         return await self.request("wake", mac=mac, broadcast=broadcast, port=port, timeout=15)
 
-    async def run_command(self, command: str, cmd_timeout: int = 60) -> dict:
+    async def run_command(self, command: str, cmd_timeout: int = 60, umask=None) -> dict:
         """Rulare non-interactivă a unei comenzi pe host (consola de flotă).
         Așteaptă puțin peste timeout-ul comenzii, ca reply-ul agentului (inclusiv
-        pe timeout) să ajungă înaintea expirării cererii."""
+        pe timeout) să ajungă înaintea expirării cererii.
+        `umask`: masca sub care rulează comanda (agent ≥ 65; unul mai vechi ignoră câmpul)."""
+        extra = {} if umask is None else {"umask": int(umask)}
         return await self.request("run", timeout=cmd_timeout + 15,
-                                  cmd=command, cmd_timeout=cmd_timeout)
+                                  cmd=command, cmd_timeout=cmd_timeout, **extra)
 
     async def disconnect(self) -> None:
         try:
@@ -6428,13 +6430,14 @@ async def fs_archive_prepare(host_id: int, path: str) -> str:
 
     # `umask 077`: arhiva stă lângă ţintă cât durează descărcarea. Cu umask-ul obişnuit ieşea 0644,
     # deci un utilizator local care putea lista părintele citea din ea fişiere pe care direct nu le
-    # putea citi (un director 0700 arhivat de un agent root). Fişierul se creează gol şi se face
-    # 0600 ÎNAINTE ca tar să scrie în el (tar îl goleşte, nu-i schimbă modul). Fără `umask` şi
-    # fără `sh -c`: comanda rulează în shell-ul de login al utilizatorului, iar unele (nushell,
-    # xonsh) nu au `umask` şi nu înţeleg ghilimelele imbricate; `a; b; c` merge în toate.
-    cmd = "touch %s; chmod 600 %s; tar -C %s -czf %s -- %s" % (
-        shq(tmp), shq(tmp), shq(parent), shq(tmp), shlex.quote(name))
-    resp = await conn.run_command(cmd, cmd_timeout=280)
+    # putea citi (un director 0700 arhivat de un agent root). Masca o pune AGENTUL (≥ 65), înaintea
+    # shell-ului de login, deci fişierul e privat din clipa în care tar îl creează. Variantele
+    # încercate în comandă nu ţineau: `umask` nu există în orice shell, iar „creează gol, chmod,
+    # apoi tar" lăsa numele la vedere înainte de scriere — cine putea scrie în director îl
+    # înlocuia cu fişierul lui. Un agent mai vechi ignoră câmpul (arhiva iese ca înainte, 0644)
+    # până se actualizează.
+    cmd = "tar -C %s -czf %s -- %s" % (shq(parent), shq(tmp), shlex.quote(name))
+    resp = await conn.run_command(cmd, cmd_timeout=280, umask=0o077)
     if not resp.get("ok"):
         raise FileError(resp.get("msg") or "archive failed")
     if resp.get("timed_out"):

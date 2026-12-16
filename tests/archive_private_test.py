@@ -31,10 +31,15 @@ def check(name, cond, detail=""):
 class FakeAgent:
     def __init__(self):
         self.cmds = []
+        self.umasks = []
 
-    async def run_command(self, cmd, cmd_timeout=0):
+    async def run_command(self, cmd, cmd_timeout=0, umask=None):
         self.cmds.append(cmd)
-        r = subprocess.run(["sh", "-c", cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.umasks.append(umask)
+        # exact forma în care agentul (v65) aplică masca: un /bin/sh care devine shell-ul de login
+        argv = ["sh", "-c", cmd] if umask is None else \
+            ["/bin/sh", "-c", 'umask %03o; exec "$0" -c "$1"' % umask, "sh", cmd]
+        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         return {"ok": True, "exit_code": r.returncode, "stderr": r.stderr.decode()}
 
 
@@ -58,9 +63,9 @@ async def main():
           oct(stat.S_IMODE(st.st_mode)))
     names = subprocess.run(["tar", "-tzf", tmp], stdout=subprocess.PIPE).stdout.decode().split()
     check("arhiva conţine folderul cerut", "private/server.key" in names, str(names))
-    check("fişierul e făcut 0600 înainte ca tar să scrie în el, fără shell imbricat",
-          fake.cmds and fake.cmds[0].startswith("touch ") and "; chmod 600 " in fake.cmds[0]
-          and "; tar -C " in fake.cmds[0] and "sh -c" not in fake.cmds[0], str(fake.cmds))
+    check("gateway-ul cere agentului masca 077 şi trimite un tar simplu (fără umask sau shell în comandă)",
+          fake.umasks == [0o077] and fake.cmds[0].startswith("tar -C ") and "umask" not in fake.cmds[0]
+          and "touch" not in fake.cmds[0], str((fake.cmds, fake.umasks)))
     # cu `~` în cale: $HOME se expandează în shell-ul interior
     home = tempfile.mkdtemp()
     os.mkdir(os.path.join(home, "proiect"))

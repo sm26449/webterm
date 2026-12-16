@@ -2421,32 +2421,67 @@ def _read_link_at(dfd, comp):
     if ((st.st_dev, st.st_ino, st.st_uid, st.st_ctime_ns)
             != (st2.st_dev, st2.st_ino, st2.st_uid, st2.st_ctime_ns)):
         raise OSError(errno.EACCES, _FOREIGN_LINK)
+    # în aceeaşi bătaie de ceas, o mutare dus-întors lasă ctime neschimbat: pe această cale de
+    # rezervă nu urmăm un link schimbat (mutat, creat) în ultimele secunde
+    if abs(time.time() - st.st_ctime) < 3:
+        raise OSError(errno.EACCES, _FOREIGN_LINK)
     return st, target
 
 
-def _others_can_rename_in(dst):
+_PRIVATE_GROUP_CACHE = {}            # gid → (până când, e grup privat?)
+
+
+def _is_private_group(uid, gid):
+    """E `gid` grupul PRIVAT al utilizatorului `uid` (doar el e în el)? Convenţia Debian/Ubuntu/RHEL:
+    grupul poartă numele utilizatorului, e grupul lui primar şi nu are alţi membri. Membrii
+    PRIMARI nu apar în `gr_mem`; un grup primar comun (`users`, `staff`, „domain users") se
+    recunoaşte după nume, care nu e al utilizatorului. Nu parcurgem passwd (`getpwall` trece prin
+    NSS pe firul buclei şi oricum nu vede conturile de director neenumerate): rămâne nevăzut doar
+    un cont al cărui grup primar e grupul privat al ALTUI utilizator. Se ţine 10 minute."""
+    now = time.time()
+    hit = _PRIVATE_GROUP_CACHE.get(gid)
+    if hit is not None and hit[0] > now and hit[1][0] == uid:
+        return hit[1][1]
+    try:
+        import grp
+        owner = pwd.getpwuid(uid)
+        group = grp.getgrgid(gid)
+        private = (owner.pw_gid == gid and group.gr_name == owner.pw_name
+                   and not [m for m in group.gr_mem if m != owner.pw_name])
+    except (KeyError, ImportError, OSError):
+        private = False                         # nu ştim cine e în grup → mai strict
+    if len(_PRIVATE_GROUP_CACHE) > 256:
+        _PRIVATE_GROUP_CACHE.clear()
+    _PRIVATE_GROUP_CACHE[gid] = (now + 600, (uid, private))
+    return private
+
+
+def _others_can_rename_in(dst, dfd=-1):
     """Pot şi ALŢI utilizatori decât proprietarul să mute intrări în directorul cu stat-ul `dst`?
     Sticky (ca /tmp): nu, acolo doar proprietarul unei intrări o mută. Scriibil de oricine: da.
-    Scriibil de grup: da, dacă grupul are şi alţi membri decât proprietarul. Grupul privat al
-    utilizatorului (umask 002 pe Debian/Ubuntu/RHEL face directoarele 0775 cu el) nu se pune."""
+    Scriibil de grup: da, în afară de grupul privat al proprietarului fără ACL (umask 002 face
+    directoarele 0775 cu el). Cu ACL, biţii de grup sunt masca: nu mai spun cine poate scrie."""
     if dst.st_mode & stat.S_ISVTX:
         return False
     if dst.st_mode & 0o002:
         return True
     if not dst.st_mode & 0o020:
         return False
-    try:
-        import grp
-        owner = pwd.getpwuid(dst.st_uid)
-        members = [m for m in grp.getgrgid(dst.st_gid).gr_mem if m != owner.pw_name]
-        return owner.pw_gid != dst.st_gid or bool(members)
-    except (KeyError, ImportError, OSError):
-        return True                             # nu ştim cine e în grup → mai strict
+    if not _is_private_group(dst.st_uid, dst.st_gid):
+        return True
+    if dfd >= 0 and _PROC_FD and hasattr(os, "getxattr"):
+        try:
+            os.getxattr("/proc/self/fd/%d" % dfd, "system.posix_acl_access")
+            return True                         # are ACL: nu ştim cui dă drept de scriere
+        except OSError as e:
+            if e.errno not in (errno.ENODATA, getattr(errno, "ENOTSUP", errno.ENODATA),
+                               getattr(errno, "EOPNOTSUPP", errno.ENODATA)):
+                return True
+    return False
 
 
 def _give_new_dir(dfd, comp, uid, me):
-    """Directorul abia creat de agentul ROOT într-un director al lui `uid` trece la `uid` (cu grupul
-    părintelui). Fără asta, următorul nivel al unui `mkdir -p` sau încărcarea în folderul nou ar fi
+    """Directorul abia creat de agentul ROOT într-un director al lui `uid` trece la `uid`. Fără asta, următorul nivel al unui `mkdir -p` sau încărcarea în folderul nou ar fi
     refuzate (directorul ar fi al lui root, nu al lui U).
     Numele poate fi schimbat de U între `mkdir` şi deschidere, deci schimbăm proprietarul doar pe
     descriptor şi doar dacă e un director GOL al agentului: un director gol al lui root, aflat în
@@ -2461,7 +2496,16 @@ def _give_new_dir(dfd, comp, uid, me):
     try:
         st = os.fstat(cfd)
         if st.st_uid == me and not os.listdir(cfd):
-            os.fchown(cfd, uid, os.fstat(dfd).st_gid)
+            # grupul pe care l-ar fi dat propriul `mkdir` al lui U: al părintelui dacă acela e
+            # setgid, altfel grupul primar al lui U
+            parent = os.fstat(dfd)
+            gid = parent.st_gid
+            if not parent.st_mode & stat.S_ISGID:
+                try:
+                    gid = pwd.getpwuid(uid).pw_gid
+                except KeyError:
+                    gid = parent.st_gid
+            os.fchown(cfd, uid, gid)
     except OSError:
         pass
     finally:
@@ -2505,7 +2549,9 @@ def _pin_parent(path, create=False):
             except OSError as e:
                 if e.errno == errno.ENOENT and create and made < 64:
                     # crearea e deja o modificare: după un link străin, doar într-un director al lui U
-                    if foreign is not None and not anchored:
+                    if foreign is not None and (not anchored or me != 0):
+                        # (un agent neprivilegiat nu poate preda directorul creat, deci nivelul
+                        # următor ar fi oricum refuzat: nu lăsăm în urmă un director gol)
                         raise OSError(errno.EACCES, _FOREIGN_LINK)
                     made += 1
                     try:
@@ -2527,9 +2573,13 @@ def _pin_parent(path, create=False):
                 who = None
                 if st.st_uid not in trusted:
                     who = st.st_uid
+                    if dst.st_uid not in trusted and dst.st_uid != who:
+                        # link-ul unui utilizator, aflat în directorul ALTUIA: al doilea îi alege
+                        # numele şi locul, primul ţinta — niciunul nu răspunde singur de el
+                        raise OSError(errno.EACCES, _FOREIGN_LINK)
                 elif dst.st_uid not in trusted:
                     who = dst.st_uid
-                elif _others_can_rename_in(dst):
+                elif _others_can_rename_in(dst, fd):
                     # director de încredere, dar în care şi alţii pot muta intrări: nu ştim cine
                     # a pus link-ul aici
                     raise OSError(errno.EACCES, _SHARED_DIR_LINK)
@@ -3651,10 +3701,14 @@ class Agent:
 
     # -- control ops from gateway -------------------------------------------
 
-    def _run_command(self, rid, cmd, cmd_timeout):
+    def _run_command(self, rid, cmd, cmd_timeout, umask=None):
         """Rulează comanda în shell-ul de login al userului (PATH/aliasuri ca la
         tastare), capturează stdout/stderr + exit code, trimite reply-ul cu id-ul
-        cererii. Rulează într-un thread; send_ctrl e thread-safe (outbox). Niciun
+        cererii. `umask` (v65): masca sub care rulează comanda — gateway-ul o cere pentru arhiva
+        temporară de la „Download as .tgz", ca fişierul să fie privat din clipa în care apare.
+        Se pune de un `/bin/sh` care apoi devine shell-ul de login (`exec`), cu shell-ul şi
+        comanda ca ARGUMENTE: fără ghilimele imbricate şi fără să ceară `umask` shell-ului
+        utilizatorului (nushell, xonsh nu-l au). Rulează într-un thread; send_ctrl e thread-safe (outbox). Niciun
         privilegiu nou: agentul rulează oricum comenzi ca tine în PTY — aici doar le
         capturează.
 
@@ -3668,8 +3722,11 @@ class Agent:
         # sesiunile). `_login_shell` dă acelaşi shell ca sesiunile interactive (v54).
         shell = _login_shell()
         try:
+            argv = [shell, "-lc", cmd]
+            if umask is not None:
+                argv = ["/bin/sh", "-c", 'umask %03o; exec "$0" -lc "$1"' % umask, shell, cmd]
             p = subprocess.Popen(
-                [shell, "-lc", cmd], stdin=subprocess.DEVNULL,
+                argv, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 start_new_session=True)      # grup propriu → omorâm tot arborele la runaway
         except Exception as e:
@@ -3748,12 +3805,12 @@ class Agent:
             "stderr": err[:RUN_OUTPUT_CAP + 64].decode("utf-8", "replace"),
             "duration": round(time.time() - start, 3)})
 
-    def _run_command_guarded(self, rid, cmd, cmd_timeout):
+    def _run_command_guarded(self, rid, cmd, cmd_timeout, umask=None):
         """Rulează comanda şi ELIBERĂ MEREU slotul din `_run_sem` (chiar la return-ul timpuriu
         de la Popen eşuat sau o excepţie neaşteptată) — altfel slotul s-ar scurge şi capul de
         rulări concurente s-ar epuiza permanent."""
         try:
-            self._run_command(rid, cmd, cmd_timeout)
+            self._run_command(rid, cmd, cmd_timeout, umask)
         finally:
             self._run_sem.release()
 
@@ -4198,12 +4255,16 @@ class Agent:
                 if not cmd:
                     return err("bad_request", "empty command")
                 cmd_timeout = min(max(int(msg.get("cmd_timeout", 60)), 1), RUN_MAX_TIMEOUT)
+                umask = msg.get("umask")             # v65; lipsă = masca agentului, ca până acum
+                if umask is not None and (not isinstance(umask, int) or isinstance(umask, bool)
+                                          or not 0 <= umask <= 0o777):
+                    return err("bad_request", "umask must be an integer between 0 and 0o777")
                 # cap pe rulări concurente: reject NON-blocant (nu blocăm un thread în plus),
                 # ca sute de cereri simultane să nu pornească sute de procese/thread-uri.
                 if not self._run_sem.acquire(blocking=False):
                     return err("run_limit", "too many concurrent runs on this host (max %d)" % MAX_RUNS)
                 threading.Thread(target=self._run_command_guarded,
-                                 args=(rid, cmd, cmd_timeout), daemon=True).start()
+                                 args=(rid, cmd, cmd_timeout, umask), daemon=True).start()
                 # NU răspundem aici — worker-ul trimite reply-ul cu același id
 
             elif op == "fs_list":

@@ -44,9 +44,11 @@ agent changes, so every host updates its agent; nothing changes in how you use t
   gave the other user write access to it). Saving in the editor as root over another user's
   file keeps it that user's; it used to become `root:root` with the old permission bits, so
   its owner could no longer read it. `chmod` refuses a file that has other hard links.
-- **"Download as .tgz" no longer leaves a readable archive next to the folder.** The temporary
-  archive was `0644` for as long as the download took, so a local user who could list the
-  parent folder could read files inside it that they could not read directly. It is `0600`.
+- **"Download as .tgz" no longer leaves a readable archive next to the folder (agent 65).**
+  The temporary archive was `0644` for as long as the download took, so a local user who could
+  list the parent folder could read files inside it that they could not read directly. The
+  agent now runs the archive command under a private file mask, so the file is `0600` from the
+  moment it appears. A host still on an older agent keeps the old behaviour until it updates.
 - **A restored backup could leave the gateway unable to start.** A 3.7 archive holding one
   `.wtx` recording file passed verification and was applied; after that every backup was
   refused and the second restart stopped with "ambiguous" until someone deleted the file on

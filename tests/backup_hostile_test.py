@@ -327,6 +327,24 @@ def main():
         grew = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) >> 10
         check("tabelă virtuală peste un view cu expresie grea: refuzată repede, fără memorie în gateway",
               r[0] == "ValueError" and time.monotonic() - t0 < 10 and grew < 200, "%s +%d MiB" % (str(r)[:120], grew))
+    # ── arhive 3.7 LEGITIME cu valori mari: plafoanele procesului separat nu au voie să le refuze
+    # (ultima revizuire: o cheie SSH RSA-4096 criptată are ~4,6 KiB; 120 de hosturi cu chei
+    # RSA-2048 umplu bugetul cu 256 de tokenuri de câte 2,4 KiB)
+    fer = Fernet(base64.urlsafe_b64encode(SECRET))
+    one = fer.encrypt(b"K" * 3400).decode()
+    db = mk_db(os.path.join(ROOT, "rsa4096.db"), token=False,
+               extra=[("INSERT INTO hosts(cred_encrypted) VALUES(?)", (one,))])
+    r = run(backup.verify_restorable, archive(member("webterm.db", db), member("secret", SECRET)), PW)
+    check("arhivă 3.7 cu o cheie SSH mare (token de %d caractere): acceptată" % len(one), r[0] == "OK", str(r)[:140])
+    many = [("INSERT INTO hosts(cred_encrypted) VALUES(?)", (fer.encrypt(b"k" * 1700).decode(),)) for _ in range(300)]
+    db = mk_db(os.path.join(ROOT, "many.db"), token=False, extra=many)
+    r = run(backup.verify_restorable, archive(member("webterm.db", db), member("secret", SECRET)), PW)
+    check("arhivă 3.7 cu 300 de hosturi cu chei: acceptată", r[0] == "OK", str(r)[:140])
+    wrong = Fernet(base64.urlsafe_b64encode(b"W" * 32)).encrypt(b"pw").decode()
+    db = mk_db(os.path.join(ROOT, "wrong.db"), token=False,
+               extra=[("INSERT INTO hosts(cred_encrypted) VALUES(?)", (wrong,))])
+    r = run(backup.verify_restorable, archive(member("webterm.db", db), member("secret", SECRET)), PW)
+    check("…iar o cheie care nu deschide nimic din bază e tot refuzată", r[0] == "ValueError" and "does not open" in r[1], str(r)[:140])
     # aceeaşi bază, verificată ca snapshot PROPRIU (în proces), nu are termenul încărcărilor:
     # o bază legitimă mare trebuie să poată fi salvată şi restaurată
     db = mk_db(os.path.join(ROOT, "rows.db"), extra=["CREATE TABLE extra(id INTEGER PRIMARY KEY, v TEXT)"]

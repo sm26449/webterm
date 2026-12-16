@@ -245,8 +245,13 @@ class ProbeLimit(Exception):
     în limite."""
 
 
-OUT_MAX = 256 * 1024                 # cât citim din ieşirea copilului (bugetul are ≤ 256 de tokenuri)
-_TOKEN_MAX = 4096                    # un token Fernet real al gateway-ului are sub 1 KiB
+# Un token poate fi mare: o cheie SSH RSA-4096 criptată are ~4,6 KiB, iar 120 de hosturi cu chei
+# RSA-2048 umplu bugetul cu 256 de tokenuri de câte 2,4 KiB. Deci nu refuzăm pe mărime: copilul
+# sare peste un token uriaş şi se opreşte din adăugat la buget când acesta ajunge la BUDGET_BYTES
+# (numărul de valori rămâne exact).
+_TOKEN_MAX = 64 * 1024
+BUDGET_BYTES = 256 * 1024
+OUT_MAX = 2 * BUDGET_BYTES           # bugetul, plus ghilimele/virgule JSON şi câmpurile mici
 
 
 def _run_child(mode, path, secs):
@@ -254,8 +259,10 @@ def _run_child(mode, path, secs):
     import). → dict-ul JSON scris de copil. ProbeLimit la termen, la memorie sau la orice eşec."""
     import subprocess
     try:
+        # env gol: copilul nu moşteneşte mediul gateway-ului (acolo pot sta chei puse prin valoare)
         r = subprocess.run([sys.executable, "-I", __file__, mode, path], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=secs, close_fds=True)
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=secs, close_fds=True,
+                           env={})
     except (subprocess.TimeoutExpired, OSError):
         raise ProbeLimit() from None
     if r.returncode != 0 or len(r.stdout) > OUT_MAX:
@@ -294,6 +301,9 @@ def inventory_in_child(path, secs):
     return count, budget
 
 
+_VIRTUAL_RE = re.compile(r"\s*CREATE\s+VIRTUAL\b", re.I)
+
+
 def _child_inventory(path):
     con = sqlite3.connect("file:%s?mode=ro&immutable=1" % urllib.parse.quote(path, safe="/"), uri=True, timeout=2)
     try:
@@ -301,14 +311,19 @@ def _child_inventory(path):
         # o bază 3.7 nu are tabele virtuale; una (fts5 peste un view cu o expresie grea) făcea din
         # citirea unei coloane un calcul oricât de scump
         for (sql,) in con.execute("SELECT sql FROM sqlite_master WHERE type='table'"):
-            if str(sql or "").lstrip().upper().startswith("CREATE VIRTUAL"):
+            if _VIRTUAL_RE.match(str(sql or "")):
                 raise _Unclassifiable("legacy-db-unclassifiable", "virtual table")
         inv = legacy_inventory(con)
     finally:
         con.close()
-    budget = inv.budget()
-    if any(len(v) > _TOKEN_MAX for v in budget):
-        raise _Unclassifiable("legacy-db-unclassifiable", "oversized value")
+    budget, used = [], 0
+    for v in inv.budget():
+        if len(v) > _TOKEN_MAX:
+            continue
+        if used + len(v) > BUDGET_BYTES:
+            break
+        budget.append(v)
+        used += len(v)
     return {"ok": True, "count": inv.count, "budget": budget}
 
 

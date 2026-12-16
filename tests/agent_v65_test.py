@@ -200,6 +200,11 @@ else:
     os.symlink(own, os.path.join(base, "current"))
     r = op({"op": "fs_mkdir", "path": os.path.join(base, "current", "conf")})
     check("link străin spre un folder al proprietarului link-ului: urmat", r.get("ok") and os.path.isdir(own + "/conf"), r)
+    # un agent neprivilegiat nu poate preda folderele create: mkdir -p pe mai multe niveluri e
+    # refuzat ÎNAINTE să creeze ceva (nu lasă un folder gol în urmă)
+    r = op({"op": "fs_mkdir", "path": os.path.join(base, "current", "n1", "n2", "n3"), "parents": True})
+    check("agent neprivilegiat, mkdir -p pe mai multe niveluri prin link străin: refuzat, nimic creat",
+          r.get("ok") is False and not os.path.exists(own + "/n1"), r)
 ptyd.os.geteuid = real_geteuid
 
 # ═════════════ 3. legăturile proprii merg ca înainte ═════════════
@@ -406,6 +411,17 @@ if ROOT:
     r = op({"op": "fs_delete", "path": L + "/current/a", "recursive": True})
     check("…şi ştergerea recursivă de acolo", r.get("ok") and not os.path.exists(L + "/releases/5/a"), r)
 
+    # link-ul unui AL TREILEA utilizator, aflat în folderul celuilalt: niciunul nu răspunde singur de el
+    THIRD = 65533
+    third_home = os.path.join(base, "V")
+    os.mkdir(third_home)
+    os.chown(third_home, THIRD, THIRD)
+    os.symlink(third_home, L + "/de-la-V")
+    os.lchown(L + "/de-la-V", THIRD, THIRD)
+    r = op({"op": "fs_mkdir", "path": L + "/de-la-V/x"})
+    check("link al unui al treilea utilizator într-un folder al altcuiva: refuzat",
+          r.get("ok") is False and not os.path.exists(third_home + "/x"), r)
+
     def up_and_out():
         os.symlink("releases/5/../../../etc", L + "/iesire")
     as_other(up_and_out)
@@ -466,7 +482,47 @@ if ROOT:
 import grp  # noqa: E402
 import pwd  # noqa: E402
 me_pw = pwd.getpwuid(os.getuid())
-alone = [m for m in grp.getgrgid(me_pw.pw_gid).gr_mem if m != me_pw.pw_name] == []
+alone = ptyd._is_private_group(os.getuid(), me_pw.pw_gid)
+
+# regula grupului privat, pe date fixe (membrii PRIMARI nu apar în gr_mem)
+class _Pw(object):
+    def __init__(self, name, uid, gid):
+        self.pw_name, self.pw_uid, self.pw_gid = name, uid, gid
+
+
+class _Gr(object):
+    def __init__(self, name, mem):
+        self.gr_name, self.gr_mem = name, mem
+
+
+def private_with(users, groups, uid, gid):
+    real = (ptyd.pwd.getpwuid, ptyd.pwd.getpwall, grp.getgrgid)
+    ptyd._PRIVATE_GROUP_CACHE.clear()
+    ptyd.pwd.getpwuid = lambda u: [x for x in users if x.pw_uid == u][0]
+    ptyd.pwd.getpwall = lambda: users
+    grp.getgrgid = lambda g: groups[g]
+    try:
+        return ptyd._is_private_group(uid, gid)
+    finally:
+        ptyd.pwd.getpwuid, ptyd.pwd.getpwall, grp.getgrgid = real
+        ptyd._PRIVATE_GROUP_CACHE.clear()
+
+
+alice, bob = _Pw("alice", 1000, 1000), _Pw("bob", 1001, 1001)
+check("grupul privat al utilizatorului (acelaşi nume, doar el): privat",
+      private_with([alice, bob], {1000: _Gr("alice", [])}, 1000, 1000) is True)
+called = []
+real_all = ptyd.pwd.getpwall
+ptyd.pwd.getpwall = lambda: called.append(1) or []
+private_with([alice, bob], {1000: _Gr("alice", [])}, 1000, 1000)
+ptyd.pwd.getpwall = real_all
+check("regula nu parcurge passwd (ar trece prin NSS pe firul buclei)", not called)
+check("grup cu alt nume decât utilizatorul (`users`, `staff`): NU e privat",
+      private_with([_Pw("alice", 1000, 100)], {100: _Gr("users", [])}, 1000, 100) is False)
+check("grup cu un alt membru: NU e privat",
+      private_with([alice, bob], {1000: _Gr("alice", ["bob"])}, 1000, 1000) is False)
+check("grup care nu e cel primar al proprietarului: NU e privat",
+      private_with([alice, bob], {1001: _Gr("bob", [])}, 1000, 1001) is False)
 gdir = os.path.join(base, "grup")
 os.makedirs(os.path.join(gdir, "releases", "5"))
 os.chown(gdir, os.getuid(), me_pw.pw_gid)
@@ -480,6 +536,24 @@ else:
 os.chmod(gdir, 0o777)
 r = op({"op": "fs_mkdir", "path": os.path.join(gdir, "current", "conf2")})
 check("acelaşi link într-un folder scriibil de oricine, fără sticky: refuzat", r.get("ok") is False, r)
+
+# ═════════════ 6c. `run` cu umask (arhiva temporară de la „Download as .tgz") ═════════════
+ag = agent()
+ag._run_sem = threading.Semaphore(4)
+out = os.path.join(base, "cu-umask.txt")
+ptyd.Agent._run_command(ag, 21, "echo x > '%s'" % out, 20, 0o077)
+check("`run` cu umask 077: fişierul creat de comandă e 0600 din prima clipă",
+      ag.replies and ag.replies[-1].get("exit_code") == 0 and mode(out) == 0o600, (ag.replies, oct(mode(out)) if os.path.exists(out) else None))
+out2 = os.path.join(base, "fara-umask.txt")
+ptyd.Agent._run_command(ag, 22, "echo x > '%s'; echo \"$0\" 'cu spatii' \"it's\"" % out2, 20)
+check("`run` fără umask: ca înainte", ag.replies[-1].get("exit_code") == 0 and mode(out2) == (0o666 & ~ptyd._UMASK), oct(mode(out2)))
+ptyd.Agent._run_command(ag, 23, "printf '%s' \"a'b c\"; exit 7", 20, 0o027)
+check("`run` cu umask: comanda ajunge neschimbată la shell (ghilimele, cod de ieşire)",
+      ag.replies[-1].get("exit_code") == 7 and "a'b c" in (ag.replies[-1].get("stdout") or ""), ag.replies[-1])
+r = op({"op": "run", "cmd": "true", "umask": "077"})
+check("`run` cu umask care nu e număr: refuzat", r.get("ok") is False and r.get("code") == "bad_request", r)
+r = op({"op": "run", "cmd": "true", "umask": 0o1000})
+check("`run` cu umask în afara 0..0777: refuzat", r.get("ok") is False and r.get("code") == "bad_request", r)
 
 # ═════════════ 7. niciun descriptor rămas deschis ═════════════
 before = fds()
