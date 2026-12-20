@@ -3376,7 +3376,7 @@ export default function SessionView(props: {
           onReconnect={session.kind === 'telnet' ? reconnectTelnet : undefined}
           reconnecting={reconnecting}
         />
-        <div ref={containerRef} role="application" aria-label={t('session.terminalAria')} className="h-full w-full" />
+        <div ref={containerRef} role="application" aria-label={t('session.terminalAria')} className="wt-term-host h-full w-full" />
 
         {/* Sfaturi contextuale ancorate la terminal: paste/drop jos-stânga, iar unealta-bară
             sus-dreapta (spre butoanele din header). z-20 → sub overlay-ul de drop (z-30). */}

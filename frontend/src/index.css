@@ -767,8 +767,20 @@ body {
   padding: 0;
 }
 .wt-window {
+  /* `clip`, nu doar `hidden`: `hidden` taie vizual, dar elementul rămâne un container derulabil —
+     focusul (textarea ajutătoare a xterm stă la cursor), selecţia sau un gest îl deplasau lateral
+     când terminalul era mai lat decât panoul (alt client ataşat impune mai multe coloane), iar
+     utilizatorul nu-l mai putea readuce. `clip` taie la fel, dar nu se poate derula deloc.
+     `hidden` rămâne ca rezervă pentru browserele fără `clip` (Safari < 16). */
   overflow: hidden;
+  overflow: clip;
   background: var(--term-bg);
+}
+/* gazda xterm: un terminal mai lat decât containerul (coloane impuse de serverul unei sesiuni
+   partajate) nu mai iese peste panourile vecine şi nu umflă lăţimea strămoşilor */
+.wt-term-host {
+  overflow: hidden;
+  overflow: clip;
 }
 
 /* bara de transferuri (JobsBar): sub cromul de sus, deasupra workspace-ului — aceeaşi

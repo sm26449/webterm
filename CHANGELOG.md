@@ -9,6 +9,19 @@ back.
 
 ## [Unreleased]
 
+## [3.12.1] — 2026-12-20 · agent (65)
+
+A frontend-only fix. The agent is unchanged, so hosts keep agent 65 and nothing on them updates.
+
+### Fixed
+
+- **The terminal no longer slides sideways in a narrow window.** When the same session is open in
+  a wide window and a narrow one (a phone and a desktop, say), the terminal takes the size of the
+  window used last. In the narrow one it was then wider than its pane. The pane hid the extra
+  columns but could still be scrolled. A click, a text selection or a sideways swipe shifted the
+  terminal to the left, and there was no way to scroll it back. The pane now clips the extra
+  columns and cannot scroll. Type in the narrow window and the session resizes to fit it.
+
 ## [3.12.0] — 2026-12-16 · agent (65)
 
 An independent security check of two areas an earlier review had only read: backup files the
