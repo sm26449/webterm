@@ -48,7 +48,7 @@ RUFF="${RUFF:-$(dirname "$PY")/ruff}"
 [ -x "$RUFF" ] || RUFF=ruff
 PIPAUDIT="${PIPAUDIT:-$(dirname "$PY")/pip-audit}"
 [ -x "$PIPAUDIT" ] || PIPAUDIT=pip-audit
-# paşi: unit sig lint build smoke e2e a11y fs fwd mobile sso backup features jump mqtt — sau `all`
+# paşi: unit sig lint build smoke e2e a11y fs fwd mobile hscroll sso backup features jump mqtt — sau `all`
 
 pass=0; fail=0; skipped=""; failed=""
 say()  { printf '\n\033[1;36m── %s ──\033[0m\n' "$*"; }
@@ -81,7 +81,7 @@ cleanup() {
 # Un lock care nu poate fi luat = refuz (exit 2), nu „continuăm fără" — ar fi exact vechiul comportament.
 NEED_CLEANUP=
 case " $ONLY " in
-  *" all "*|*" smoke "*|*" e2e "*|*" a11y "*|*" fs "*|*" fwd "*|*" mobile "*|*" sso "*|*" backup "*|*" features "*|*" jump "*|*" mqtt "*)
+  *" all "*|*" smoke "*|*" e2e "*|*" a11y "*|*" fs "*|*" fwd "*|*" mobile "*|*" hscroll "*|*" sso "*|*" backup "*|*" features "*|*" jump "*|*" mqtt "*)
     command -v flock >/dev/null 2>&1 || {
       echo "flock lipseşte (util-linux) — porţile cu containere nu pot fi serializate; refuz" >&2; exit 2; }
     GCD=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || GCD=
@@ -115,7 +115,7 @@ want() { case " $ONLY " in *" all "*|*" $1 "*) return 0 ;; *) return 1 ;; esac; 
 # Preflight: cele două cauze care produc mesaje greşit interpretate. Portul ocupat se
 # manifesta ca „nu a devenit healthy" după 90s; `cryptography` lipsă ca „✗ agent signature",
 # care se citeşte drept „semnătura e stricată", nu „îţi lipseşte un pachet".
-if want sig || want smoke || want e2e || want a11y || want fs || want fwd || want mobile; then
+if want sig || want smoke || want e2e || want a11y || want fs || want fwd || want mobile || want hscroll; then
   "$PY" -c 'import cryptography' 2>/dev/null || {
     echo "$PY nu are pachetul 'cryptography' — pip install cryptography" >&2; exit 2; }
 fi
@@ -139,7 +139,7 @@ if want unit; then
     echo "'$PIPAUDIT' lipseşte şi n-am putut instala pip-audit — pip install pip-audit" >&2; exit 2; }
 fi
 for prt in $P1 $P2 $P3 $P4 $P5 $P6 $P7; do
-  case " $ONLY " in *" all "*|*" smoke "*|*" e2e "*|*" a11y "*|*" fs "*|*" fwd "*|*" mobile "*|*" sso "*|*" backup "*|*" features "*|*" jump "*)
+  case " $ONLY " in *" all "*|*" smoke "*|*" e2e "*|*" a11y "*|*" fs "*|*" fwd "*|*" mobile "*|*" hscroll "*|*" sso "*|*" backup "*|*" features "*|*" jump "*)
     if ss -ltn 2>/dev/null | grep -q ":$prt "; then
       echo "portul $prt e ocupat — runner-ul are nevoie de $P1 şi $P2 (vezi nota de sus)" >&2
       exit 2
@@ -266,7 +266,7 @@ pwrun() {
     sh -c "cp /repo/$script /$(basename "$script") && node /$(basename "$script") \${SCRIPT_ARGS}"
 }
 
-if want smoke || want e2e || want a11y || want fs || want mobile; then
+if want smoke || want e2e || want a11y || want fs || want mobile || want hscroll; then
   say "pornesc containerul de smoke pe :$P1"
   boot $C1 $P1 "$BASE1" && ok "smoke container healthy" || { no "smoke container"; exit 1; }
 fi
@@ -276,7 +276,7 @@ fi
 # aşteaptă în gol butonul „Sign in": 30s × 10 device-uri, apoi un raport cu douăzeci de
 # „bug"-uri care n-au nicio legătură cu produsul. Exact tiparul care a produs deja un
 # „blocant" fals într-un audit extern: unealta a picat, nu aplicaţia, şi n-a spus-o.
-if { want mobile || want a11y; } && ! want e2e; then
+if { want mobile || want a11y || want hscroll; } && ! want e2e; then
   if docker exec $C1 python3 -c "import json,urllib.request;
 import sys; sys.exit(0 if json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/state'))['setup_required'] else 1)" 2>/dev/null
   then
@@ -388,6 +388,18 @@ say "mobile audit"
 mkdir -p "$OUT"
 pwrun scripts/mobile-audit.mjs -e SCRIPT_ARGS="$BASE1 /out" \
   && ok "mobile audit" || no "mobile audit"
+fi
+
+# ── derulare orizontală (3.12.2) ────────────────────────────────────────────
+# Desktop + telefon, multe tab-uri, fiecare buton nedistructiv: pagina nu are voie să se mişte
+# lateral. Auditul mobil nu prindea cazul (telefon, un tab). După `mobile`, pe acelaşi container:
+# are nevoie de contul şi de hostul create de e2e, şi apasă butoane care schimbă starea UI —
+# niciun pas de după nu mai foloseşte $C1. Exit 2 = unealta n-a putut audita (vezi ultima linie).
+if want hscroll; then
+say "horizontal-scroll audit"
+mkdir -p "$OUT"
+pwrun scripts/hscroll-audit.mjs -e SCRIPT_ARGS="$BASE1 /out" \
+  && ok "horizontal-scroll audit" || no "horizontal-scroll audit"
 fi
 
 # ── SSO login (contract de frontend) ────────────────────────────────────────

@@ -576,6 +576,17 @@ jobs:
             mcr.microsoft.com/playwright:v1.63.0-noble \
             sh -c 'cp /repo/scripts/mobile-audit.mjs / && node /mobile-audit.mjs http://127.0.0.1:8000 /out'
 
+      # Derulare orizontală (3.12.2): desktop + telefon, multe tab-uri, fiecare buton nedistructiv.
+      # Auditul mobil nu prindea cazul (telefon, un tab). Rulează ultimul pe containerul smoke: are
+      # nevoie de contul şi hostul din E2E şi apasă butoane care schimbă starea UI.
+      - name: Horizontal-scroll audit (desktop + phone, many tabs)
+        run: |
+          docker run --rm --network host \
+            -v "$GITHUB_WORKSPACE:/repo:ro" -v /tmp/wt-smoke/node_modules:/node_modules:ro \
+            -v /tmp/wt-shots:/out -w / \
+            mcr.microsoft.com/playwright:v1.63.0-noble \
+            sh -c 'cp /repo/scripts/hscroll-audit.mjs / && node /hscroll-audit.mjs http://127.0.0.1:8000 /out'
+
       - name: Mobile screenshots on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

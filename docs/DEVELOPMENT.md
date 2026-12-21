@@ -170,13 +170,14 @@ frontend/src/
 scripts/
   run-tests.sh             THE list of Python suites (ci · local · all) — CI and `make test` use it
   ci-local.sh              the CI job, locally: unit sig lint build smoke e2e a11y fs fwd mobile
-                           sso backup features jump (or `all`)
+                           hscroll sso backup features jump mqtt (or `all`)
   e2e-session.mjs          E2E with a REAL agent (runs in CI)
   e2e-jump.mjs · e2e-features.mjs · e2e-backup.mjs · e2e-restore.mjs   UI flows gated in CI
   e2e-links*.mjs · e2e-clipboard-*.mjs · e2e-tab-reorder.mjs · e2e-host-edit-input.mjs
                            focused browser checks, run by hand
   fs-test.sh · fwd-test.sh file operations · port forwarding (CI)
   mobile-audit.mjs         responsive audit on emulated devices (CI)
+  hscroll-audit.mjs        no sideways scrolling: desktop + phone, many tabs, every safe button (CI)
   smoke-boot.mjs           boot smoke test (UI starts with no JS errors)
   sso-login.mjs            SSO login UI contract when OIDC is on (CI)
   sign-agent.py · gen-signing-key.py · check-rollover.py   agent signing (the key stays offline)
@@ -232,6 +233,13 @@ administer your servers with. The CI chain, in order:
    anti-CSWSH).
 6. **Mobile audit** (`scripts/mobile-audit.mjs`) — 11 emulated device profiles (iPhone/iPad/
    Android, WebKit + Chromium, plus a 320 px reflow case); any layout regression blocks the image.
+   **Horizontal-scroll audit** (`scripts/hscroll-audit.mjs`) — runs right after it on the same
+   container. Two desktop widths and a phone, a dozen open tabs. It opens every button that does
+   not destroy or change anything, plus the buttons inside each dialog or menu that opens, and
+   after each one it swipes sideways and tabs through the page. It fails if the page gets wider
+   than the screen, if a positioned element escapes every `overflow` (the 3.12.2 bug: one hidden
+   screen-reader label per tab), or if a clipping container moves sideways. Exit 2 means the tool
+   could not audit (no online host, or under 80% of the buttons reached), not a pass.
 7. **Accessibility** (axe-core, `A11Y_MAX_SERIOUS=0`) — a single serious violation
    fails the build.
 8. **SSO login UI** (`scripts/sso-login.mjs`) — the frontend contract when OIDC is on.
