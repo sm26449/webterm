@@ -111,7 +111,8 @@ const api = (page, path, opts) => page.evaluate(async ({ path, opts }) => {
 const browser = await chromium.launch()
 const coverage = []
 let toolError = ''
-const madeSids = []
+const madeSids = []   // create de audit: le închidem la final
+const tabSids = []    // deschise ca tab-uri: cele găsite vii + cele create
 try {
   for (const v of VIEWS) {
     const { name, ...opts } = v
@@ -129,27 +130,35 @@ try {
     await poke(name, page, 'dashboard')
 
     // un host online; sesiunile le creăm o singură dată (prima vedere) şi le refolosim
-    if (!madeSids.length) {
+    if (!tabSids.length) {
       const hosts = (await api(page, '/api/hosts')).body
       const host = (Array.isArray(hosts) ? hosts : hosts?.hosts || []).find((h) => h.online)
       if (!host) { toolError = 'no online host (run e2e first)'; break }
-      for (let i = 0; i < TABS; i++) {
+      // paşii de dinainte (e2e, a11y, fs, mobile) lasă sesiuni vii pe host, iar plafonul e 32: le
+      // refolosim ca tab-uri şi creăm doar cât lipseşte, până la plafon. Le închidem doar pe ale noastre.
+      const listed = (await api(page, '/api/sessions')).body
+      const live = (Array.isArray(listed) ? listed : listed?.sessions || [])
+        .filter((s) => s.host_id === host.id && ['live', 'creating'].includes(s.state)).map((s) => s.id)
+      tabSids.push(...live.slice(0, TABS))
+      while (tabSids.length < TABS) {
         const r = await api(page, `/api/hosts/${host.id}/sessions`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: `hscroll-long-session-name-${i}` }) })
-        if (!r.ok) { toolError = `could not create session ${i + 1}/${TABS}: ${r.status} ${r.body?.code || ''}`; break }
+          body: JSON.stringify({ title: `hscroll-long-session-name-${tabSids.length}` }) })
+        if (!r.ok) break   // plafonul: mergem cu câte avem, dacă ajung
         madeSids.push(r.body.id)
+        tabSids.push(r.body.id)
       }
-      if (toolError) break
+      // sub 8 tab-uri banda nu mai depăşeşte lăţimea la 1600 px: auditul n-ar mai testa cazul
+      if (tabSids.length < 8) { toolError = `only ${tabSids.length} sessions could be opened as tabs (need 8)`; break }
       await page.evaluate((h) => { location.hash = '#/h/' + h }, host.id)
       await page.waitForTimeout(1500)
       await poke(name, page, 'host page')
     }
-    for (const s of madeSids) {
+    for (const s of tabSids) {
       await page.evaluate((s) => { location.hash = '#/s/' + s }, s)
       await page.waitForTimeout(300)
     }
     await page.waitForTimeout(1500)
-    await poke(name, page, `session, ${madeSids.length} tabs`)
+    await poke(name, page, `session, ${tabSids.length} tabs`)
 
     const tag = (inner) => page.evaluate(({ inner, skip }) => {
       const S = new RegExp(skip, 'i')
@@ -171,7 +180,7 @@ try {
     }, { inner, skip: SKIP.source })
     // stare curată între butoane: o reîncărcare reală (un goto doar cu alt `#` lasă dialogurile deschise)
     const fresh = async () => {
-      await page.goto(`${BASE}/#/s/${madeSids.at(-1)}`)
+      await page.goto(`${BASE}/#/s/${tabSids.at(-1)}`)
       await page.evaluate(() => localStorage.setItem('wt-sidebar-collapsed', '0'))
       await page.reload()
       await page.waitForTimeout(1800)
