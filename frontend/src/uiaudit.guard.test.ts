@@ -161,3 +161,30 @@ describe('finisaje UI 3.6.3', () => {
     expect(file('./components/SessionView.tsx')).not.toContain("'wt-accent bg-ink-700'")
   })
 })
+
+// 3.12.1–3.12.2: derularea orizontală. Un container cu `overflow: hidden` rămâne derulabil (focusul
+// sau un gest îl deplasează), iar un element absolut fără strămoş poziţionat scapă de orice `overflow`
+// şi lăţeşte pagina. Verificarea în browser e în auditul de derulare (multe tab-uri, trei lăţimi);
+// aici păzim cele trei reguli care o ţin verde.
+describe('fără derulare orizontală (3.12.2)', () => {
+  const css = file('./index.css')
+  const block = (sel: string) => {
+    const m = css.match(new RegExp(`(^|\\n)${sel.replace('.', '\\.')} \\{([^}]*)\\}`))
+    if (!m) throw new Error(`lipseşte regula ${sel}`)
+    return m[2]
+  }
+  it('.sr-only e ancorat (top/left 0): nu poate lăţi pagina din poziţia lui statică', () => {
+    const b = block('.sr-only')
+    expect(b).toMatch(/position:\s*absolute/)
+    expect(b).toMatch(/top:\s*0/)
+    expect(b).toMatch(/left:\s*0/)
+  })
+  it('fereastra panoului şi gazda xterm taie cu `clip` (nederulabil), nu doar `hidden`', () => {
+    expect(block('.wt-window')).toMatch(/overflow:\s*clip/)
+    expect(block('.wt-term-host')).toMatch(/overflow:\s*clip/)
+    expect(file('./components/SessionView.tsx')).toContain('wt-term-host')
+  })
+  it('banda de tab-uri e bloc de conţinere pentru etichetele ascunse ale tab-urilor', () => {
+    expect(file('./components/TabBar.tsx')).toMatch(/className="relative flex min-w-0 flex-1 items-stretch gap-0\.5 overflow-x-auto/)
+  })
+})

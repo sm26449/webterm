@@ -147,7 +147,11 @@ export default function TabBar(props: {
   }
   return (
     <nav aria-label={t('tabbar.openSessions')} className="wt-tabstrip flex items-stretch pt-1.5">
-    <div ref={scrollRef} className="flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto px-2">
+    {/* `relative`: bloc de conţinere pentru span-urile sr-only (absolute) din fiecare tab. Fără el, ele
+        se poziţionau faţă de pagină, nu faţă de bandă, deci scăpau de `overflow` al benzii ŞI al
+        rădăcinii aplicaţiei: cu multe tab-uri, documentul ajungea de câteva ori mai lat decât ecranul,
+        iar un gest orizontal sau focusul pe un tab muta toată aplicaţia spre stânga. */}
+    <div ref={scrollRef} className="relative flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto px-2">
       <button
         onClick={props.onHome}
         title={t('tabbar.home')}

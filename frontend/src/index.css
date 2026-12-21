@@ -1109,9 +1109,15 @@ textarea {
   background: var(--drawer-bg);
 }
 
-/* conținut doar pentru cititoare de ecran (anunțuri de context) */
+/* conținut doar pentru cititoare de ecran (anunțuri de context).
+   `top/left: 0`: fără ele, un element absolut rămâne la poziția lui statică; când nu are un strămoș
+   poziționat, se raportează la pagină și scapă de `overflow` al oricărui container. Cu 19 tab-uri,
+   eticheta din ultimul tab stătea la ~4000 px și lățea documentul: un gest orizontal muta toată
+   aplicația spre stânga (3.12.2). Ancorat în colțul blocului de conținere, nu mai poate ieși din ecran. */
 .sr-only {
   position: absolute;
+  top: 0;
+  left: 0;
   width: 1px;
   height: 1px;
   padding: 0;

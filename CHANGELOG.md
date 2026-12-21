@@ -9,6 +9,23 @@ back.
 
 ## [Unreleased]
 
+## [3.12.2] — 2026-12-21 · agent (65)
+
+A frontend-only fix. The agent is unchanged, so hosts keep agent 65 and nothing on them updates.
+
+### Fixed
+
+- **The app no longer slides sideways when many tabs are open.** Each tab carries a hidden status
+  label for screen readers. It was placed relative to the page, not to the tab bar, so neither the
+  tab bar nor the app clipped it. With many tabs the page became several times wider than the
+  screen. A sideways swipe on a touchpad, or focus moving to a tab, then shifted the whole app to
+  the left, sidebar included. The labels now stay inside the tab bar. Every hidden screen-reader
+  label is also pinned to the corner of its container, so no other one can widen the page this
+  way. 3.12.1 fixed a different cause of sideways scrolling (a shared session wider than a narrow
+  window). It did not fix this one. Afterwards a browser sweep opened every button and panel at
+  three widths (1036 px, 1600 px and a phone) with 19 tabs open. It found no other place where the
+  page scrolls sideways.
+
 ## [3.12.1] — 2026-12-20 · agent (65)
 
 A frontend-only fix. The agent is unchanged, so hosts keep agent 65 and nothing on them updates.
