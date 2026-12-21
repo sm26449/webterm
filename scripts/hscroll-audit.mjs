@@ -236,5 +236,9 @@ const thin = coverage.filter((c) => c.total && c.tried / c.total < 0.8).map((c) 
 if (!toolError && coverage.length < VIEWS.length) toolError = `only ${coverage.length}/${VIEWS.length} views ran`
 if (!toolError && thin.length) toolError = `coverage below 80%: ${thin.join(', ')}`
 if (toolError) console.log('TOOL ERROR: ' + toolError)
+// pe GitHub Actions jurnalele cer autentificare, adnotările nu: motivul eşecului ajunge acolo
+const gh = (m) => console.log('::error title=hscroll-audit::' + m.replace(/%/g, '%25').replace(/\r?\n/g, '%0A'))
+if (toolError) gh('could not audit: ' + toolError)
+if (findings.size) gh(`${findings.size} findings; first: ` + [...findings.values()].slice(0, 3).map((f) => `${f.view} | ${f.step} | ${f.kind} | ${f.el || ''}`).join(' ;; '))
 console.log(`HSCROLL-SUMMARY findings=${findings.size} views=${coverage.length}/${VIEWS.length} coverage="${coverage.map((c) => `${c.name} ${c.tried}/${c.total}+${c.inner}`).join('; ')}"${toolError ? ' tool_error="' + toolError.replace(/"/g, "'") + '"' : ''}`)
 process.exit(findings.size ? 1 : toolError ? 2 : 0)
