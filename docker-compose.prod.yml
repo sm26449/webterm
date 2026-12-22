@@ -266,6 +266,12 @@ services:
       WEBTERM_ALERT_WEBHOOK: ${WEBTERM_ALERT_WEBHOOK:-}
       WEBTERM_INTEGRATION_WEBHOOK_URL: ${WEBTERM_INTEGRATION_WEBHOOK_URL:-}
       WEBTERM_INTEGRATION_WEBHOOK_SECRET: ${WEBTERM_INTEGRATION_WEBHOOK_SECRET:-}
+      # signed launch ("Open terminal" from Kolokat, docs/design/SIGNED-LAUNCH.md): off unless both are set;
+      # the public key(s) are Ed25519 PEM, best mounted read-only and named by the _FILE variable
+      WEBTERM_LAUNCH_ISSUER: ${WEBTERM_LAUNCH_ISSUER:-}
+      WEBTERM_LAUNCH_PUBKEY: ${WEBTERM_LAUNCH_PUBKEY:-}
+      WEBTERM_LAUNCH_PUBKEY_FILE: ${WEBTERM_LAUNCH_PUBKEY_FILE:-}
+      WEBTERM_LAUNCH_LINK_URL: ${WEBTERM_LAUNCH_LINK_URL:-}
       # security: who may set X-Forwarded-For, and how long sessions last
       WEBTERM_TRUSTED_PROXY_HOPS: ${WEBTERM_TRUSTED_PROXY_HOPS:-1}
       WEBTERM_TRUSTED_PROXY_CIDRS: ${WEBTERM_TRUSTED_PROXY_CIDRS:-}

@@ -373,6 +373,22 @@ file, which needs write access to the data directory, and whoever has that can a
 change the database and the key file directly. A second gateway would add data corruption, not
 access. Accepted (quality report 2026-12-15, formal model of the lock).
 
+**A leaked signed-launch key signs in as linked accounts.** With the signed launch configured
+(`WEBTERM_LAUNCH_ISSUER` + an Ed25519 public key, [SIGNED-LAUNCH.md](design/SIGNED-LAUNCH.md)),
+whoever holds the launcher's private key can mint assertions for any identity a person has linked,
+and so sign in to those EverShell accounts **without their password**, and without a second factor
+when the account has neither TOTP nor a passkey (the person still has to press Continue in that
+browser, which an attacker driving their own browser does). Limits that hold even then: no account
+that was never linked by hand (linking starts in EverShell, needs re-authentication and a nonce
+bound to the person's own browser session, and a link sent to someone else links nothing); never an
+Owner account, checked at every launch (INV-16); TOTP or a passkey asked when the account has one;
+roles, step-up on *Require 2FA* hosts and re-auth for secrets unchanged; assertions single-use and
+≤60 s; every launch sign-in audited and alerted like any new sign-in; the keys come only from the
+environment or a file, so a hijacked browser session cannot add a launcher. *Mitigations:* keep the
+private key in the launcher's secret store, rotate it (several public keys may be trusted at once),
+ask people with access that matters to enable TOTP or a passkey, and remove a key from the
+environment to stop every launch at once. Accepted by design (owner decisions D1–D4, 2026-12-22).
+
 ## Outbound connections the gateway makes on its own
 
 There is **no telemetry**: nothing the gateway sends carries an identifier, a host list, or

@@ -28,6 +28,7 @@ The rules are ordered from "a mistake leaks a secret or grants access" to "a mis
 | [INV-13](#inv-13) | Closing an idle session automatically never touches a session that is in use, kept, or unannounced |
 | [INV-14](#inv-14) | A protected volume never opens without its own key, and never falls back to the old one (3.8) |
 | [INV-15](#inv-15) | The published snapshot is current truth from this instance only (3.9) |
+| [INV-16](#inv-16) | A signed launch signs in only to an account linked to it by hand, never an Owner, and asks the account's own second factor |
 
 ---
 
@@ -598,3 +599,37 @@ phase 3 the event payloads and the queue).
 
 **Enforced in**: `mqtt_api.py` `_handoff_stmt`, `_old_dest`; `mqttlink.py` `read_managed`, `load_route`, `_password_of`, `_may_connect`, `Link._connect`, `test_publish`, `clear_collision`, `_latch`, `_handoff_step`, `_retire`, `_snapshot_tick`, `_lineage`; `mqtthold.py` `derive`, `decide`, `ensure_identity`, `Writer`, `PRUNE_HANDOFFS_SQL`; `mqttevents.py` `observe`, `refresh`, `_sweep`, `_pass_ok`, `build`, `ensure_incarnation`, `supersedes`; `backup_api.py` `observe_backup_records`; `backup.py` `write_receipt`, `_legacy_apply_id`, `read_receipt`; `keys.py` `RESTORE_META_NAMES`; `mqtt_api.py` `save_mqtt`, `decide_hold`, `reconnect_mqtt`, `dismiss_retired`; `main.py` `lifespan`; `mqttqueue.py` `dispatch`, `fields_of`, `render`, `capture`, `bind`, `take`, `requeue`; `email_alerts.py` `_fire`; `mqttlink.py` `_events_tick`, `_bind_queue`, `_status_name`.
 **Tests**: `mqtt_events`, `mqtt_link`, `mqtt_contract`, `mqtt_settings`, `backup`, `backup_protected`, `boot_keys`.
+
+<a id="inv-16"></a>
+## INV-16: a signed launch signs in only to an account linked to it by hand, never an Owner
+
+**Rule** (the signed launch, "Open terminal" from an external control plane such as Kolokat,
+[SIGNED-LAUNCH.md](SIGNED-LAUNCH.md), owner decisions D1–D4 of 2026-12-22 and the review fixes).
+- A launch maps an external identity (`iss` + `sub`) only to the account that identity was
+  **linked to by hand**. There is no match by email and no account created at launch; an unlinked
+  identity gets the same refusal as a bad signature. Whoever holds the launcher's private key must
+  not be able to sign in as someone who never linked (D2).
+- **Linking starts only in EverShell**: the signed-in person re-authenticates in Settings, the
+  server binds a single-use nonce (≤10 min) to that account **and that web session**, and the
+  launcher must return it signed (`act: link`, `link_nonce`) to the same browser session. A launch
+  link received from someone else can never link their identity to your account (the earlier
+  "confirm after sign-in" dialog could be phished).
+- **Owners are never launched or linked**: checked at every launch, at the continue / second-factor
+  step and when linking starts and finishes. Owner-level means Owner @ all, Owner on any scope, or
+  any binding with an Owner-only permission. A leaked launcher key never yields an Owner session (D1).
+- A launch that **creates** a session never sets the cookie straight away: the page first says which
+  account and issuer it signs in as and waits for Continue, or asks the account's TOTP / passkey
+  when it has one (D3). Both use a single-use server ticket. An existing session of the same
+  account is reused; a session of **another** account in the same browser is a refusal, said by name.
+- The assertion is single-use (`jti` claimed by insert), lives at most 60 s, is `EdDSA` only, and
+  the trusted keys and the link URL come from the environment or a file, never from Settings (D4).
+  Every refusal of an assertion is the same `401 launch.invalid`; the real reason goes only to the
+  audit log. The browser takes the host to open only from the server's answer, never from the
+  unverified assertion.
+- A launch only signs in. Roles, step-up on *Require 2FA* hosts (INV-04, INV-06) and re-auth for
+  secrets apply unchanged.
+
+**Enforced in**: `launch.py` `verify`, `claim_jti`, `linked_account`, `owner_level`, `factors`,
+`new_link_nonce`, `take_link_nonce`, `new_factor_ticket`; `launch_api.py` `_account_ok`,
+`_other_account`, `_finish_link`, `launch_signin`, `launch_verify`, `launch_link_start`.
+**Tests**: `signed_launch`.

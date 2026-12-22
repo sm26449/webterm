@@ -32,6 +32,11 @@ def _rp_id() -> str:
     return urlparse(config.PUBLIC_URL).hostname or "localhost"
 
 
+def rp_id() -> str:
+    """Public pentru lansarea semnată (launch.py), care rulează ceremonia passkey pe biletul ei."""
+    return _rp_id()
+
+
 def available() -> bool:
     """WebAuthn rp_id must be a domain; IP addresses don't qualify."""
     host = urlparse(config.PUBLIC_URL).hostname or ""

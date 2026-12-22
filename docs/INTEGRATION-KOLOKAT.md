@@ -34,6 +34,10 @@ by `scripts/gen-openapi.py`, and a test fails when the file and the code disagre
    curl -fsS "https://webterm.example/install/group/<token>.sh?external_id=kolokat:node/17" | sh
    ```
 
+   There is no terminal, so the installer asks nothing. Run as root it installs the agent under
+   a dedicated user `webterm` (created if missing); add `-s -- --current-user` to keep it as the
+   user running the command, or `-s -- --user NAME` for another one.
+
    For a single machine, put `"external_id"` in step 2 (`max_uses: 1`) and run `install_command`
    unchanged.
 
@@ -125,6 +129,65 @@ at most), so a gateway restart loses what was queued, and after a restart the ga
 only changes it sees from then on. Treat events as hints and `GET /api/integration/hosts` (the
 `online` field) as the truth; poll it after your own restart and from time to time.
 
+## Open terminal from another system
+
+Two ways to send a person from the control plane straight to a machine in EverShell.
+
+**A plain link** needs nothing configured: `https://webterm.example/#/x/<external_id>` opens the
+"New session" launcher of the host with that `external_id`. If the person is not signed in, the
+sign-in page comes first and the host opens right after. A host that does not exist and a host
+the person may not see give the same "you don't have access to this host" message.
+
+**A signed launch** also skips the EverShell sign-in. It is off until both settings exist:
+
+```sh
+WEBTERM_LAUNCH_ISSUER=https://kolokat.example          # must equal the assertion's `iss`
+WEBTERM_LAUNCH_PUBKEY_FILE=/run/secrets/launch_pub.pem # Ed25519 public key(s), PEM; several = rotation
+WEBTERM_LAUNCH_LINK_URL=https://kolokat.example/evershell/link   # where linking is confirmed
+```
+
+Keys live only in the environment or a file, never in Settings, so a hijacked browser session
+cannot add its own launcher. The control plane signs a short assertion with its Ed25519 private
+key (JWS compact, `alg: EdDSA`, `kid` = hex SHA-256 of the raw 32-byte public key) and sends the
+browser to `https://webterm.example/launch#a=<JWS>`. The assertion goes in the fragment, so it
+never reaches access logs or the `Referer` header. Claims: `iss`, `aud` (= `WEBTERM_PUBLIC_URL`),
+`sub` (the person's stable id in the control plane), `email`, `host` (the `external_id`),
+`act: "terminal"`, `jti` (unique), `iat`, `exp` (at most 60 s after `iat`). The full format is the
+`LaunchAssertion` schema in the OpenAPI document. In Python with PyJWT:
+
+```python
+jwt.encode({"iss": ISS, "aud": GW, "sub": person_id, "email": email, "host": external_id,
+            "act": "terminal", "jti": secrets.token_hex(16), "iat": now, "exp": now + 30},
+           private_key, algorithm="EdDSA", headers={"kid": kid})
+```
+
+**Linking, once per person.** A launch signs in only an account its owner linked by hand. Set
+`WEBTERM_LAUNCH_LINK_URL` to a page of the control plane; then:
+
+1. In EverShell, the person opens Settings → Account & security → Sign-ins from other systems →
+   **Link account from another system** and re-authenticates.
+2. EverShell sends the browser to `WEBTERM_LAUNCH_LINK_URL?nonce=<nonce>&aud=<WEBTERM_PUBLIC_URL>`.
+3. The control plane signs the person in on its side and sends the browser back to
+   `<aud>/launch#a=<JWS>` with the usual claims (no `host`), `act: "link"` and
+   `link_nonce: <nonce>`, within 10 minutes. The nonce works once, only in the browser session
+   that asked for it, so a link sent to someone else links nothing.
+
+What the person sees:
+
+- A launch that would create a new session shows "You are being signed in to EverShell as
+  <account> via <issuer>" with Continue / Cancel. If the account has TOTP or a passkey, that step
+  asks for it instead.
+- **Owner accounts can never be launched or linked**; Owners sign in to EverShell directly, so a
+  leaked launcher key cannot produce an Owner session.
+- If the browser is already signed in to **another** EverShell account, the launch is refused and
+  says so. If it is the same account, the host just opens.
+- Any other refusal (unlinked, expired, replayed, bad signature, disabled account…) shows "this
+  launch link is no longer valid", the normal sign-in page and a hint to link the account in
+  Settings. The exact reason is in the audit log.
+
+A launch only signs the person in: roles still decide what they see, hosts marked *Require 2FA*
+still ask for step-up, and revealing secrets still asks for re-authentication.
+
 ## Network layout
 
 Agents and people can use different names. `WEBTERM_PUBLIC_URL` is what browsers open;
@@ -139,8 +202,6 @@ machines that only have the VPN must be able to resolve and reach that name too.
   environment-only).
 - A health route for an external probe beyond `GET /healthz` (which answers whether the process
   and its database are up, without version or agent-channel state).
-- "Open terminal" from the control plane: a deep link by `external_id`, or a signed launch
-  assertion. People sign in to EverShell with their own account and second factor.
 - A non-interactive installer with JSON output and documented exit codes, `--gateway-ca`.
 - JSON logs and configuration without the first-run page.
 - Folders as a tree (nested display, a role over a whole subtree).

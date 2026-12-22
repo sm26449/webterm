@@ -1657,7 +1657,7 @@ Legend:
 - **⚠**: the route leaks cross-host information today for a scoped user and needs filtering.
 
 The table covers every route of every router mounted in `main.py` (`api.py`, `hosts_api.py`, `forward_api.py`, `backup_api.py`, `docker_api.py`, `services_api.py`, `deploy_keys_api.py`, `files_api.py`, `share_api.py`, `webauthn_api.py`
-for `/api/webauthn/*`, `oidc_api.py` for `/api/oidc/*`, `scim.py`), plus the forward proxy (an
+for `/api/webauthn/*`, `oidc_api.py` for `/api/oidc/*`, `launch_api.py` for `/api/launch*`, `scim.py`), plus the forward proxy (an
 HTTP middleware plus ASGI WS middleware in `main.py`) and the SPA/asset catch-all. It is edited by
 hand, one row per method; `tests/route_auth_test.py` fails when a row is missing or its Perm differs
 from the route's `authz.perm(...)`. To find a route in the code:
@@ -1690,6 +1690,9 @@ describe the pre-3.6 state this design started from.
 | `/api/oidc/status` | GET | — | P | |
 | `/api/oidc/login` | GET | — | P | `intent=stepup&host_id` → step-up callback must require `host.view` on that host |
 | `/api/oidc/callback` | GET | — | P | provisioning + **group → binding re-sync** (§A.7) |
+| `/api/launch` | POST | — | P | signed launch (SIGNED-LAUNCH.md): Ed25519 assertion, single-use `jti`; hand-linked non-Owner accounts only; `act=link` + `link_nonce` finishes a link only in the session that started it; uniform `401 launch.invalid` |
+| `/api/launch/passkey-options` | POST | — | P | second factor of a launch (D3): factor ticket |
+| `/api/launch/verify` | POST | — | P | continue screen or second factor (ticket); TOTP or passkey of the ticket's account, rate-limited like `/api/login` |
 
 ### A.2 Account and self-service (S)
 
@@ -1728,6 +1731,9 @@ describe the pre-3.6 state this design started from.
 | `/api/webauthn/stepup/verify` | POST | `host.view` | H(body) | idem; also resolves pending SSH approvals (3.7) |
 | `/api/webauthn/credentials` | GET | — | S | |
 | `/api/webauthn/credentials/{cred_id}` | DELETE | — | S | |
+| `/api/launch/link` | POST | — | S | starts linking: reauth + second gate, refused for Owners; nonce bound to this web session, redirect to `WEBTERM_LAUNCH_LINK_URL` (INV-16) |
+| `/api/launch/links` | GET | — | S | own launcher identity links |
+| `/api/launch/links/{link_id}` | DELETE | — | S | own link only |
 | `/api/me/permissions` | GET | — | S | §A.9 (3.6.0) |
 | *new* `/api/account/ssh-keys` (3.7) | GET/POST/DELETE | — | S | second gate on POST/DELETE |
 

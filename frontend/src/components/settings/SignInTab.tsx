@@ -1,7 +1,7 @@
 import { startRegistration } from '@simplewebauthn/browser'
 import qrcode from 'qrcode-generator'
 import { useEffect, useState } from 'react'
-import { errText, api, Host, withSecondFactor as withSecondFactorT } from '../../lib/api'
+import { errText, api, Host, withAccessReauth, withSecondFactor as withSecondFactorT } from '../../lib/api'
 import { useI18n } from '../../lib/i18n'
 import { useConfirm } from '../../lib/confirm'
 import { fmtTs } from '../../lib/tz'
@@ -14,6 +14,7 @@ import type { LoadState } from '../../lib/loadable'
 import { Button, ErrorState, Field, SettingsSection } from '../ui'
 import HelpTip from '../HelpTip'
 import SectionLoading from './SectionLoading'
+import { fetchSelfRow } from './users/shared'
 
 interface Passkey {
   id: number
@@ -101,6 +102,47 @@ export default function SignInTab(props: { webauthnAvailable: boolean }) {
       })
       .catch((e) => setTotpState({ status: 'error', error: errText(e, t) }))
 
+  // Lansarea semnată (SIGNED-LAUNCH.md, D2): identităţile din alt sistem legate de contul tău. Secţiunea
+  // apare doar dacă instanţa are un lansator configurat sau dacă ai deja o legătură (de scos).
+  type LaunchLink = { id: number; issuer: string; subject: string; email: string; created: number }
+  const [launchLinks, setLaunchLinks] = useState<{ enabled: boolean; can_link?: boolean; links: LaunchLink[] } | null>(null)
+  const [linksErr, setLinksErr] = useState('')
+  const [linkMsg, setLinkMsg] = useState('')
+  const [unlinking, setUnlinking] = useState<number | null>(null)
+  const loadLinks = () => api<{ enabled: boolean; can_link?: boolean; links: LaunchLink[] }>('/api/launch/links')
+    .then((r) => setLaunchLinks(r))
+    .catch(() => setLaunchLinks(null))
+  // Legarea porneşte DOAR de aici (M1 din revizuire): re-auth, apoi serverul dă un nonce legat de
+  // ACEASTĂ sesiune şi adresa lansatorului; lansatorul ne întoarce pe /launch cu nonce-ul semnat.
+  const [linking, setLinking] = useState(false)
+  async function startLink() {
+    setLinksErr(''); setLinkMsg(''); setLinking(true)
+    try {
+      const r = await withAccessReauth(t, t('settings.launchLinkPrompt'), (cred) => withSecondFactor((extra) =>
+        api<{ redirect: string }>('/api/launch/link', { method: 'POST', body: JSON.stringify({ ...cred, ...extra }) })),
+      { me: await fetchSelfRow().catch(() => null) })
+      if (r === null) return
+      if (!/^https?:\/\//i.test(r.redirect)) throw new Error(t('settings.error'))
+      window.location.href = r.redirect
+    } catch (err) {
+      setLinksErr(errText(err, t) || t('settings.error'))
+    } finally {
+      setLinking(false)
+    }
+  }
+  async function unlink(l: LaunchLink) {
+    setLinksErr(''); setLinkMsg(''); setUnlinking(l.id)
+    try {
+      await api(`/api/launch/links/${l.id}`, { method: 'DELETE' })
+      setLinkMsg(t('settings.launchLinkRemoved'))   // DOAR după răspunsul reuşit
+    } catch (err) {
+      setLinksErr(errText(err, t) || t('settings.deleteFailed'))
+    } finally {
+      setUnlinking(null)
+      void loadLinks()
+    }
+  }
+
   const load = () =>
     api<Passkey[]>('/api/webauthn/credentials')
       .then((r) => { setPasskeys(r); setPkState({ status: 'ok' }) })
@@ -111,6 +153,7 @@ export default function SignInTab(props: { webauthnAvailable: boolean }) {
     void load()
     void loadTotp()
     void loadDevices()
+    void loadLinks()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -520,6 +563,41 @@ export default function SignInTab(props: { webauthnAvailable: boolean }) {
         )}
         <p role="alert" className={totpErr ? 'mt-2 text-sm wt-danger' : 'sr-only'}>{totpErr}</p>
       </SettingsSection>
+
+      {/* ── Sign-ins from other systems (lansarea semnată) ── */}
+      {launchLinks && (launchLinks.enabled || launchLinks.links.length > 0) && (
+        <SettingsSection data-setting-id="launchLinks" className="mt-4" title={t('settings.launchLinks')}
+          description={t('settings.launchLinksHint')}
+          footer={launchLinks.can_link ? (
+            <Button variant="primary" type="button" loading={linking} disabled={linking}
+              onClick={() => { void startLink() }}>{t('settings.launchLinkStart')}</Button>
+          ) : undefined}>
+          {launchLinks.links.length === 0 ? (
+            <div className="text-xs text-slate-500">{t('settings.launchLinksNone')}</div>
+          ) : (
+            <div className="space-y-1">
+              {launchLinks.links.map((l) => (
+                <div key={l.id} className="flex items-center justify-between gap-3 rounded-md bg-ink-800 px-3 py-2 text-sm">
+                  <div className="min-w-0">
+                    <div className="truncate text-slate-200">{l.email || l.subject}</div>
+                    <div className="mt-0.5 truncate text-2xs text-slate-500">
+                      {t('settings.launchLinkFrom', { issuer: l.issuer, when: fmtTs(l.created) })}
+                    </div>
+                  </div>
+                  <Button variant="secondary" size="sm" type="button" className="shrink-0"
+                    loading={unlinking === l.id} disabled={unlinking !== null}
+                    aria-label={t('settings.launchLinkRemoveAria', { issuer: l.issuer })}
+                    onClick={() => { void unlink(l) }}>
+                    {t('settings.launchLinkRemove')}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+          <p role="status" className={linkMsg ? 'mt-2 text-sm wt-good' : 'sr-only'}>{linkMsg}</p>
+          <p role="alert" className={linksErr ? 'mt-2 text-sm wt-danger' : 'sr-only'}>{linksErr}</p>
+        </SettingsSection>
+      )}
     </div>
   )
 }

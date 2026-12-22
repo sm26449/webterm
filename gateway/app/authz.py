@@ -842,6 +842,12 @@ PUBLIC: dict[str, str] = {
     "/api/oidc/login": "starts the OIDC flow — BEFORE there is a session (redirect to the IdP)",
     "/api/oidc/callback": ("the IdP return: guarded by `state` (anti-CSRF, single-use) and the "
                            "id_token validation; a step-up callback re-checks host.view"),
+    "/api/launch": ("signed launch (SIGNED-LAUNCH.md): the Ed25519 assertion IS the credential "
+                    "(single-use jti, <=60 s); only a hand-linked, non-Owner account; uniform 401"),
+    "/api/launch/passkey-options": ("second factor of a launch: the server-side factor ticket "
+                                    "(single-use, 5 min) is the credential"),
+    "/api/launch/verify": ("idem; the ticket + the account's own TOTP or passkey (or the person's "
+                           "Continue on the confirm screen), rate-limited like /api/login"),
 }
 
 SELF: dict[tuple, str] = {
@@ -890,6 +896,11 @@ SELF: dict[tuple, str] = {
     ("POST", "/api/webauthn/register/verify"): "own passkey enrolment (second gate)",
     ("GET", "/api/webauthn/credentials"): "own passkeys",
     ("DELETE", "/api/webauthn/credentials/{cred_id}"): "own passkey (reauth + second gate)",
+    ("POST", "/api/launch/link"): ("START linking a launcher identity to OWN account: reauth + "
+                                   "second gate, refused for Owners; returns a nonce bound to this "
+                                   "web session and the launcher's redirect URL"),
+    ("GET", "/api/launch/links"): "own launcher identity links",
+    ("DELETE", "/api/launch/links/{link_id}"): "own launcher identity link (only reduces access)",
 }
 
 

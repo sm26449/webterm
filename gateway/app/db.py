@@ -610,6 +610,23 @@ CREATE TABLE IF NOT EXISTS mqtt_handoff (
     created_at REAL NOT NULL,
     finished_at REAL
 );
+-- Lansarea semnată (docs/design/SIGNED-LAUNCH.md): `jti`-ul fiecărei aserţiuni folosite. Inserarea
+-- E revendicarea (cheie primară: a doua folosire = replay); rândurile mor după `exp` (janitor).
+CREATE TABLE IF NOT EXISTS launch_jti (
+    jti TEXT PRIMARY KEY,
+    exp REAL NOT NULL
+);
+-- Identitatea externă (iss + sub) legată O DATĂ, de mână, de un cont (D2 (b)): fără rând aici,
+-- o lansare nu deschide niciun cont. Ştergerea contului le şterge explicit (api.py, fără FK activ).
+CREATE TABLE IF NOT EXISTS launch_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    iss TEXT NOT NULL,
+    sub TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    email TEXT NOT NULL DEFAULT '',
+    created REAL NOT NULL,
+    UNIQUE(iss, sub)
+);
 """
 
 # additive migrations for DBs created by an older version

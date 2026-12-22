@@ -112,7 +112,7 @@ scope.
 {"id": 12, "token": "…", "expires": 1797000000.0, "max_uses": 3,
  "folder": "kolokat/project-x/nodes",
  "install_url": "https://webterm.example/install/group/….sh",
- "install_command": "(U=\"https://…\"; if command -v curl … | sh)"}
+ "install_command": "curl -fsS https://webterm.example/install/group/….sh | sh"}
 ```
 
 The token value is returned once. Run `install_command` on each machine (as the user the agent

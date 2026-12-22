@@ -11,6 +11,7 @@ import { initTheme } from './lib/theme'
 import { showFailsafe } from './lib/failsafe'
 import { I18nProvider, preloadLang } from './lib/i18n'
 import { ConfirmProvider } from './lib/confirm'
+import { captureLaunch } from './lib/launch'
 
 // xterm 5.x teardown race: when a terminal is disposed mid-transition (split↔tab), a DEFERRED
 // `Viewport.syncScrollArea` can still run on the already-disposed terminal and read
@@ -27,6 +28,10 @@ window.addEventListener('error', (e) => {
 }, true)
 
 initTheme()
+
+// Lansarea semnată (`/launch#a=<JWS>`, docs/design/SIGNED-LAUNCH.md): aserţiunea iese din bara de
+// adrese ÎNAINTEA primului render şi a oricărui alt cod care citeşte `location`; App o trimite prin POST.
+captureLaunch()
 
 // După un deploy, hash-urile chunk-urilor lazy se schimbă: un tab lăsat deschis
 // (WebTerm ţine sesiunile în tmux, aşa că oamenii chiar fac asta) încearcă apoi

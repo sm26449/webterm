@@ -269,7 +269,7 @@ core functionality (and `ProtectHome` would break browsing the user's home in th
 If you accept the tradeoff, install with the env flag set:
 
 ```sh
-WEBTERM_AGENT_HARDENED=1 curl -fsS https://<gw>/install/<token>.sh | sh
+curl -fsS https://<gw>/install/<token>.sh | WEBTERM_AGENT_HARDENED=1 sh
 ```
 
 This adds **only** `NoNewPrivileges=true` to the `[Service]` section. The cost: **`sudo` stops

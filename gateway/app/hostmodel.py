@@ -39,8 +39,8 @@ def hostkey_alarm(row):
             "first": bool(a.get("first"))}
 
 
-# Parola de instalare ajunge INTERPOLATĂ în one-liner-ul copiat de admin (curl -H 'X-Enroll-Pass: …',
-# iar la userul dedicat şi într-un `sh -c '…'`): un apostrof sau `$(…)` ar rupe/altera exact comanda
+# Parola de instalare ajunge INTERPOLATĂ în one-liner-ul copiat de admin (curl -H "X-Enroll-Pass: …"):
+# o ghilimea, un apostrof sau `$(…)` ar rupe/altera exact comanda
 # pe care o lipeşti pe host. Alfabet strict + plafon de lungime (argon2 pe input nelimitat = CPU
 # gratuit pentru oricine loveşte endpointul). Face adevărat comentariul „generată/validată" de la
 # emitere, care până acum promitea o validare inexistentă (audit 2026-09).
@@ -447,72 +447,62 @@ def host_online(row) -> bool:
 AGENT_USER = "webterm"          # userul dedicat propus în varianta cu privilegii minime
 
 
+def _install_fetch(enroll_token: str, password: str = "", group: bool = False) -> str:
+    """`curl … <URL>`: partea comună a celor două comenzi (per-host şi grup, utilizator curent şi
+    dedicat), ca o reparaţie să nu ajungă doar într-una."""
+    # gateway self-signed: chiar primul fetch trebuie să sară verificarea certificatului
+    flags = "-fsSk" if config.AGENT_INSECURE else "-fsS"
+    url = "%s/install/%s%s.sh" % (config.PUBLIC_URL, "group/" if group else "", enroll_token)
+    # Parola temporară călătoreşte ca HEADER, nu în URL: un proxy/access-log înregistrează
+    # metoda+URL-ul, nu anteturile, deci un URL scurs acolo NU conţine parola. Alfabetul ei e
+    # strict (`_ENROLL_PASS_RE`), fără ghilimele sau `$` — dar o punem între ghilimele oricum.
+    # Fără `-L`: la o redirecţionare curl ar trimite antetul cu parola şi către ALT host.
+    ph = ' -H "X-Enroll-Pass: %s"' % password if password else ""
+    return "curl %s%s %s" % (flags, ph, url)
+
+
 def install_command(enroll_token: str, password: str = "", group: bool = False,
                     install_tmux: bool = True) -> str:
     """The install one-liner for one host (`/install/<token>.sh`) or, with `group=True`, for a
     group enrolment token (`/install/group/<token>.sh`: run it on N machines, the gateway
-    creates one host per run). One builder for both, so a fix (the wget fallback below was
-    one) cannot land in only one of them."""
-    # self-signed gateway: the one-liner itself must skip cert verification
-    flags = "-fsSk" if config.AGENT_INSECURE else "-fsS"
-    wflags = " --no-check-certificate" if config.AGENT_INSECURE else ""
-    url = "%s/install/%s%s.sh" % (config.PUBLIC_URL, "group/" if group else "", enroll_token)
-    # Parola temporară călătoreşte ca HEADER, nu în URL: un proxy/access-log înregistrează
-    # metoda+URL-ul, nu anteturile, deci un URL scurs acolo NU conţine parola. Ambele mijloace
-    # de aducere (curl/wget) o trimit. Parola conţine doar caractere din alfabetul nostru
-    # (generată/validată), fără ghilimele — dar o punem între ghilimele oricum.
-    ch = ' -H "X-Enroll-Pass: %s"' % password if password else ""
-    wh = ' --header="X-Enroll-Pass: %s"' % password if password else ""
-    # Trei mijloace de aducere, în ordine: curl, wget, python3. Pe un Debian minimal nu există
-    # niciunul din primele două, iar forma veche (`curl || wget) | sh`) nu aducea nimic, îi dădea
-    # lui `sh` o intrare goală şi ieşea cu 0: instalarea „reuşea" în 47 ms fără să fi făcut nimic
-    # (2026-12-07, Debian 13). python3 e oricum cerut de agent, deci e acolo aproape mereu.
-    # Scriptul se aduce ÎNTÂI într-o variabilă: dacă lipseşte tot sau descărcarea eşuează, comanda
-    # spune ce lipseşte şi iese cu 1, în loc să ruleze nimic cu succes.
-    # Fără apostrofuri în text: `install_command_dedicated` îl pune între apostrofuri.
-    pyssl = ("import ssl;ssl._create_default_https_context=ssl._create_unverified_context;"
-             if config.AGENT_INSECURE else "")
-    pycode = (pyssl + "import sys,urllib.request as u;a=sys.argv;r=u.Request(a[1]);"
-              "[r.add_header(*[x.strip() for x in h.partition(chr(58))[::2]]) for h in a[2:]];"
-              "sys.stdout.buffer.write(u.urlopen(r,timeout=60).read())")
-    ph = ' "X-Enroll-Pass: %s"' % password if password else ""
-    # installerul instalează tmux când lipseşte şi poate (root / sudo fără parolă); refuzul
-    # operatorului (bifa din „Install agent") călătoreşte ca variabilă de mediu a scriptului
-    opt = "" if install_tmux else "export WEBTERM_NO_TMUX_INSTALL=1; "
-    # `|| S=""`: o descărcare ruptă la jumătate lasă în S un FRAGMENT de script; nevid, deci ar fi
-    # ajuns la `sh` şi ar fi rulat cât apucase să vină (review 3.10.2). Eşec = nimic de rulat.
-    return ('(' + opt + 'U="%s"; if command -v curl >/dev/null 2>&1; then S=$(curl %s%s "$U") || S="";'
-            ' elif command -v wget >/dev/null 2>&1; then S=$(wget -qO-%s%s "$U") || S="";'
-            ' elif command -v python3 >/dev/null 2>&1; then S=$(python3 -c "%s" "$U"%s) || S="";'
-            ' else echo "ERROR: this server has none of curl, wget or python3, so the installer cannot'
-            ' be downloaded. Install one of them (Debian/Ubuntu: apt install curl) and try again." >&2;'
-            ' exit 1; fi;'
-            ' [ -n "$S" ] || { echo "ERROR: the installer could not be downloaded from %s'
-            ' (check DNS, the firewall and the clock on this server)." >&2; exit 1; };'
-            ' printf "%%s\\n" "$S" | sh)'
-            % (url, flags, ch, wflags, wh, pycode, ph, config.PUBLIC_URL))
+    creates one host per run), as the CURRENT user: `curl -fsS <url> | sh`.
+
+    Decizie Stefan (2026-12-22): doar curl, fără lanţul de rezervă wget/python3 în comanda afişată.
+    Siguranţa la o descărcare ruptă stă în SCRIPT (installer/agent-install.sh): tot e în funcţii,
+    iar singura comandă e ultima linie, cu un marcaj de final."""
+    # refuzul operatorului de a instala tmux (bifa din „Install agent") e o opţiune a scriptului
+    tail = "" if install_tmux else " -s -- --no-tmux"
+    return "%s | sh%s" % (_install_fetch(enroll_token, password, group), tail)
 
 
 def install_command_dedicated(enroll_token: str, password: str = "") -> str:
-    """Aceeaşi instalare, dar sub un user dedicat, fără drepturi.
+    """Varianta recomandată: `curl … | sudo sh`.
 
-    Rulat ca root, agentul înseamnă root shell pe host: cine compromite gateway-ul sau contul
-    tău are hostul. Sub `webterm`, are doar ce are `webterm`.
+    Scriptul, rulat ca root, întreabă pe terminal sub ce user rulează agentul (implicit userul
+    dedicat `webterm`, fără parolă şi fără sudo) şi arată planul înainte să facă ceva; fără
+    terminal (automatizare) alege `webterm`. Ca root face DOAR userul, linger şi pachetul tmux;
+    restul rulează ca userul agentului. Rulat ca root, agentul ar însemna root shell pe host: cine
+    compromite gateway-ul sau contul tău ar avea hostul. Sub `webterm`, are doar ce are `webterm`."""
+    return "%s | sudo sh" % _install_fetch(enroll_token, password)
 
-    `loginctl enable-linger` NU e opţional aici: fără el, `systemd --user` opreşte serviciul
-    când userul n-are sesiune de login şi nu-l porneşte la boot — agentul ar părea că moare
-    singur. `useradd` e tolerat dacă userul există deja (|| true), ca să poţi relua comanda."""
-    inner = install_command(enroll_token, password)
-    # `sudo -u … -H sh -c`, NU `sudo -i`: cu `-i` sudo reconstruieşte comanda pentru shell-ul de
-    # login şi lasă `$` neescapat, deci bash-ul de login expanda `$U` şi `$S` (goale acolo) înainte
-    # ca `sh -c` să le vadă — de la 3.10.1 (când descărcarea a trecut printr-o variabilă) comanda
-    # asta nu mai putea aduce installerul (review 3.10.3). Fără `-i`, argv ajunge neatins; `-H`
-    # pune HOME-ul userului. sudo curăţă mediul, deci un `export WEBTERM_NO_TMUX_INSTALL=1` făcut
-    # înainte s-ar pierde: shell-ul EXTERIOR îi citeşte valoarea şi o dă mai departe explicit.
-    return ("sudo useradd -m -s /bin/bash %s 2>/dev/null || true; "
-            "sudo loginctl enable-linger %s; "
-            "sudo -u %s -H env WEBTERM_NO_TMUX_INSTALL=\"${WEBTERM_NO_TMUX_INSTALL:-}\" sh -c '%s'"
-            % (AGENT_USER, AGENT_USER, AGENT_USER, inner))
+
+def install_command_provision(enroll_token: str, install_tmux: bool = True) -> str:
+    """Comanda rulată de GATEWAY prin SSH („Install agent" pe un host SSH), nu afişată.
+
+    Instalează ca userul cu care s-a logat SSH-ul (`--current-user`, fără întrebări: nu există
+    terminal). Scriptul se aduce întâi într-un fişier temporar 0600 (are tokenul agentului) şi abia
+    apoi rulează: `curl | sh` cu o descărcare eşuată dă lui `sh` o intrare goală şi iese cu 0, iar
+    gateway-ul ar aştepta 40 s un agent care nu vine. Aşa, orice eşec iese cu 1 şi un mesaj clar.
+    Director temporar PRIVAT (`mktemp -d`, 0700), nu un fişier direct în /tmp: installerul refuză
+    să ruleze dintr-un folder în care oricine poate scrie (altcineva ar putea schimba scriptul între
+    descărcare şi rulare), iar /tmp e exact un asemenea folder (review 2026-12-22)."""
+    opts = " --current-user --yes" + ("" if install_tmux else " --no-tmux")
+    return ('command -v curl >/dev/null 2>&1 || { echo "ERROR: curl is not installed on this server, so the'
+            ' installer cannot be downloaded. Install it (Debian/Ubuntu: apt install curl) and try again." >&2;'
+            ' exit 1; }; d=$(mktemp -d) || exit 1; trap \'rm -rf "$d"\' EXIT; f="$d/evershell-install.sh";'
+            ' %s -o "$f" || { echo "ERROR: the installer could not be downloaded from %s (check DNS, the'
+            ' firewall and the clock on this server)." >&2; exit 1; }; sh "$f"%s'
+            % (_install_fetch(enroll_token), config.PUBLIC_URL, opts))
 
 
 async def validate_host(host: HostIn, user, grants=None) -> dict:

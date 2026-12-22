@@ -38,6 +38,356 @@ def check(name, cond, detail=""):
     print(f"  {'PASS' if cond else 'FAIL'} {name}" + ("" if cond else f"  --  {detail}"))
 
 
+import http.server  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import threading  # noqa: E402
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    """Server de test: /install/GOOD… răspunde cu un script mic, restul cu 404."""
+    def do_GET(self):
+        ok_path = self.path.startswith("/install/GOOD")
+        self.send_response(200 if ok_path else 404)
+        self.end_headers()
+        if ok_path:
+            self.wfile.write(b"echo RAN-OK\n")
+
+    def log_message(self, *a):
+        pass
+
+
+def write_new(path, text, mode=0o755):
+    """Scrie un fişier NOU: O_EXCL|O_NOFOLLOW, deci niciodată prin/peste un symlink sau un fişier
+    existent. Incident 2026-12-22: o unealtă falsă scrisă printr-un symlink spre /usr/bin/curl a
+    înlocuit curl-ul REAL al hostului (testele rulează ca root, pe hostul de producţie)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+
+
+def run_with(tools, cmd):
+    """Rulează `cmd` cu un PATH care conţine DOAR `sh` + uneltele date (host minimal)."""
+    bindir = tempfile.mkdtemp()
+    for tool in ("sh",) + tools:
+        os.symlink(shutil.which(tool), os.path.join(bindir, tool))
+    p = subprocess.run([os.path.join(bindir, "sh"), "-c", cmd], env={"PATH": bindir, "HOME": bindir},
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    return p.returncode, (p.stdout + p.stderr).decode()
+
+
+REAL_STAT = shutil.which("stat")
+BODY_OPEN = "cat <<'EVERSHELL_USER_PART'\n"
+BODY_CLOSE = "\nEVERSHELL_USER_PART\n"
+MARKER = "__evershell_complete__"
+# paşii 5-8 (partea rulată ca userul agentului) înlocuiţi cu un ecou: testăm partea de root
+# (opţiuni, alegerea userului, plan, useradd, linger, trecerea la user)
+STUB_BODY = ('echo "BODY uid=$(id -u) HOME=$HOME USER=${USER:-} LOGNAME=${LOGNAME:-} '
+             'PY=${WEBTERM_PYTHON:-} TOKOK=$([ -n "$TOKEN" ] && echo y) ARGS=$*"\n'
+             # sesiunea şi terminalul părţii de user (regresia HIGH din review: TIOCSTI pe tty-ul lui root)
+             'echo "SESS sid=$(awk \'{print $6}\' /proc/$$/stat) t0=$([ -t 0 ] && echo y || echo n)'
+             ' t1=$([ -t 1 ] && echo y || echo n) t2=$([ -t 2 ] && echo y || echo n)'
+             ' devtty=$( (: </dev/tty) 2>/dev/null && echo y || echo n) nousersite=${PYTHONNOUSERSITE:-}"\n'
+             '[ -f "$HOME/../../stub_exit" ] && exit 3\ntrue')   # env -i şterge variabilele: semnal prin fişier
+
+
+def section(script, start, end):
+    """Textul dintre două bannere ale installerului (funcţiile unui pas)."""
+    i = script.index(start)
+    return script[i:script.index(end, i)]
+
+
+def _fake_tools(d):
+    """Unelte false cu starea în fişiere sub `d` (env -i din installer şterge variabilele)."""
+    b = os.path.join(d, "bin")
+    os.makedirs(os.path.join(d, "users"))
+    os.makedirs(b)
+    tools = {
+        "id": 'case "$1 ${2:-}" in\n  "-u ") cat D/uid ;;\n'
+              '  "-un "|"-nu ") [ "$(cat D/uid)" = 0 ] && echo root || echo tester ;;\n'
+              '  "-u "*) [ -f "D/users/$2" ] && cat "D/users/$2" || exit 1 ;;\nesac\n',
+        "useradd": 'echo "useradd $*" >> D/log\nfor n in "$@"; do :; done\necho 1001 > "D/users/$n"\n'
+                   'mkdir -p "D/home/$n"\n',
+        "getent": '[ "$1" = passwd ] && [ -f "D/users/$2" ] && echo "$2:x:$(cat "D/users/$2"):1::D/home/$2:/bin/sh"\n',
+        # proprietarul home-ului: D/owner dacă e dat (cazul „altcineva"), altfel uid-ul userului
+        # `stat -c %a` (modul unui dosar) = stat-ul real; `%u` (proprietarul home-ului) = fals:
+        # D/owner dacă e dat (cazul „altcineva"), altfel uid-ul userului
+        "stat": 'for a in "$@"; do p=$a; done\n[ -f D/nostat ] && exit 1\n'
+                '[ "$2" = %a ] && exec ' + REAL_STAT + ' "$@"\n'
+                '[ -f D/owner ] && { cat D/owner; exit 0; }\ncat "D/users/${p##*/}"\n',
+        "loginctl": 'echo "loginctl $*" >> D/log\nexit $(cat D/loginctl_rc 2>/dev/null || echo 0)\n',
+        "runuser": 'echo "runuser $*" >> D/log\ncat "D/users/$2" > D/uid\n'
+                   'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n',
+        "sleep": 'exit 0\n',
+        "tmux": 'exit 0\n',             # niciun manager de pachete real, oricare ar fi uid-ul fals
+        "sudo": 'echo "sudo $*" >> D/log\nexec "$@"\n',
+        "curl": 'echo "curl $*" >> D/log\ncat D/script\n',
+    }
+    for name, body in tools.items():
+        write_new(os.path.join(b, name), "#!/bin/sh\n" + body.replace("D/", d + "/"))
+    return b
+
+
+def _prepare(script, uid, users, owner, linger_rc, flags=()):
+    d = tempfile.mkdtemp()                # dosar NOU şi gol: tot ce scriem aici e fişier nou
+    b = _fake_tools(d)
+    write_new(os.path.join(d, "uid"), uid + "\n", 0o644)
+    for n, u in (users or {}).items():
+        write_new(os.path.join(d, "users", n), u + "\n", 0o644)
+        os.makedirs(os.path.join(d, "home", n), exist_ok=True)
+    for name, val in (("owner", owner), ("loginctl_rc", linger_rc)):
+        if val is not None:
+            write_new(os.path.join(d, name), val + "\n", 0o644)
+    for f in flags:
+        write_new(os.path.join(d, f), "", 0o644)
+    write_new(os.path.join(d, "script"), script, 0o644)
+    home = os.path.join(d, "me")
+    os.makedirs(home)
+    return d, b, home
+
+
+def _log(d):
+    return open(os.path.join(d, "log")).read() if os.path.exists(os.path.join(d, "log")) else ""
+
+
+def _no_setsid_path(d):
+    """Un PATH cu tot din /usr/bin şi /bin în afară de setsid: doar symlink-uri într-un dosar nou,
+    niciunul deschis vreodată pentru scriere."""
+    sh = os.path.join(d, "shadow")
+    os.makedirs(sh)
+    for src in ("/usr/bin", "/bin"):
+        for n in os.listdir(src):
+            if n != "setsid" and not os.path.lexists(os.path.join(sh, n)):
+                os.symlink(os.path.join(src, n), os.path.join(sh, n))
+    return sh
+
+
+def run_wrapper(script, args, uid="1000", users=None, owner=None, linger_rc=None, env=None, shell="sh",
+                cmd=None, flags=(), no_setsid=False):
+    """Rulează installerul ca `curl | sh -s -- args`, într-o sesiune NOUĂ: fără terminal de control,
+    deci /dev/tty nu se deschide şi nu se pune nicio întrebare (ca la automatizare)."""
+    d, b, home = _prepare(script, uid, users, owner, linger_rc, flags)
+    rest = _no_setsid_path(d) if no_setsid else "/usr/bin:/bin"
+    e = dict({"PATH": b + ":" + rest, "HOME": home}, **(env or {}))
+    argv = [shell, "-c", cmd] if cmd else [shell, "-s", "--"] + list(args)
+    pr = subprocess.run(argv, input=None if cmd else script.encode(), env=e, cwd=d, start_new_session=True,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    return pr.returncode, pr.stdout.decode(), _log(d), d
+
+
+def run_tty(script, args, answers, uid="0", users=None, env=None, want_pid=False):
+    """La fel, dar cu un TERMINAL (pty) ca /dev/tty, iar scriptul tot pe stdin (pipe), ca la
+    `curl | sudo sh` într-o sesiune interactivă. `answers`: (prompt aşteptat, răspuns), în ordine."""
+    import pty
+    import select
+    d, b, home = _prepare(script, uid, users, None, None)
+    e = dict({"PATH": b + ":/usr/bin:/bin", "HOME": home}, **(env or {}))
+    r, w = os.pipe()
+    pid, fd = pty.fork()
+    if pid == 0:                          # copilul: terminalul pty e /dev/tty, stdin = scriptul
+        try:
+            os.chdir(d)
+            os.dup2(r, 0)
+            os.close(w)
+            os.execve("/bin/sh", ["sh", "-s", "--"] + list(args), e)
+        finally:
+            os._exit(127)
+    os.close(r)
+    threading.Thread(target=lambda: (os.write(w, script.encode()), os.close(w)), daemon=True).start()
+    out, pending, deadline = b"", list(answers), __import__("time").time() + 60
+    while __import__("time").time() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.5)
+        if ready:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+        if pending and pending[0][0].encode() in out.split(b"\n")[-1]:
+            os.write(fd, (pending.pop(0)[1] + "\n").encode())
+            out += b"\n"
+    _, status = os.waitpid(pid, 0)
+    res = (os.waitstatus_to_exitcode(status), out.decode(errors="replace"), _log(d), d)
+    return res + (pid,) if want_pid else res
+
+
+async def _installer_wrapper_checks(script):
+    # ── scriptul e sigur la trunchiere: totul e în funcţii, singura comandă e ultima linie ──
+    check("scriptul se termină cu apelul main + marcajul de final (rustup pattern)",
+          script.rstrip("\n").endswith('\nmain "$@" %s' % MARKER), script[-80:])
+    check("paşii 5-8 sunt un heredoc în funcţia user_part (nu cod rulat la citire)",
+          "\nuser_part() {\n" + BODY_OPEN in script and BODY_CLOSE + "}\n" in script)
+    check("niciun marcaj @@…@@ rămas necompletat", "@@" not in script)
+    head = script[:script.index("# ---- end of generated values ----")]
+    check("antetul spune ce face şi ce NU face, înainte de valori",
+          "What it does, in order" in head and "What it does NOT do" in head and "# ---- Values for this host" in head)
+    body = script[script.index(BODY_OPEN) + len(BODY_OPEN):script.index(BODY_CLOSE)]
+    tmp = tempfile.mkdtemp()
+    for name, text in (("installer.sh", script), ("body.sh", body)):
+        path = os.path.join(tmp, name)
+        write_new(path, text, 0o644)
+        for sh in ("sh", "dash", "bash"):
+            if shutil.which(sh):
+                pr = subprocess.run([sh, "-n", path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                check("%s -n %s: sintaxă validă" % (sh, name), pr.returncode == 0, pr.stdout[-300:])
+    check("verificarea HOME e în paşii 5-8 (rulează ca userul ţintă, nu ca root)", 'case "${HOME:-}" in' in body)
+    check("ca root doar userul, linger şi tmux: paşii de agent/serviciu sunt doar în partea de user",
+          all(x in body for x in ("fetch_and_verify_agent()", "install_service()", "install_shell_integration()"))
+          and "useradd" not in body and "install_tmux" not in body)
+
+    # Fiecare prefix al scriptului real (o descărcare ruptă) nu rulează nimic: niciun tool apelat,
+    # niciun pas început. Un pas mare prin tot scriptul + fiecare octet din ultimele 60 (fără ultimul:
+    # fără newline-ul final scriptul e deja complet).
+    n = len(script)
+    cuts = list(range(1, n - 60, 1999)) + list(range(n - 60, n - 1))
+    bad = []
+    for cut in cuts:
+        for shell in ("sh",) + (("dash",) if shutil.which("dash") else ()):
+            code, out, log, d = run_wrapper(script[:cut], ["--yes"], uid="0", shell=shell)
+            if log or "[1/8]" in out or "BODY" in out:
+                bad.append((shell, cut, out[-120:], log))
+    check("descărcare ruptă oriunde (%d prefixe) → nimic rulat, nici ca root" % len(cuts), not bad, bad[:2])
+
+    st = script[:script.index(BODY_OPEN) + len(BODY_OPEN)] + STUB_BODY + script[script.index(BODY_CLOSE):]
+    for shell in ("sh", "bash"):
+        code, out, log, d = run_wrapper(st, [], shell=shell)
+        check("[%s] fără root, fără opţiuni: userul curent, fără useradd/linger, cu tokenul primit pe stdin" % shell,
+              code == 0 and "BODY uid=1000" in out and "TOKOK=y" in out and "ARGS=\n" in out + "\n" and not log,
+              (code, out[-300:], log))
+    code, out, log, d = run_wrapper(st, ["--portable-python", "--no-tmux"])
+    check("--portable-python ajunge la paşii 5-8, --no-tmux rămâne la root",
+          code == 0 and "ARGS=--portable-python\n" in out + "\n", out[-200:])
+    for args in (["--bogus"], ["--no-tmux", "x"], ["-k"], [MARKER, "--no-tmux"], ["--user", "a", "--current-user"]):
+        code, out, log, d = run_wrapper(st, args)
+        check("opţiune greşită %r → eroare clară, cod 1, nimic rulat" % args,
+              code == 1 and ("unknown option" in out or "only one of" in out) and "BODY" not in out and not log,
+              out[-200:])
+    nomark = st.rstrip("\n")[:-len(" " + MARKER)] + "\n"
+    code, out, log, d = run_wrapper(nomark, [], uid="0")
+    check("fără marcajul de final → refuz, cere o comandă NOUĂ (linkul e de unică folosinţă)",
+          code == 1 and "not received completely" in out and "new install command" in out and "BODY" not in out,
+          out[-200:])
+
+    # ── root fără terminal (cloud-init, automatizare): userul dedicat webterm, implicit ──
+    code, out, log, d = run_wrapper(st, [], uid="0")
+    lines = log.splitlines()
+    check("root fără terminal şi fără opţiuni → webterm: useradd -m, apoi linger, apoi paşii 5-8 ca webterm",
+          code == 0 and "No terminal to ask on" in out and len(lines) == 3
+          and lines[0].startswith("useradd -m -s /bin/") and lines[0].endswith(" webterm")
+          and lines[1] == "loginctl enable-linger webterm" and lines[2].startswith("runuser -u webterm -- env -i "),
+          (code, out[-400:], log))
+    check("paşii 5-8 rulează ca webterm, cu HOME-ul lui (nu al lui root) şi mediu curat",
+          "BODY uid=1001 HOME=%s/home/webterm USER=webterm LOGNAME=webterm PY= TOKOK=y" % d in out, out[-300:])
+    check("planul e afişat înainte de orice efect, cu ce rulează ca root",
+          out.index("As root this installer will:") < out.index("[2/8]") and "useradd -m -s /bin/bash webterm" in out,
+          out[:600])
+    check("tokenul nu apare pe nicio linie de comandă (doar prin pipe)", "TOK" not in log.upper().replace("TOKOK", ""),
+          log)
+    code, out, log, d = run_wrapper(st, ["--current-user", "--yes"], uid="0", owner="0")
+    check("--current-user ca root → instalare ca root, fără useradd/linger, cu avertisment",
+          code == 0 and "BODY uid=0" in out and not log and "will run as ROOT" in out, (out[-300:], log))
+    code, out, log, d = run_wrapper(st, ["--current-user", "--yes"], uid="0", owner="1000")
+    check("--current-user ca root cu HOME-ul altcuiva (sudo -E) → refuz",
+          code == 1 and "owned by uid 1000" in out and "BODY" not in out, out[-300:])
+    for name in ("1000", "0"):
+        code, out, log, d = run_wrapper(st, ["--user", name], uid="0", users={name: name})
+        check("--user %s (doar cifre, s-ar citi ca uid) → refuz, nimic schimbat" % name,
+              code == 1 and "not a valid user name" in out and not log and "BODY" not in out, (out[-200:], log))
+    code, out, log, d = run_wrapper(st, [], uid="0", flags=("stub_exit",))
+    check("paşii 5-8 eşuează ca webterm → root spune codul şi ce s-a schimbat deja",
+          code == 1 and "exit status 3" in out and "Also done: the user webterm was created" in out
+          and "Steps 5-8 had started" in out and "Nothing was changed" not in out, out[-400:])
+    code, out, log, d = run_wrapper(st, [], uid="0", no_setsid=True)
+    check("fără setsid → refuz clar ÎNAINTE de orice efect (fail closed)",
+          code == 1 and "no setsid" in out and not log and "BODY" not in out, (out[-300:], log))
+
+    # ── --user: cere root, validează numele, uid 0, home-ul ──
+    code, out, log, d = run_wrapper(st, ["--user", "webterm"], uid="1000")
+    check("--user fără root → refuz clar (sudo), nimic creat",
+          code == 1 and "needs root" in out and "sudo sh -s -- --user webterm" in out and not log
+          and "Nothing was changed" in out, (out[-200:], log))
+    for name in ("", "Webterm", "1abc", "web term", "a;id", "../x", "x" * 33, "webă"):
+        code, out, log, d = run_wrapper(st, ["--user", name], uid="0")
+        check("--user %r (inexistent) ca root → nume invalid refuzat, nimic creat" % name,
+              code == 1 and "not a valid user name" in out and not log and "BODY" not in out, (out[-200:], log))
+    code, out, log, d = run_wrapper(st, ["--user"], uid="0")
+    check("--user fără nume → refuz", code == 1 and "needs a user name" in out and not log, out[-200:])
+    for name in ("x" * 32, "_svc-1"):
+        code, out, log, d = run_wrapper(st, ["--user", name, "-y"], uid="0")
+        check("nume nou valid %r acceptat" % name, code == 0 and "BODY uid=1001" in out, out[-200:])
+    code, out, log, d = run_wrapper(st, ["--user=John.Doe"], uid="0", users={"John.Doe": "1003"})
+    check("user EXISTENT cu majuscule/punct acceptat (nu e creat)",
+          code == 0 and "useradd" not in log and "USER=John.Doe" in out and "already exists" in out, (out[-300:], log))
+    code, out, log, d = run_wrapper(st, ["--user", "webterm", "--no-tmux"], uid="0", users={"webterm": "1001"},
+                                    env={"WEBTERM_PYTHON": "/opt/py3", "WEBTERM_SECRET_X": "nu"})
+    check("user existent: fără useradd (se poate relua); WEBTERM_* date lui root trec, restul mediului nu",
+          code == 0 and "useradd" not in log and "loginctl enable-linger webterm" in log
+          and "PY=/opt/py3" in out and "WEBTERM_SECRET_X" not in log, (out[-300:], log))
+    code, out, log, d = run_wrapper(st, ["--user", "root"], uid="0", users={"root": "0"})
+    check("--user root (uid 0) → refuz, fără „already exists\" înainte, nimic schimbat",
+          code == 1 and "uid 0" in out and "already exists" not in out and not log and "BODY" not in out,
+          (out[-200:], log))
+    code, out, log, d = run_wrapper(st, ["--user", "webterm"], uid="0", users={"webterm": "1001"}, owner="5")
+    check("home-ul userului deţinut de altcineva → refuz înainte de orice efect",
+          code == 1 and "owned by uid 5" in out and not log and "BODY" not in out, (out[-200:], log))
+    code, out, log, d = run_wrapper(st, ["--user", "webterm"], uid="0", users={"webterm": "1001"}, flags=("nostat",))
+    check("proprietarul home-ului nu se poate verifica (fără stat -c) → refuz (fail closed)",
+          code == 1 and "cannot check who owns" in out and not log, (out[-200:], log))
+    code, out, log, d = run_wrapper(st, ["--user", "newbie"], uid="0", flags=("nostat",))
+    check("după useradd, un eşec spune ce s-a schimbat deja (nu „Nothing was changed\")",
+          code == 1 and "useradd" in log and "the user newbie was created" in out
+          and "Nothing was changed" not in out and "BODY" not in out, (out[-300:], log))
+    code, out, log, d = run_wrapper(st, ["--user", "webterm"], uid="0", users={"webterm": "1001"}, linger_rc="1")
+    check("linger eşuat → avertisment, instalarea continuă (cron)",
+          code == 0 and "enable-linger webterm failed" in out and "BODY uid=1001" in out, out[-300:])
+
+    # ── interactiv: un terminal (pty) ca /dev/tty, scriptul pe stdin ──
+    code, out, log, d, rootpid = run_tty(st, [], [("Choice [1]: ", ""), ("Continue? [Y/n] ", "")], want_pid=True)
+    check("tty: Enter, Enter → userul dedicat webterm, creat, apoi paşii 5-8 ca el",
+          code == 0 and "1) webterm" in out and "useradd" in log and "BODY uid=1001" in out, (code, out[-500:], log))
+    import re as _re2
+    sm = _re2.search(r"SESS sid=(\d+) t0=(\w) t1=(\w) t2=(\w) devtty=(\w) nousersite=(\S*)", out)
+    check("partea de user: ALTĂ sesiune decât root, fără terminal (fd 0/1/2 nu sunt tty, /dev/tty nu se deschide)",
+          sm is not None and sm.group(1) != str(rootpid) and sm.groups()[1:5] == ("n", "n", "n", "n"),
+          (rootpid, sm.groups() if sm else out[-300:]))
+    check("partea de user: PYTHONNOUSERSITE=1 (niciun usercustomize/.pth al userului)",
+          sm is not None and sm.group(6) == "1", sm.groups() if sm else None)
+    code, out, log, d = run_tty(st, [], [("Choice [1]: ", "2"), ("Continue? [Y/n] ", "y")],
+                                users={"alice": "1002"}, env={"SUDO_USER": "alice"})
+    check("tty: 2 = userul care a rulat sudo ($SUDO_USER), fără useradd",
+          code == 0 and "2) alice" in out and "useradd" not in log and "USER=alice" in out, (code, out[-500:], log))
+    code, out, log, d = run_tty(st, [], [("Choice [1]: ", "3"), ("User name: ", "bob"), ("Continue? [Y/n] ", "")],
+                                users={"bob": "1004"})
+    check("tty: 3 = alt user existent, cerut pe nume", code == 0 and "USER=bob" in out and "useradd" not in log,
+          (code, out[-500:], log))
+    code, out, log, d = run_tty(st, [], [("Choice [1]: ", ""), ("Continue? [Y/n] ", "n")])
+    check("tty: „n\" la confirmare → nimic făcut, cod 1",
+          code == 1 and "Cancelled" in out and not log and "BODY" not in out, (code, out[-300:], log))
+    code, out, log, d = run_tty(st, ["--yes"], [])
+    check("tty + --yes → fără întrebări, implicit webterm",
+          code == 0 and "Choice" not in out and "Continue?" not in out and "BODY uid=1001" in out, (code, out[-300:]))
+
+    # ── comenzile afişate, rulate cap-coadă cu un curl fals care livrează scriptul ──
+    code, out, log, d = run_wrapper(st, [], uid="0", cmd=hostmodel.install_command_dedicated("TOK", "pw"))
+    check("comanda principală rulată: curl cu parola ca header → sudo sh → (fără terminal) webterm",
+          code == 0 and 'curl -fsS -H X-Enroll-Pass: pw ' in log and "/install/TOK.sh" in log
+          and "sudo sh" in log and "BODY uid=1001" in out, (code, out[-300:], log))
+    code, out, log, d = run_wrapper(st, [], cmd=hostmodel.install_command("TOK", install_tmux=False))
+    check("comanda „utilizatorul curent\" cu --no-tmux rulată: userul curent, fără întrebări",
+          code == 0 and "BODY uid=1000" in out and "not installed: WEBTERM_NO_TMUX_INSTALL=1 / --no-tmux" not in out,
+          (code, out[-300:], log))
+    # citit întâi: descărcat într-un fişier, rulat mai târziu cu `sudo sh fişier`
+    code, out, log, d = run_wrapper(st, [], uid="0",
+                                    cmd='mkdir ww && chmod 777 ww && cp script ww/i.sh && sh ww/i.sh --yes')
+    check("citit întâi dintr-un dosar în care scrie oricine (/tmp) → refuz, nimic schimbat",
+          code == 1 and "every user can write to" in out and "cd ~ &&" in out and not log, (out[-300:], log))
+    code, out, log, d = run_wrapper(st, [], uid="0", cmd='sh script --yes')
+    check("citit întâi (`sudo sh evershell-install.sh`): merge şi aminteşte să ştergi fişierul (are tokenul)",
+          code == 0 and "BODY uid=1001" in out and "Delete it now:   rm -f '%s/script'" % d in out, (code, out[-300:]))
+
+
 async def main():
     config.ensure_dirs()
     security.init_crypto(config.load_secret())
@@ -46,113 +396,53 @@ async def main():
 
     plain = hostmodel.install_command("TOK123")
     ded = hostmodel.install_command_dedicated("TOK123")
+    pu = config.PUBLIC_URL
 
-    check("varianta simplă e un one-liner care se termină în | sh)", plain.endswith("| sh)"))
-    # comanda trebuie să meargă şi pe imagini minimale fără curl: scriptul adus are deja
-    # fallback curl→wget, dar comanda care îl aduce nu avea şi murea cu „curl: not found"
-    check("are fallback pe wget (imagini fără curl)",
-          "command -v curl" in plain and "wget " in plain, plain)
-    check("conţine tokenul de enroll", "/install/TOK123.sh" in plain and "/install/TOK123.sh" in ded)
-    check("foloseşte URL-ul public configurat", config.PUBLIC_URL in plain)
-    check("fără -k pe gateway cu CA publică", " -fsS " in plain and "-fsSk" not in plain)
+    # ── forma: un singur `curl … | sh` (decizie Stefan 2026-12-22: doar curl, fără lanţ de rezervă) ──
+    check("utilizator curent: exact `curl -fsS <url> | sh`",
+          plain == "curl -fsS %s/install/TOK123.sh | sh" % pu, plain)
+    check("comanda principală: exact `curl -fsS <url> | sudo sh` (scriptul întreabă / alege webterm)",
+          ded == "curl -fsS %s/install/TOK123.sh | sudo sh" % pu, ded)
+    off = hostmodel.install_command("TOK123", install_tmux=False)
+    check("bifa tmux scoasă → `| sh -s -- --no-tmux`; implicit fără opţiune",
+          off == "curl -fsS %s/install/TOK123.sh | sh -s -- --no-tmux" % pu and "--no-tmux" not in plain, off)
+    check("fără -L (o redirecţionare ar duce antetul cu parola la alt host)",
+          all(" -L" not in c and "--location" not in c for c in (plain, ded, off)))
+    check("fără -k pe gateway cu CA publică", "-fsSk" not in plain + ded)
+    check("fără lanţul vechi wget/python3", not any(x in plain + ded for x in ("wget", "python3", "command -v")))
 
     # ── parola de înrolare călătoreşte ca HEADER, nu în URL (un URL scurs în log nu o conţine) ──
     with_pw = hostmodel.install_command("TOK123", "s3cret")
-    check("parola merge ca header pe curl", '-H "X-Enroll-Pass: s3cret"' in with_pw, with_pw)
-    check("parola merge ca header şi pe wget", '--header="X-Enroll-Pass: s3cret"' in with_pw, with_pw)
-    check("parola NU apare în URL (doar în header)",
-          "X-Enroll-Pass: s3cret" in with_pw and "s3cret" not in with_pw.replace('X-Enroll-Pass: s3cret', ''),
-          with_pw)
-    check("fără parolă → niciun header (comportament clasic)", "X-Enroll-Pass" not in plain)
+    check("parola: exact `curl -fsS -H \"X-Enroll-Pass: …\" <url> | sh`",
+          with_pw == 'curl -fsS -H "X-Enroll-Pass: s3cret" %s/install/TOK123.sh | sh' % pu, with_pw)
+    ded_pw = hostmodel.install_command_dedicated("TOK123", "s3cret")
+    check("parola şi în varianta dedicată, tot ca header",
+          ded_pw.startswith('curl -fsS -H "X-Enroll-Pass: s3cret" ') and ded_pw.endswith("| sudo sh"), ded_pw)
+    for c in (with_pw, ded_pw):
+        urls = [w for w in c.split() if "/install/" in w]
+        check("parola NU apare în URL", len(urls) == 1 and "s3cret" not in urls[0], c)
+    check("fără parolă → niciun header", "X-Enroll-Pass" not in plain + ded)
 
-    # ── varianta cu user dedicat ──
-    check("creează userul dedicat", f"useradd -m -s /bin/bash {hostmodel.AGENT_USER}" in ded)
-    check("useradd tolerează userul existent (comanda se poate relua)", "|| true" in ded)
-    check("activează linger — altfel serviciul moare la logout",
-          f"loginctl enable-linger {hostmodel.AGENT_USER}" in ded)
-    check("rulează instalarea CA userul dedicat", f"sudo -u {hostmodel.AGENT_USER} -H " in ded and "sudo -i" not in ded)
-    check("linger vine ÎNAINTE de instalare",
-          ded.index("enable-linger") < ded.index("sudo -u"), ded)
-    check("instalarea propriu-zisă e aceeaşi comandă", plain in ded)
-    check("nu rulează instalarea ca root", "sudo sh -c 'curl" not in ded and "| sudo sh" not in ded)
-
-    # ── ce nu are voie să apară niciodată în text care se lipeşte într-un shell ──
-    for bad in ("rm -rf", "chmod 777", "curl | sudo", "&&rm", "> /etc/", "dd if="):
-        check(f"nu conţine „{bad}”", bad not in ded and bad not in plain)
-    # „curl" apare de două ori: o dată în `command -v curl`, o dată ca descărcare.
-    # Ce contează e să existe UN SINGUR fetch pe fiecare ramură.
-    check("o singură descărcare efectivă pe fiecare ramură",
-          ded.count("curl -fsS") == 1 and ded.count("wget -qO-") == 1 and ded.count("python3 -c") == 1, ded)
-    check("adresa apare o singură dată (toate ramurile o iau din $U)", ded.count("/install/TOK123.sh") == 1, ded)
-    check("fără apostrofuri: varianta dedicată îl pune între apostrofuri", "'" not in plain and "'" not in with_pw)
-    check("fără newline (rămâne un one-liner de copiat)", "\n" not in ded and "\n" not in plain)
-
-    # ── comanda RULATĂ: aduce scriptul cu ce există pe host şi spune ce lipseşte ──
-    # Pe un Debian 13 minimal (nici curl, nici wget) forma veche nu aducea nimic şi ieşea cu 0.
-    import http.server, shutil, subprocess, threading
-    seen = []
-
-    class H(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            seen.append(self.headers.get("X-Enroll-Pass"))
-            ok_path = self.path.startswith("/install/GOOD")
-            self.send_response(200 if ok_path else 404)
-            self.end_headers()
-            if ok_path:
-                self.wfile.write(b"echo RAN-OK\n")
-
-        def log_message(self, *a):
-            pass
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    old_url = config.PUBLIC_URL
-    config.PUBLIC_URL = "http://127.0.0.1:%d" % srv.server_address[1]
-
-    def run_with(tools, cmd):
-        bindir = tempfile.mkdtemp()
-        for tool in ("sh",) + tools:
-            os.symlink(shutil.which(tool), os.path.join(bindir, tool))
-        p = subprocess.run([os.path.join(bindir, "sh"), "-c", cmd], env={"PATH": bindir, "HOME": bindir},
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-        return p.returncode, (p.stdout + p.stderr).decode()
-    try:
-        good = hostmodel.install_command("GOOD", "s3cret")
-        for tools in (("python3",), ("wget",), ("curl",)):
-            if not all(shutil.which(x) for x in tools):
-                continue
-            seen.clear()
-            code, text = run_with(tools, good)
-            check("doar %s pe host: scriptul e adus şi rulat, cu parola ca header" % tools[0],
-                  code == 0 and "RAN-OK" in text and seen == ["s3cret"], (code, text[-200:], seen))
-        code, text = run_with((), good)
-        check("nici curl, nici wget, nici python3: eroare clară şi cod nenul, nu un succes gol",
-              code == 1 and "none of curl, wget or python3" in text and "RAN-OK" not in text, (code, text[-200:]))
-        code, text = run_with(("python3",), hostmodel.install_command("MISSING"))
-        check("descărcare eşuată: eroare clară şi cod nenul",
-              code == 1 and "could not be downloaded" in text, (code, text[-300:]))
-        code, text = run_with(("python3",), "sh -c '%s'" % good)
-        check("merge şi pusă între apostrofuri, ca în varianta cu user dedicat",
-              code == 0 and "RAN-OK" in text, (code, text[-200:]))
-    finally:
-        config.PUBLIC_URL = old_url
-        srv.shutdown()
-
-    # ── insecure: -k şi în varianta dedicată ──
+    # ── insecure: -k în ambele variante, tot fără -L ──
     config.AGENT_INSECURE = True
     try:
-        check("insecure → -k în ambele variante",
-              "-fsSk" in hostmodel.install_command("T") and "-fsSk" in hostmodel.install_command_dedicated("T"))
+        ip, idd = hostmodel.install_command("T"), hostmodel.install_command_dedicated("T", "pw")
+        check("insecure → `curl -fsSk` în ambele variante",
+              ip.startswith("curl -fsSk ") and idd.startswith('curl -fsSk -H "X-Enroll-Pass: pw" ') and " -L" not in ip + idd,
+              (ip, idd))
     finally:
         config.AGENT_INSECURE = False
 
     # ── token de grup: ACELAŞI one-liner (acelaşi constructor), doar calea /install/group/ ──
-    # Era o copie separată în api.py; fallback-ul pe wget fusese reparat într-una singură o vreme.
     grp = hostmodel.install_command("GTOK", "s3cret", group=True)
     check("grup: calea /install/group/<token>.sh", "/install/group/GTOK.sh" in grp and "/install/GTOK.sh" not in grp, grp)
     check("grup: identic cu cel per-host în afară de cale",
           grp == with_pw.replace("/install/TOK123.sh", "/install/group/GTOK.sh"), grp)
-    urls = [w for w in grp.split() if "/install/" in w]
-    check("grup: parola tot ca header, în niciun URL", len(urls) == 1 and not any("s3cret" in u for u in urls), grp)
+
+    # ── ce nu are voie să apară niciodată în text care se lipeşte într-un shell ──
+    for bad in ("rm -rf", "chmod 777", "&&rm", "> /etc/", "dd if=", "sudo -i", "sh -c"):
+        check(f"nu conţine „{bad}”", bad not in ded and bad not in plain)
+    check("fără newline (rămâne un one-liner de copiat)", "\n" not in ded + plain + with_pw + off)
 
     # ── API: ambele variante ajung la UI, pe crearea de host şi pe re-enroll ──
     transport = httpx.ASGITransport(app=app)
@@ -162,8 +452,8 @@ async def main():
         h = (await c.post("/api/hosts", json={"name": "nou"})).json()
         check("crearea hostului întoarce ambele variante",
               "/install/" in h.get("install_command", "")
-              and h.get("install_command", "").endswith("| sh)")
-              and h.get("install_command_dedicated", "").startswith("sudo useradd"),
+              and h.get("install_command", "").endswith("| sh")
+              and h.get("install_command_dedicated", "").endswith("| sudo sh"),
               str(h.get("install_command_dedicated"))[:60])
         r = (await c.post(f"/api/hosts/{h['id']}/enroll")).json()
         check("re-enroll (reinstalare) le întoarce pe amândouă",
@@ -172,35 +462,88 @@ async def main():
               r["install_command"] != h["install_command"]
               and r["install_command_dedicated"] != h["install_command_dedicated"])
 
-        # ── instalarea prin SSH: installerul care iese cu cod nenul opreşte imediat, cu textul lui ──
+        # ── instalarea prin SSH: comanda REALĂ, rulată într-un shell; orice eşec → 502 imediat ──
+        # (înainte: un `_Conn` fals întorcea un text fix, deci verificarea de curl nu era testată deloc)
         from unittest.mock import patch
         from app import conntypes, core, errors, hosts_api, stepup
 
         class _Res:
-            exit_status, stdout = 1, ""
-            stderr = "ERROR: this server has none of curl, wget or python3, so the installer cannot be downloaded."
+            def __init__(self, p):
+                self.exit_status, self.stdout, self.stderr = p.returncode, p.stdout.decode(), p.stderr.decode()
 
-        class _Conn:
-            async def run(self, cmd, check=False):
-                return _Res()
-        src = object.__new__(core.SshSource)
-        src._conn = _Conn()
+        def _conn_for(tools):
+            """Un host SSH fals: rulează comanda chiar în `sh`, cu un PATH care are doar `tools`."""
+            class _Conn:
+                async def run(self, cmd, check=False):
+                    seen.append(cmd)
+                    bindir = tempfile.mkdtemp()
+                    # Uneltele FALSE nu se leagă deloc spre cele reale: scrisă prin symlink, o unealtă
+                    # falsă suprascria binarul real (2026-12-22: /usr/bin/curl al hostului a devenit
+                    # `exit 22`, testele rulând ca root). Fişier nou, creat exclusiv (O_EXCL), niciodată
+                    # deschis peste ceva existent.
+                    for t in ("sh", "mktemp", "rm", "cat") + tuple(x for x in tools if x not in fakes):
+                        if shutil.which(t):
+                            os.symlink(shutil.which(t), os.path.join(bindir, t))
+                    for name, body in fakes.items():
+                        if name in tools:
+                            fd = os.open(os.path.join(bindir, name),
+                                         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755)
+                            with os.fdopen(fd, "w") as fh:
+                                fh.write("#!/bin/sh\n" + body)
+                    return _Res(subprocess.run(["sh", "-c", cmd], env={"PATH": bindir, "HOME": bindir},
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+                                               start_new_session=True))
+            src = object.__new__(core.SshSource)
+            src._conn = _Conn()
+            return src
+        seen = []
+        fakes = {"curl": 'exit 22\n'}
         await db.execute("UPDATE hosts SET connection_type=? WHERE id=?", conntypes.SSH, h["id"])
 
         async def _noop(*a, **k):
             return None
-        started = __import__("time").time()
-        raised = None
-        with patch.object(hostmodel, "connect_direct", _noop), patch.object(stepup, "require_host_stepup", _noop), \
-                patch.dict(core.sources, {h["id"]: src}):
-            try:
-                await hosts_api.provision_agent(h["id"], None, {"id": 1, "email": "a@b.co"})
-            except errors.ApiError as e:
-                raised = e
-        check("SSH: installer eşuat → 502 imediat, cu mesajul installerului (nu 40 s de aşteptare)",
-              raised is not None and raised.status_code == 502 and raised.code == "provision.installFailed"
-              and "none of curl, wget or python3" in str(raised.detail) and __import__("time").time() - started < 5,
-              repr(raised))
+
+        async def _provision(src):
+            raised = None
+            with patch.object(hostmodel, "connect_direct", _noop), patch.object(stepup, "require_host_stepup", _noop), \
+                    patch.dict(core.sources, {h["id"]: src}):
+                try:
+                    await hosts_api.provision_agent(h["id"], None, {"id": 1, "email": "a@b.co"})
+                except errors.ApiError as e:
+                    raised = e
+            return raised
+        for tools, want in (((), "curl is not installed"), (("curl",), "could not be downloaded")):
+            started = __import__("time").time()
+            raised = await _provision(_conn_for(tools))
+            check("SSH: %s → 502 imediat, cu mesajul clar (nu 40 s de aşteptare)" % want,
+                  raised is not None and raised.status_code == 502 and raised.code == "provision.installFailed"
+                  and want in str(raised.detail) and __import__("time").time() - started < 5, repr(raised))
+        check("SSH: instalează ca userul SSH-ului, fără întrebări (--current-user --yes)",
+              seen and seen[-1].endswith('sh "$f" --current-user --yes'), seen[-1:])
+        # Regresie (review 2026-12-22): fişierul temporar stătea direct în /tmp, iar installerul refuză
+        # orice folder în care oricine poate scrie → „Install agent" pe SSH eşua MEREU. Rulăm comanda
+        # REALĂ (mktemp/stat/… reale) cu scriptul REAL; `--help` în loc de instalare, ca să nu facă nimic,
+        # dar verificarea folderului rulează înaintea opţiunilor, deci e prinsă.
+        wd = tempfile.mkdtemp()
+        real_script = os.path.join(wd, "installer.sh")
+        fd = os.open(real_script, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(api._install_script_for("TOKEN-PROV-1"))
+        fbin = os.path.join(wd, "bin")
+        os.mkdir(fbin)
+        fd = os.open(os.path.join(fbin, "curl"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755)
+        with os.fdopen(fd, "w") as fh:
+            fh.write('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { cp "$SRC" "$2"; exit 0; }; shift; done\nexit 22\n')
+        pcmd = hostmodel.install_command_provision("TOKEN-PROV-1")
+        check("SSH: comanda de provizionare se termină în opţiunile aşteptate",
+              pcmd.endswith(' --current-user --yes'), pcmd[-60:])
+        p = subprocess.run(["sh", "-c", pcmd[:-len(" --current-user --yes")] + " --help"],
+                           env={"PATH": fbin + ":/usr/bin:/bin", "HOME": wd, "SRC": real_script},
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, start_new_session=True)
+        out = p.stdout.decode()
+        check("SSH: scriptul descărcat de comanda reală rulează (folder temporar privat, nu /tmp)",
+              p.returncode == 0 and "every user can write" not in out, (p.returncode, out[-300:]))
+        shutil.rmtree(wd, ignore_errors=True)
         await db.execute("UPDATE hosts SET connection_type=NULL WHERE id=?", h["id"])
 
         # ── TTL configurabil + parolă opţională pe link ──────────────────────
@@ -233,8 +576,8 @@ async def main():
               r3.status_code == 200 and "ptyd" in r3.text.lower(), str(r3.status_code))
         # ── scriptul adus: fără curl şi wget descarcă agentul cu python3 ──
         text3 = r3.text
-        a3 = text3.index("if command -v curl >/dev/null 2>&1; then\n  CURL=")
-        pick = text3[a3:text3.index("\nfi\n", a3) + 4]
+        # funcţia choose_fetcher din paşii 5-8, apelată
+        pick = section(text3, "# ── Download tool ──", "# ── Step 5: Python ──") + "choose_fetcher\n"
         srv2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv2.serve_forever, daemon=True).start()
         outdir = tempfile.mkdtemp()
@@ -278,7 +621,6 @@ async def main():
         # (OS-upgrade + docker-sudo pică) → NU e implicit. În loc să re-implementăm logica,
         # rulăm CHIAR fragmentul de shell care scrie unit-ul, cu şi fără env var, şi inspectăm
         # unit-ul generat — exact ce ajunge pe host.
-        import subprocess
         frag_start = script.index('UNITF="$HOME/.config/systemd/user/webterm-agent.service"')
         frag_end = script.index("\nUNIT\n", frag_start) + len("\nUNIT\n")
         # fragmentul e interiorul unei funcţii şi se termină în mijlocul `if ! cat … <<UNIT`
@@ -288,8 +630,7 @@ async def main():
             d = tempfile.mkdtemp()
             if old_unit is not None:
                 os.makedirs(os.path.join(d, ".config/systemd/user"))
-                with open(os.path.join(d, ".config/systemd/user/webterm-agent.service"), "w") as f:
-                    f.write(old_unit)
+                write_new(os.path.join(d, ".config/systemd/user/webterm-agent.service"), old_unit, 0o644)
             wrapper = "set -eu\nPY=/opt/py\nAGENT=/opt/ptyd.py\n" + fragment
             env = dict(os.environ, HOME=d)
             if hardened:
@@ -324,8 +665,8 @@ async def main():
         # false (systemctl, loginctl, sudo, crontab) a căror stare o controlăm prin fişiere.
         check("unit-ul nu mai conţine apostrofuri inverse (heredoc necitat: shell-ul le EXECUTA la instalare)",
               "`" not in script[script.index('cat > "$UNITF" 2>/dev/null <<UNIT'):script.index("\nUNIT\n")])
-        sup_block = script[script.index("# Supervision: restart on kill AND on reboot."):
-                           script.index('\n# Sub systemd agentul scrie în jurnal')]
+        sup_block = ("step() { :; }\n" + section(script, "# ── Step 8: supervision — begin ──",
+                                                  "# ── Step 8: supervision — end ──") + "install_service\n")
         FAKES = {
             "id": '[ -e "$STATE/id_fails" ] && exit 1; echo wtfake\n',
             "systemctl": 'echo "systemctl $*" >> "$STATE/log"\n'
@@ -356,17 +697,15 @@ async def main():
                 os.symlink(shutil.which(real), os.path.join(bindir, real))
             os.symlink(shutil.which(shell), os.path.join(bindir, "sh"))
             if crontab0 is not None:
-                with open(os.path.join(st, "crontab"), "w") as f:
-                    f.write(crontab0)
+                write_new(os.path.join(st, "crontab"), crontab0, 0o644)
             for name in tuple(tools) + ("id", "fakepy"):
                 fp = os.path.join(bindir, name)
-                with open(fp, "w") as f:
-                    f.write("#!%s\n%s" % (os.path.join(bindir, "sh"), FAKES[name]))
-                os.chmod(fp, 0o755)
+                # fişier NOU (O_EXCL|O_NOFOLLOW): dosarul are şi symlink-uri spre uneltele reale
+                write_new(fp, "#!%s\n%s" % (os.path.join(bindir, "sh"), FAKES[name]))
             for flag in state:
-                open(os.path.join(st, flag), "w").close()
+                write_new(os.path.join(st, flag), "", 0o644)
             if "config_is_file" in state:            # ~/.config nu e un director: mkdir -p eşuează
-                open(os.path.join(st, ".config"), "w").close()
+                write_new(os.path.join(st, ".config"), "", 0o644)
             # calea REALĂ a agentului ($HOME/.webterm/ptyd.py), ca liniile scrise de installer să fie
             # chiar cele pe care filtrul le recunoaşte; scriptul intră pe STDIN, ca la instalare
             wrapper = ('set -eu\nPY="%s/fakepy"\nAGENT="$HOME/.webterm/ptyd.py"\n' % bindir) + sup_block + '\necho "R sup=$SUP boot=$BOOT"\n'
@@ -486,8 +825,8 @@ async def main():
                   code == 0 and "R sup=cron boot=ok" in text and log.count("agent start") == 1, (code, text[-300:]))
 
         # ── tmux instalat la cerere (3.10.2): doar ca root / sudo fără parolă, cu managerul hostului ──
-        tmux_block = script[script.index("# tmux: without it the agent falls back"):
-                            script.index("\nif ! path_ok \"$HOME/.webterm/ptyd.py\"")]
+        tmux_block = ('step() { :; }\nCHANGED=""\nNO_TMUX=${WEBTERM_NO_TMUX_INSTALL:-0}\n'
+                      + section(script, "# ── Step 4: tmux", "# ── Steps 5-8:") + "install_tmux\n")
         check("blocul tmux e în script şi poate fi refuzat", "WEBTERM_NO_TMUX_INSTALL" in tmux_block)
 
         def run_tmux(state, tools, env=None, shell="sh"):
@@ -515,13 +854,12 @@ async def main():
                 "true": 'exit 0\n',
             }
             extra = () if "no_timeout" in state else ("timeout",)
-            for name in tuple(tools) + ("id", "true") + extra:
+            for name in dict.fromkeys(tuple(tools) + ("id", "true") + extra):   # fără dubluri (O_EXCL)
                 fp = os.path.join(bindir, name)
-                with open(fp, "w") as f:
-                    f.write("#!%s\n%s" % (os.path.join(bindir, "sh"), fakes[name]))
-                os.chmod(fp, 0o755)
+                # fişier NOU (O_EXCL|O_NOFOLLOW): dosarul are şi symlink-uri spre uneltele reale
+                write_new(fp, "#!%s\n%s" % (os.path.join(bindir, "sh"), fakes[name]))
             for flag in state:
-                open(os.path.join(st, flag), "w").close()
+                write_new(os.path.join(st, flag), "", 0o644)
             e = {"PATH": bindir, "HOME": st, "STATE": st, "BIN": bindir}
             e.update(env or {})
             # scriptul intră pe STDIN, ca la `curl … | sh` şi ca la instalarea prin SSH
@@ -567,22 +905,20 @@ async def main():
         code, text, log, has = run_tmux(("root_uid", "pm_ok"), ("apt-get",), env={"WEBTERM_NO_TMUX_INSTALL": "1"})
         check("tmux: WEBTERM_NO_TMUX_INSTALL=1 → nu instalează nimic",
               code == 0 and not has and "apt-get" not in log and "not installed: WEBTERM_NO_TMUX_INSTALL=1" in text, (text[-300:], log))
-        off = hostmodel.install_command("TOK", install_tmux=False)
-        check("comanda de instalare: bifa scoasă → variabila de refuz, la început; implicit lipseşte",
-              off.startswith("(export WEBTERM_NO_TMUX_INSTALL=1; U=") and "WEBTERM_NO_TMUX_INSTALL" not in hostmodel.install_command("TOK")
-              and "'" not in off, off[:80])
-
         # ── HOME gol / relativ: refuz înainte de orice efect (review 3.10.2) ──
-        home_block = script[script.index('case "${HOME:-}" in'):script.index("# `curl` is missing on many minimal images")]
+        home_block = section(script, "# ── HOME ──", "# ── Download tool ──") + "check_home\n"
         for label, env_home, want_rc in (("gol", {"HOME": ""}, 1), ("absent", {}, 1), ("relativ", {"HOME": "rel"}, 1),
                                          ("inexistent", {"HOME": "/nonexistent-wt-home"}, 1), ("valid", {"HOME": tempfile.mkdtemp()}, 0)):
             pr = subprocess.run(["sh"], input=("set -eu\n" + home_block + "\necho PASSED\n").encode(),
                                 env=dict({"PATH": os.environ["PATH"]}, **env_home), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             check("HOME %s → %s" % (label, "merge" if want_rc == 0 else "refuzat cu mesaj, nimic instalat"),
                   pr.returncode == want_rc and (b"PASSED" in pr.stdout) == (want_rc == 0)
-                  and (want_rc == 0 or b"Nothing was installed" in pr.stdout), (pr.returncode, pr.stdout[-200:]))
-        check("verificarea HOME e înaintea blocului tmux (niciun pachet instalat pentru o instalare refuzată)",
-              script.index('case "${HOME:-}" in') < script.index("# tmux: without it the agent falls back"))
+                  and (want_rc == 0 or b"The agent was not installed" in pr.stdout), (pr.returncode, pr.stdout[-200:]))
+        # HOME-ul userului curent e verificat şi de partea de root (choose_user), ÎNAINTE de tmux
+        main_fn = section(script, "\nmain() {", "\n}\n")
+        check("verificarea HOME e înaintea pasului tmux (niciun pachet instalat pentru o instalare refuzată)",
+              'THOME=${HOME:-}' in section(script, "\nchoose_user() {", "\n}\n")
+              and main_fn.index("choose_user") < main_fn.index("install_tmux"))
 
         # ── rezumatul pentru instalarea prin SSH: din ce raportează AGENTUL, nu din ieşirea installerului ──
         # (la conectarea agentului gateway-ul închide conexiunea SSH, deci ieşirea installerului se pierde)
@@ -621,36 +957,7 @@ async def main():
         check("rezumat: conexiunea citită nu mai e cea curentă → necunoscut (nu „totul e bine\")",
               got["boot"] == "" and got["tmux"] is None, str(got))
 
-        # ── comanda de instalare: descărcare ruptă şi userul dedicat (review 3.10.2) ──
-        plain = hostmodel.install_command("TOK")
-        check("o descărcare eşuată nu lasă un fragment de script în S (fiecare mijloc: `|| S=\"\"`)",
-              plain.count('|| S=""') == 3, plain[:200])
-        tmpd = tempfile.mkdtemp()
-        with open(os.path.join(tmpd, "curl"), "w") as fh:
-            fh.write("#!/bin/sh\necho 'touch %s/RAN'\nexit 22\n" % tmpd)
-        os.chmod(os.path.join(tmpd, "curl"), 0o755)
-        pr = subprocess.run(["sh", "-c", plain], env={"PATH": tmpd + ":" + os.environ["PATH"]},
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        check("curl care scrie ceva şi apoi eşuează → nimic rulat, eroare clară",
-              pr.returncode == 1 and not os.path.exists(os.path.join(tmpd, "RAN")) and b"could not be downloaded" in pr.stdout,
-              (pr.returncode, pr.stdout[-200:]))
-        ded = hostmodel.install_command_dedicated("TOK")
-        check("userul dedicat: refuzul tmux trece explicit de `sudo -i` (mediu de login curat)",
-              'env WEBTERM_NO_TMUX_INSTALL="${WEBTERM_NO_TMUX_INSTALL:-}" sh -c \'' in ded and ded.count("'") == 2, ded[-300:][:120])
-        # `sudo -i` lăsa shell-ul de login să expandeze `$U`/`$S` înainte de `sh -c` (comanda nu mai
-        # aducea nimic de la 3.10.1). Rulăm comanda cu un `sudo` fals care face ce face cel real
-        # fără -i: execută argv neatins. Un curl fals arată ce URL a primit.
-        tmpd2 = tempfile.mkdtemp()
-        for name, body in (("sudo", 'while [ $# -gt 0 ]; do case "$1" in -u) shift 2;; -H) shift;; *) break;; esac; done\n'
-                                    'case "$1" in useradd|loginctl) exit 0;; esac\nexec "$@"\n'),
-                           ("curl", 'for a in "$@"; do u="$a"; done\necho "echo GOT-$u-NOTMUX=${WEBTERM_NO_TMUX_INSTALL:-}"\n')):
-            with open(os.path.join(tmpd2, name), "w") as fh:
-                fh.write("#!/bin/sh\n" + body)
-            os.chmod(os.path.join(tmpd2, name), 0o755)
-        pr = subprocess.run(["sh", "-c", ded], env={"PATH": tmpd2 + ":" + os.environ["PATH"], "WEBTERM_NO_TMUX_INSTALL": "1"},
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        check("userul dedicat: comanda chiar aduce installerul (URL-ul ajunge la curl) şi îi dă refuzul tmux",
-              pr.returncode == 0 and b"/install/TOK.sh-NOTMUX=1" in pr.stdout, (pr.returncode, pr.stdout[-200:]))
+        await _installer_wrapper_checks(script)
 
         # „agent conectat" nu ajunge: linkul acestei instalări trebuie să fi fost revendicat
         await db.execute("UPDATE hosts SET enroll_token=? WHERE id=?", "pending-enroll", h["id"])

@@ -3,6 +3,7 @@ import { useI18n } from '../lib/i18n'
 import { copyText } from '../lib/clipboard'
 import { Button } from './ui'
 import { CheckIcon } from './Icons'
+import { readFirstCommands } from '../lib/installCommand'
 
 /** Comanda de instalare a agentului, în două variante.
 
@@ -10,8 +11,10 @@ import { CheckIcon } from './Icons'
     drepturile lui webterm pe host" și „gateway-ul e root pe host". Varianta cu utilizatorul
     curent rămâne la un click, pentru mașinile unde chiar vrei asta (sau unde nu există sudo).
 
-    `enable-linger` face parte din comandă, nu din documentație: fără el `systemd --user`
-    oprește serviciul când userul n-are sesiune de login, iar agentul pare că moare singur. */
+    Varianta principală e `curl … | sudo sh`: installerul (gateway/app/installer/agent-install.sh)
+    întreabă userul, arată planul, iar ca root face doar userul, linger și tmux. `enable-linger`
+    face parte din installer, nu din documentație: fără el `systemd --user` oprește serviciul când
+    userul n-are sesiune de login, iar agentul pare că moare singur. */
 /** Versiunea minimă de Python cerută de agent (ptyd.py: „Python 3.6+ stdlib-only"). Exportată
     ca panoul de depanare din AddHostModal să nu repete cifra de capul lui. */
 export const AGENT_PYTHON_MIN = '3.6'
@@ -27,8 +30,10 @@ export default function InstallCommand(props: { command: string; commandDedicate
   // livra alt agent, cu altă cheie de update, e chiar comanda de mai sus. Restul produsului o
   // spune în documentaţie; aici o vede omul care e pe cale s-o lipească într-un shell root.
   // Detectat din comanda însăşi, nu dintr-un câmp nou de API: serverul o construieşte deja
-  // diferit (`-fsSk` / `--no-check-certificate`) exact în acest caz.
+  // diferit (`curl -fsSk`) exact în acest caz; `--no-check-certificate` rămâne pentru linkuri vechi.
   const insecure = /(^|\s)curl\s+-\S*k|--no-check-certificate/.test(cmd)
+  // „citeşte întâi": aceeaşi comandă, în doi paşi (descarcă, apoi rulează fişierul)
+  const readFirst = readFirstCommands(cmd)
 
   const Tab = (p: { on: boolean; label: string; onClick: () => void }) => (
     <button
@@ -76,6 +81,18 @@ export default function InstallCommand(props: { command: string; commandDedicate
       <p className="mt-2 text-xs text-slate-500">
         {dedicated && props.commandDedicated ? t('addhost.dedicatedHint') : t('addhost.currentHint')}
       </p>
+      {readFirst && (
+        <div className="mt-2 text-xs text-slate-500">
+          <p>{t('addhost.readFirst')}</p>
+          <code className="mt-1 block select-all overflow-x-auto whitespace-nowrap rounded-md bg-[#0b0e14] p-2 text-emerald-300">
+            {readFirst.download}
+          </code>
+          <code className="mt-1 block select-all overflow-x-auto whitespace-nowrap rounded-md bg-[#0b0e14] p-2 text-emerald-300">
+            {readFirst.run}
+          </code>
+          <p className="mt-1">{t('addhost.readFirstNote')}</p>
+        </div>
+      )}
       {insecure && (
         // `wt-warn`, nu `text-amber-300`: al doilea e un token pentru fundal ÎNCHIS, iar
         // modalul urmează tema. Exact clasa de defect pe care o descrie `.wt-accent` în

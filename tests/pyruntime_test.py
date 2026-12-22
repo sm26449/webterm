@@ -345,6 +345,14 @@ FAKE_WGET = (
     "case \"$url\" in */agent/python/*) cp \"$TGZ\" \"$out\" ;; *) exit 8 ;; esac\n")
 
 
+def _new_file(path: Path, text: str) -> None:
+    """Fişier NOU (O_EXCL|O_NOFOLLOW): o unealtă falsă nu se scrie niciodată prin/peste un symlink
+    (incident 2026-12-22: /usr/bin/curl al hostului suprascris de un test rulat ca root)."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+
+
 def run_installer(tgz: Path, arch="x86_64", glibc="glibc 2.23", sha=None, fetcher="curl", env_extra=None,
                   portable=True, home_mode=None):
     """Render the install script with a test manifest entry pinned to `tgz` (or `sha`), run it
@@ -365,17 +373,17 @@ def run_installer(tgz: Path, arch="x86_64", glibc="glibc 2.23", sha=None, fetche
     bindir.mkdir()
     (work / "install.sh").write_text(script)
     if fetcher == "curl":
-        (bindir / "curl").write_text(
+        _new_file(bindir / "curl", 
             "#!/bin/sh\nout=''; url=''\n"
             "echo \"ARGS: $*\" >> \"$LOG\"\n"
             "while [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\"; shift ;; -K) grep -q 'Bearer TOKEN-SECRET-123' \"$2\" && echo CFG_OK >> \"$LOG\" ;; http*) url=\"$1\" ;; esac; shift; done\n"
             "case \"$url\" in */agent/python/*) cp \"$TGZ\" \"$out\" ;; *) exit 22 ;; esac\n")
         rest = "/usr/bin:/bin"
     else:
-        (bindir / "wget").write_text(FAKE_WGET)
+        _new_file(bindir / "wget", FAKE_WGET)
         rest = _shadow_path(work)
-    (bindir / "uname").write_text("#!/bin/sh\necho \"$FAKE_ARCH\"\n")
-    (bindir / "getconf").write_text("#!/bin/sh\necho \"$FAKE_GLIBC\"\n")
+    _new_file(bindir / "uname", "#!/bin/sh\necho \"$FAKE_ARCH\"\n")
+    _new_file(bindir / "getconf", "#!/bin/sh\necho \"$FAKE_GLIBC\"\n")
     for f in bindir.iterdir():
         f.chmod(0o755)
     if home_mode is not None:
@@ -387,7 +395,10 @@ def run_installer(tgz: Path, arch="x86_64", glibc="glibc 2.23", sha=None, fetche
     if portable:
         env["WEBTERM_PORTABLE_PYTHON"] = "1"
     env.update(env_extra or {})
-    r = subprocess.run(["/bin/sh", str(work / "install.sh")], env=env, capture_output=True, text=True, timeout=120)
+    # --current-user: rulat ca root, fără opţiune installerul ar crea userul `webterm` PE ACEST HOST;
+    # --no-tmux: niciun manager de pachete real; sesiune nouă: fără /dev/tty, deci fără întrebări
+    r = subprocess.run(["/bin/sh", str(work / "install.sh"), "--current-user", "--yes", "--no-tmux"], env=env,
+                       capture_output=True, text=True, timeout=120, start_new_session=True)
     log = (work / "curl.log").read_text() if (work / "curl.log").exists() else ""
     return r.returncode, r.stdout + r.stderr, home, log
 

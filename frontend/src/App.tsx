@@ -11,6 +11,7 @@ import Watermark from './components/Watermark'
 import Dashboard from './components/Dashboard'
 import HostOverview from './components/HostOverview'
 import LoginPage from './components/LoginPage'
+import LaunchFactor from './components/LaunchFactor'
 import KeyboardHelp from './components/KeyboardHelp'
 import Walkthrough from './components/Walkthrough'
 import SnippetParams, { snippetParams } from './components/SnippetParams'
@@ -47,6 +48,7 @@ import NewSessionLauncher from './components/NewSessionLauncher'
 import { launcherDecision, launcherSessions, otherClients, type NewSessionOpts } from './lib/sessionChooser'
 import { ensureNotificationPermission, notify, notifyError, notifyToast, registerToast, upsertToast } from './lib/notify'
 import { forgetSelfRow } from './components/settings/users/shared'
+import { externalIdFromHash, interpretLaunch, launchPending, launchSettled, rememberOpenTarget, takeCapturedLaunch, takeOpenTarget, type LaunchOutcome } from './lib/launch'
 import { forgetUploads, hideUploads, openFilesAt, restoreOrphans, setUploadUser } from './lib/uploads'
 import { forgetDownloads, hideInterruptedDownloads, restoreInterruptedDownloads, setDownloadUser } from './lib/downloads'
 import { dropCopyRows, setCopyUser } from './lib/copyjobs'
@@ -803,6 +805,8 @@ function MainApp() {
   }, [t])
 
   useEffect(() => {
+    // lansarea semnată în zbor: starea o cere ea, după cookie (lib/launch.ts launchPending)
+    if (launchPending()) return
     api<AppState>('/api/state').then(setAppState).catch(() => setAppState(null))
   }, [])
 
@@ -1391,6 +1395,89 @@ function MainApp() {
     return () => { cancelled = true }
   }, [appState?.authenticated, stepupCredential])
 
+  // ── Lansarea semnată („Open terminal" din Kolokat, docs/design/SIGNED-LAUNCH.md) şi `#/x/<id extern>` ──
+  // main.tsx a scos deja aserţiunea din bara de adrese; aici o trimitem prin POST şi decidem pasul următor.
+  // Ţinta (hostul) vine DOAR din răspunsul serverului şi stă în sessionStorage (lib/launch.ts).
+  // NB: HOOK-uri — înainte de orice `return` timpuriu.
+  const [launchStep, setLaunchStep] = useState<Extract<LaunchOutcome, { kind: 'factor' | 'confirm' }> | null>(null)
+  const [launchNote, setLaunchNote] = useState('')
+  const [openSignal, setOpenSignal] = useState(0)
+  const openLauncherRef = useRef<((h: Host) => void) | null>(null)
+  const launchRefused = useCallback(() => {
+    // refuzul uniform: login-ul normal + o indicaţie GENERICĂ (aceeaşi pentru orice motiv, fără oracol)
+    setLaunchNote(t('err.launch.invalid') + ' ' + t('launch.linkHint'))
+    if (appStateRef.current?.authenticated) notifyToast(t('err.launch.invalid'), 'warn')
+  }, [t])
+  const applyLaunch = useCallback((o: LaunchOutcome) => {
+    setLaunchStep(null)
+    if (o.kind === 'done') {
+      if (o.target) rememberOpenTarget(o.target)
+      setLaunchNote('')
+      api<AppState>('/api/state').then(setAppState).catch(() => { window.location.reload() })
+      if (o.linked) {
+        // legarea pornită din Settings s-a încheiat: înapoi în secţiunea ei
+        setSettingsCat({ cat: 'cont', section: 'launchLinks' }); setSettingsSignal((n) => n + 1)
+        notifyToast(t('launch.linked'))
+      }
+      setOpenSignal((n) => n + 1)
+      return
+    }
+    if (o.kind === 'factor' || o.kind === 'confirm') setLaunchStep(o)
+    else launchRefused()
+    // ecranul de confirmare / login are nevoie de stare; „done" a cerut-o deja mai sus
+    api<AppState>('/api/state').then(setAppState).catch(() => setAppState(null))
+  }, [t, launchRefused])
+  useEffect(() => {
+    const takeX = () => {
+      const ext = externalIdFromHash(window.location.hash)
+      if (!ext) return
+      rememberOpenTarget({ kind: 'ext', ext })
+      try { window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search) } catch { /* */ }
+      window.dispatchEvent(new HashChangeEvent('hashchange'))
+      setOpenSignal((n) => n + 1)
+    }
+    takeX()
+    window.addEventListener('hashchange', takeX)
+    const a = takeCapturedLaunch()
+    if (a) {
+      void api<unknown>('/api/launch', { method: 'POST', body: JSON.stringify({ a }) })
+        .then((r) => { launchSettled(); applyLaunch(interpretLaunch(r)) })
+        .catch((e) => {
+          if (e instanceof ApiError && e.code === 'launch.otherAccount') {
+            // regula 4: alt cont e deja autentificat aici — refuz spus pe nume
+            notifyToast(t('err.launch.otherAccount'), 'warn')
+          } else if (e instanceof ApiError && e.code === 'launch.alreadyLinked') {
+            notifyToast(t('err.launch.alreadyLinked'), 'warn')
+          } else {
+            launchRefused()
+          }
+          launchSettled()
+          api<AppState>('/api/state').then(setAppState).catch(() => setAppState(null))
+        })
+    }
+    return () => window.removeEventListener('hashchange', takeX)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  // după autentificare (şi după prima listă de hosturi): deschidem lansatorul „New session" al ţintei
+  useEffect(() => {
+    if (!appState?.authenticated || !fleet.hostsLoaded) return
+    const target = takeOpenTarget()
+    if (!target) return
+    let cancelled = false
+    ;(async () => {
+      let host: Host | undefined
+      if (target.kind === 'id') host = hosts.find((h) => h.id === target.id)
+      if (target.kind === 'ext') {
+        host = (await api<Host[]>(`/api/hosts?external_id=${encodeURIComponent(target.ext)}`).catch(() => [] as Host[]))[0]
+      }
+      if (cancelled) return
+      if (host) openLauncherRef.current?.(host)
+      else notifyToast(t('launch.hostDenied'), 'warn')     // inexistent şi interzis: acelaşi mesaj
+    })()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appState?.authenticated, fleet.hostsLoaded, openSignal])
+
   if (!appState) {
     return <div className="flex h-full items-center justify-center text-slate-500">{t('app.loading')}</div>
   }
@@ -1407,6 +1494,17 @@ function MainApp() {
             <span className="text-slate-400">{t('session.authExpiredBody')}</span>
           </div>
         )}
+        {launchStep ? (
+          <LaunchFactor step={launchStep} onDone={applyLaunch}
+            onCancel={() => { setLaunchStep(null); setLaunchNote('') }} />
+        ) : (<>
+        {launchNote && (
+          /* lansarea semnată: de ce apare login-ul (refuz uniform, cu indicaţia generică) */
+          <div role="status"
+            className="fixed left-1/2 top-3 z-50 max-w-[92vw] -translate-x-1/2 rounded-xl border border-sky-500/40 bg-ink-900 px-4 py-2 text-sm text-slate-200 shadow-2xl">
+            {launchNote}
+          </div>
+        )}
         <LoginPage
           setupRequired={appState.setup_required}
           webauthnAvailable={appState.webauthn_available}
@@ -1417,6 +1515,7 @@ function MainApp() {
             api<AppState>('/api/state').then(setAppState).catch(() => { window.location.reload() })
           }}
         />
+        </>)}
       </>
     )
   }
@@ -1875,6 +1974,7 @@ function MainApp() {
     }
   }
 
+  openLauncherRef.current = (h: Host) => openLauncher(h)
   function openLauncher(host: Host) {
     const cur = launchRef.current
     // acelaşi host, deja afişat: doar focus înapoi pe „New session" (două clicuri rapide = un tab)

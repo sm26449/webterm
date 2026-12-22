@@ -9,6 +9,38 @@ back.
 
 ## [Unreleased]
 
+### Added
+
+- **"Open terminal" from another system (Kolokat).** A person working in the control plane had to
+  find the machine again in EverShell and sign in a second time. Now a link
+  `https://<gw>/#/x/<external_id>` opens that host's "New session" launcher (after the sign-in page
+  if needed), and a **signed launch** (`/launch#a=<assertion>`) also skips the sign-in. The signed
+  launch is off until `WEBTERM_LAUNCH_ISSUER` and an Ed25519 public key
+  (`WEBTERM_LAUNCH_PUBKEY_FILE`) are set; keys never come from Settings. A launch signs in only an
+  account its owner linked by hand, never an Owner. Linking starts in Settings → Account &
+  security (password and second factor) and is confirmed by the launcher for that same browser
+  session (`WEBTERM_LAUNCH_LINK_URL`), so a launch link sent by someone else can never attach their
+  identity to your account and a leaked launcher key alone cannot sign in as anyone who never
+  linked. A launch that creates a new session first says which account it signs in as and waits
+  for Continue, or asks for TOTP or a passkey when the account has one. Links are listed and
+  removed in the same Settings section. Assertions are single-use and live at most 60 seconds; every refusal looks
+  the same to the browser and the reason goes to the audit log. Format: the `LaunchAssertion`
+  schema in `docs/api/integration-openapi.json`; see docs/INTEGRATION-KOLOKAT.md.
+
+### Changed
+
+- **The agent install command is one short line, and the installer is a script you can read.**
+  The old command was a long `(U=…; if command -v curl …; elif wget …)` chain that was hard to
+  check before pasting it into a root shell. It is now `curl -fsS https://<gw>/install/<token>.sh | sudo sh`
+  (or `| sh` for the current user). The installer is its own file with a header that lists every
+  step and what it does not do, prints `[n/8]` for each step, and shows its plan before changing
+  anything. Run with sudo it asks which user the agent runs as (default: a new user `webterm`
+  with no password and no sudo); with no terminal it picks `webterm`. As root it only creates the
+  user, enables linger and installs tmux; the agent, its config and its service are set up as the
+  agent's user. The UI also shows how to download the script, read it, and run it afterwards.
+  A download cut short runs nothing, the install password stays a header, and the command needs
+  `curl` on the host.
+
 ## [3.12.2] — 2026-12-21 · agent (65)
 
 A frontend-only fix. The agent is unchanged, so hosts keep agent 65 and nothing on them updates.

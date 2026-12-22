@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from .errors import ApiError
 from . import (api, audit, authz, backup_api, bootkeys, certmon, config, conntypes, core, ctlsock, db, edgeguard, edgelists, edgemtls,
                deploy_keys_api, docker_api, email_alerts, files_api, forward_api, fwddomain, health,
-               hosts_api, idlesess, mqtt_api, mqttevents, mqtthold, mqttlink, oidc_api, scim, security, services_api, share_api,
+               hosts_api, idlesess, launch, launch_api, mqtt_api, mqttevents, mqtthold, mqttlink, oidc_api, scim, security, services_api, share_api,
                shares, signing, ssomap, syshealth, txhub, webauthn_api)
 
 logging.basicConfig(level=logging.INFO,
@@ -106,6 +106,7 @@ async def _janitor_once() -> list:
     await step("signing", _warn_if_signing_locked)
     await step("forwards", _warn_if_insecure_forwards)
     await step("sso", _warn_if_sso_ungated)
+    await step("launch", launch.sweep_jti)       # jti-urile lansării semnate, după expirare
     if archived:
         log.info("janitor: archived %d transcripts of sessions closed >%d days ago",
                  archived, config.CLOSED_ARCHIVE_DAYS)
@@ -763,6 +764,7 @@ app.include_router(share_api.router)
 app.include_router(mqtt_api.router)
 app.include_router(webauthn_api.router)
 app.include_router(oidc_api.router)
+app.include_router(launch_api.router)
 app.include_router(scim.router)
 
 def spa_reserved(path: str) -> bool:

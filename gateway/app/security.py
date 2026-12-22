@@ -436,6 +436,9 @@ def refuse_credentials_in_url(request: Request) -> None:
 # POST text/plain (fără preflight) de pe orice pagină ajungea la el: login CSRF şi blocarea IP-ului
 # victimei 15 minute cu cinci parole greşite (audit 2026-11-29 #8).
 _AUTH_ENTRY = ("/api/login", "/api/setup", "/api/webauthn/login/")
+# Lansarea semnată (SIGNED-LAUNCH.md) deschide şi ea o sesiune fără cookie: aceeaşi gardă. Prefixul
+# acoperă şi pasul al doilea factor (/api/launch/verify) şi confirmarea legăturii.
+_AUTH_ENTRY_LAUNCH = ("/api/launch", "/api/launch/")
 
 
 def refuse_cross_site_auth(request: Request) -> None:
@@ -443,7 +446,9 @@ def refuse_cross_site_auth(request: Request) -> None:
     corp care nu e JSON. Fără `Origin` (curl, scripturi de provisioning) trece: acelea nu sunt un
     browser păcălit de altă pagină. Originea proprie = PUBLIC_URL sau gazda cererii, ca la CSRF."""
     path = request.url.path
-    if request.method != "POST" or not (path in _AUTH_ENTRY[:2] or path.startswith(_AUTH_ENTRY[2])):
+    if request.method != "POST" or not (path in _AUTH_ENTRY[:2] or path.startswith(_AUTH_ENTRY[2])
+                                        or path == _AUTH_ENTRY_LAUNCH[0]
+                                        or path.startswith(_AUTH_ENTRY_LAUNCH[1])):
         return
     origin = request.headers.get("origin")
     if origin is not None:
@@ -506,7 +511,7 @@ async def sso_session_seconds_left(token: Optional[str], user) -> Optional[float
     return max(0.0, end - time.time())
 
 
-LOGIN_METHODS = ("password", "password_2fa", "passkey", "sso")
+LOGIN_METHODS = ("password", "password_2fa", "passkey", "sso", "launch")
 
 
 async def create_web_session(user_id: int, user_agent: str = "",

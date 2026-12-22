@@ -280,6 +280,15 @@ ALERT_WEBHOOK = _secret("WEBTERM_ALERT_WEBHOOK")
 # jos. Fără ambele valori nu pleacă nimic. Secretul acceptă `_FILE`.
 INTEGRATION_WEBHOOK_URL = _secret("WEBTERM_INTEGRATION_WEBHOOK_URL")
 INTEGRATION_WEBHOOK_SECRET = _secret("WEBTERM_INTEGRATION_WEBHOOK_SECRET")
+# Lansarea semnată („Open terminal" din Kolokat, docs/design/SIGNED-LAUNCH.md, decizia D4 (a)):
+# emitentul de încredere şi cheia (cheile) lui publice Ed25519, în PEM. Doar din mediu / fişier,
+# NICIODATĂ din Setări: cine preia o sesiune de Owner în browser nu-şi poate adăuga propriul
+# lansator. Mai multe chei PEM în acelaşi text = rotaţie. Fără AMBELE valori, funcţia e oprită.
+LAUNCH_ISSUER = _str("WEBTERM_LAUNCH_ISSUER", "")
+LAUNCH_PUBKEY = _secret("WEBTERM_LAUNCH_PUBKEY")
+# Unde trimitem omul ca să-şi lege contul din lansator (M1 din revizuire): legarea porneşte DOAR din
+# EverShell (Settings, cu re-auth), lansatorul o confirmă întorcând nonce-ul semnat. Gol = fără legare.
+LAUNCH_LINK_URL = _secret("WEBTERM_LAUNCH_LINK_URL")
 
 # ── TLS certificate monitoring (3.6.7, certmon.py) ─────────────────────────────────────────
 # Incident 2026-10-12: the forward wildcard expired while Traefik logged a renewal error every day

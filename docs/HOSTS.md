@@ -484,7 +484,8 @@ that manager starts only when the user logs in. `loginctl enable-linger <user>` 
 boot instead. Enabling linger usually needs root once, which the agent (running as that user)
 does not have. **Enable** tries anyway, without prompting. If it is refused, you get the exact
 command to run as root, and the row shows **Only after a login (no linger)**. The dedicated-user
-install command (`useradd … && loginctl enable-linger webterm`) already does this.
+install command (`curl … | sudo sh`) already does this: as root, the installer turns linger on
+for the agent's user before installing the agent as it.
 
 **What the installer picks.** It first tries to turn linger on (directly, then with
 passwordless `sudo`). With linger on it uses systemd. If linger cannot be turned on and

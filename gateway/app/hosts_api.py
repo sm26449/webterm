@@ -819,7 +819,7 @@ async def provision_agent(host_id: int, request: Request, user=Depends(authz.per
     result = None
     try:
         # 240 s: installerul poate instala tmux (cel mult 70 s per comandă de pachete, trei la apt)
-        cmd = hostmodel.install_command(enroll, install_tmux=body.install_tmux if body else True)
+        cmd = hostmodel.install_command_provision(enroll, install_tmux=body.install_tmux if body else True)
         result = await asyncio.wait_for(src._conn.run(cmd, check=False), 240)
     except Exception as e:
         # Când agentul se conectează, `register_agent` închide conexiunea SSH a hostului: `run()`

@@ -23,7 +23,7 @@ import tempfile
 os.environ.setdefault("WEBTERM_DATA_DIR", tempfile.mkdtemp())
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gateway"))
 
-from app import api, authz, backup_api, deploy_keys_api, docker_api, files_api, forward_api, mqtt_api, services_api, share_api, hosts_api, oidc_api, scim, webauthn_api  # noqa: E402
+from app import api, authz, backup_api, deploy_keys_api, docker_api, files_api, forward_api, mqtt_api, services_api, share_api, hosts_api, launch_api, oidc_api, scim, webauthn_api  # noqa: E402
 
 ok = 0
 total = 0
@@ -42,7 +42,7 @@ def check(name, cond, detail=""):
 ROUTERS = {"api": api.router, "hosts_api": hosts_api.router, "forward_api": forward_api.router, "backup_api": backup_api.router,
            "docker_api": docker_api.router, "services_api": services_api.router,
            "deploy_keys_api": deploy_keys_api.router, "files_api": files_api.router, "share_api": share_api.router, "mqtt_api": mqtt_api.router, "webauthn_api": webauthn_api.router,
-           "oidc_api": oidc_api.router, "scim": scim.router}
+           "oidc_api": oidc_api.router, "launch_api": launch_api.router, "scim": scim.router}
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -219,7 +219,8 @@ def main():
     # autentificare însăşi, ori are credenţialul în cerere. Verificăm METODELE, nu numele.
     WRITE_OK = {"/api/setup", "/api/login", "/api/logout", "/install/{enroll_token}",
                 "/api/webauthn/login/options", "/api/webauthn/login/verify",
-                "/agent/uninstalled"}
+                "/agent/uninstalled", "/api/launch", "/api/launch/passkey-options",
+                "/api/launch/verify"}
     writers = set()
     for r in routes:
         if r.path not in authz.PUBLIC:

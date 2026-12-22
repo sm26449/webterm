@@ -178,10 +178,11 @@ async def main():
     check("installer-ul spune ce a modificat în rc",
           "Shell integration enabled in" in inst)
     check("eşecul integrării nu opreşte instalarea agentului (doar avertizează)",
-          "shell integration was not installed" in inst and "set -eu" in inst.splitlines()[2])
-    # `.format()` pe un şablon shell: o acoladă neescapată ar fi umplut scriptul cu gunoi
-    check("nu au rămas câmpuri de format needucate în script",
-          not re.search(r"\{[a-z_]+\}", inst), "câmp rămas")
+          "shell integration was not installed" in inst
+          # şi ambalajul, şi corpul (heredoc-ul rulat ca userul ţintă) pornesc cu `set -eu`
+          and "set -eu" in inst.splitlines() and "<<'EVERSHELL_USER_PART'\nset -eu\n" in inst)
+    # scriptul e un fişier cu marcaje @@NUME@@ completate de gateway: niciunul nu rămâne
+    check("nu au rămas marcaje necompletate în script", "@@" not in inst, "marcaj rămas")
 
     await db.close()
     print(f"\n{ok}/{total} passed")

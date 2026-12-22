@@ -102,7 +102,7 @@
       "type": "integer"
      },
      "install_command": {
-      "description": "Shell one-liner: curl, wget or python3.",
+      "description": "Shell one-liner: `curl -fsS <install_url> | sh`.",
       "type": "string"
      },
      "install_url": {
@@ -344,6 +344,114 @@
     "title": "IntegrationHostPatch",
     "type": "object"
    },
+   "LaunchAssertion": {
+    "description": "The signed launch assertion: a JWS compact token. Header: `alg` = `EdDSA` (Ed25519; no other algorithm is accepted), `kid` = lowercase hex SHA-256 of the 32 raw bytes of the Ed25519 public key (several keys may be trusted at once, for rotation), no `crit`. The gateway trusts the issuer in WEBTERM_LAUNCH_ISSUER and the PEM public key(s) in WEBTERM_LAUNCH_PUBKEY / WEBTERM_LAUNCH_PUBKEY_FILE; without both, every launch is refused. Send the browser to `<gateway>/launch#a=<JWS>` (fragment, never the query). Single use; `exp - iat` at most 60 s; 30 s clock skew. It signs in only an account the person linked to `iss` + `sub` by hand, never an Owner; a new session waits for the person's Continue (or the account's own TOTP or passkey). LINKING starts in EverShell, never here: Settings sends the browser to WEBTERM_LAUNCH_LINK_URL?nonce=<nonce>&aud=<gateway URL>; sign the person in on your side and send the browser back to `<aud>/launch#a=<JWS>` with `act` = `link` and `link_nonce` = the nonce, without `host`, within 10 minutes. The nonce is single-use and bound to the EverShell browser session that asked for it.",
+    "properties": {
+     "act": {
+      "description": "Default `terminal`.",
+      "enum": [
+       "terminal",
+       "link"
+      ],
+      "type": "string"
+     },
+     "aud": {
+      "description": "Exactly the gateway's public URL (WEBTERM_PUBLIC_URL).",
+      "type": "string"
+     },
+     "email": {
+      "description": "Shown to the person when they link the identity; never used to pick an account.",
+      "type": "string"
+     },
+     "exp": {
+      "description": "Unix seconds; at most iat + 60.",
+      "type": "integer"
+     },
+     "host": {
+      "description": "The host's `external_id`. Required with `act` = `terminal`; absent with `link`.",
+      "maxLength": 128,
+      "type": "string"
+     },
+     "iat": {
+      "description": "Unix seconds.",
+      "type": "integer"
+     },
+     "iss": {
+      "description": "Exactly WEBTERM_LAUNCH_ISSUER.",
+      "type": "string"
+     },
+     "jti": {
+      "description": "Unique per assertion.",
+      "pattern": "^[A-Za-z0-9._~:-]{16,128}$",
+      "type": "string"
+     },
+     "link_nonce": {
+      "description": "Only with `act` = `link`: the `nonce` EverShell sent to WEBTERM_LAUNCH_LINK_URL, returned unchanged.",
+      "type": "string"
+     },
+     "sub": {
+      "description": "Stable id of the person in the launcher.",
+      "maxLength": 200,
+      "type": "string"
+     }
+    },
+    "required": [
+     "iss",
+     "aud",
+     "sub",
+     "jti",
+     "iat",
+     "exp"
+    ],
+    "type": "object"
+   },
+   "LaunchResult": {
+    "description": "One of: signed in or already signed in (`ok: true`, `next` = `#/new/<host id>` or `host_denied: true` when the host is missing or not allowed — the same answer for both); linked (`ok: true, linked: true`, after `act` = `link`); a new session waiting for the person (`confirm: true` or `second_factor`, with `ticket`, `account` and `issuer`; the cookie is set only by the page's follow-up call).",
+    "properties": {
+     "account": {
+      "type": "string"
+     },
+     "confirm": {
+      "type": "boolean"
+     },
+     "host_denied": {
+      "type": "boolean"
+     },
+     "host_id": {
+      "type": "integer"
+     },
+     "host_name": {
+      "type": "string"
+     },
+     "issuer": {
+      "type": "string"
+     },
+     "linked": {
+      "type": "boolean"
+     },
+     "next": {
+      "type": "string"
+     },
+     "ok": {
+      "type": "boolean"
+     },
+     "second_factor": {
+      "properties": {
+       "passkey": {
+        "type": "boolean"
+       },
+       "totp": {
+        "type": "boolean"
+       }
+      },
+      "type": "object"
+     },
+     "ticket": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
    "RetireResult": {
     "properties": {
      "dry_run": {
@@ -433,7 +541,7 @@
   }
  },
  "info": {
-  "description": "What an external control plane needs: enroll new machines, keep the hosts under a root folder in step, retire them, and receive host events. Every call carries an automation token (`Authorization: Bearer wt_…`) with the scope named on the operation; the token works only in the root folder fixed on it. Errors are `{detail, code, vars}`; branch on `code`. Full prose: docs/INTEGRATION-KOLOKAT.md and docs/AUTOMATION-TOKENS.md.",
+  "description": "What an external control plane needs: enroll new machines, keep the hosts under a root folder in step, retire them, and receive host events. Every call carries an automation token (`Authorization: Bearer wt_…`) with the scope named on the operation; the token works only in the root folder fixed on it. Errors are `{detail, code, vars}`; branch on `code`. The signed launch (`POST /api/launch`, schema `LaunchAssertion`) is the exception: the browser calls it, with no token. Full prose: docs/INTEGRATION-KOLOKAT.md and docs/AUTOMATION-TOKENS.md.",
   "title": "EverShell integration API",
   "version": "3.12.2"
  },
@@ -944,6 +1052,85 @@
      }
     ],
     "summary": "Change a host; only the fields sent are written"
+   }
+  },
+  "/api/launch": {
+   "post": {
+    "description": "Called by the gateway's own `/launch` page with the assertion from the URL fragment; a launcher does not call it. The assertion format is the `LaunchAssertion` schema. Same origin, JSON body, rate-limited like sign-in.",
+    "operationId": "launch",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "properties": {
+         "a": {
+          "description": "The JWS compact assertion (`LaunchAssertion`).",
+          "type": "string"
+         }
+        },
+        "required": [
+         "a"
+        ],
+        "type": "object"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LaunchResult"
+        }
+       }
+      },
+      "description": "See `LaunchResult`; no new session cookie is set by this call"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`launch.invalid`: the same answer for every refusal (signature, key, audience, issuer, expiry, lifetime, replay, unlinked identity, disabled account, Owner, bad or foreign `link_nonce`, launch not configured); the reason is in the gateway's audit log"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`launch.otherAccount`: the browser is signed in to another account; `launch.alreadyLinked`: (`act` = `link`) the identity is linked to another account"
+     },
+     "413": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`req.tooLarge`"
+     },
+     "429": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`auth.rateLimited`"
+     }
+    },
+    "security": [],
+    "summary": "Signed launch: sign the browser in and open a host (\"Open terminal\")"
    }
   },
   "/healthz": {

@@ -91,6 +91,8 @@ export const SETTINGS_INDEX: readonly SettingSection[] = [
     keywords: 'passkey webauthn fido yubikey security key hardware fingerprint face id touch id cheie amprenta' },
   { id: 'totp', cat: 'cont', titleKey: 'settings.totp.title', hintKey: 'settings.totp.hint',
     keywords: '2fa mfa otp totp authenticator recovery codes doi pasi coduri recuperare' },
+  { id: 'launchLinks', cat: 'cont', titleKey: 'settings.launchLinks', hintKey: 'settings.launchLinksHint',
+    keywords: 'kolokat launch open terminal linked identity sign-in other system lansare legatura identitate' },
   { id: 'myAccess', cat: 'cont', titleKey: 'roles.myAccess', hintKey: 'roles.myAccessHint',
     keywords: 'role roles access permissions owner admin operator viewer scope rol roluri acces permisiuni' },
   // ── Aspect ──

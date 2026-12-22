@@ -503,9 +503,41 @@ flow on one laptop first (localhost, no domain), use `deploy/authentik/docker-co
 
 ## Provisioning a server
 
-In the UI: **+ host** → you get a `curl … | sh` command. Copy/paste → Enter on the
-server, **as the user you want to work as** (the agent's user = the sessions'
-shell). (Onboarding many machines at once? Use a **group enrollment token** instead — create one
+In the UI: **+ host** → you get a one-line install command, in two forms:
+
+```sh
+# recommended: asks which user the agent runs as (default: a new user "webterm")
+curl -fsS https://<gw>/install/<token>.sh | sudo sh
+# or as the user you are logged in as (the agent's user = the sessions' shell)
+curl -fsS https://<gw>/install/<token>.sh | sh
+```
+
+Copy/paste → Enter on the server. The installer is a readable shell script
+(`gateway/app/installer/agent-install.sh` in the repository): its header lists every step and
+what it does **not** do, each step prints `[n/8] …`, and before changing anything it shows one
+screen with the plan and asks *Continue? [Y/n]*.
+
+- **Which user.** Run with `sudo`, it asks on the terminal: **1)** the dedicated user `webterm`
+  (default, created if missing with `useradd -m`, no password, no sudo), **2)** the user who ran
+  `sudo`, or **3)** another existing user. With no terminal (cloud-init, automation) and no
+  option, it uses `webterm` when root and the current user otherwise. Options:
+  `--user NAME`, `--current-user` (as root: the agent gets root), `--yes` (no questions).
+- **What runs as root:** only creating the user, `loginctl enable-linger` for it and installing
+  the `tmux` package. Python, the agent, its config, shell integration and the service are set up
+  **as the agent's user**, with a clean environment and that user's home folder, in a separate
+  session without your terminal (`setsid`, output through a pipe), so nothing the user controls can
+  read or type into the root terminal. Python runs with `-s`/`-I` (no user site-packages).
+- **Read it first?** `cd ~ && (umask 077; curl -fsS https://<gw>/install/<token>.sh -o evershell-install.sh)`,
+  read it, then `sudo sh evershell-install.sh`. The installer refuses to run from a folder every
+  user can write to (`/tmp`), where the file could be swapped before it runs as root. The link is single-use, but the downloaded file
+  stays valid: it carries the host's permanent agent token (that is also why it should be
+  readable only by you, and deleted after the install).
+- A link with an install password adds `-H "X-Enroll-Pass: …"` to the `curl` (a header, never
+  part of the URL). The whole script is wrapped in functions and only the last line runs them,
+  so a download that is cut short runs nothing.
+- **Environment variables and `sudo`.** `sudo` clears the environment (`env_reset`), so
+  `WEBTERM_…=1 curl … | sudo sh` does not reach the installer. Use the options (`--no-tmux`,
+  `--portable-python`), or put the variable after `sudo`: `… | sudo WEBTERM_PYTHON=/opt/py3/bin/python3 sh`. (Onboarding many machines at once? Use a **group enrollment token** instead — create one
 from **+ host → "Many machines"**: a single reusable one-liner, each machine self-registers as its
 own host. See [Bulk enrollment](FLEET.md#bulk-enrollment).) The script downloads the agent into `~/.webterm/`, starts it and sets up
 automatic restart (systemd `--user` with Restart=always when it will start at boot, otherwise
@@ -516,7 +548,7 @@ works without it. Requires **Python ≥ 3.6** — a host whose `python3` is miss
 portable Python automatically (see [Supported hosts](#supported-hosts)); **`tmux` is what makes
 sessions persistent** — without it the agent runs on a plain PTY and sessions die with it.
 When `tmux` is missing, the installer installs it with the host's package manager if it runs as
-root or has passwordless sudo (`export WEBTERM_NO_TMUX_INSTALL=1` on its own line before the command skips that; the
+root or has passwordless sudo (`… | sudo sh -s -- --no-tmux` skips that; the
 **Install agent** dialog has the same choice as a checkbox). Otherwise it says what to run.
 On-server diagnostics: `python3 ~/.webterm/ptyd.py info`.
 
@@ -534,7 +566,7 @@ What a host needs to run the agent, and what happens when it has less:
 | Network | outbound TCP 443 to the gateway's domain; **from agent 61 (3.7.0) also to `agents.<domain>`** | the agents name unreachable or behind a TLS-intercepting proxy → the agent stays on its token route ([Client certificates](HOSTS.md#client-certificates-mtls)) |
 | Clock (agent 61+) | within a few minutes of the real time | the client certificate fails its validity check; the agent falls back to its token, which a host already on mTLS refuses |
 | Shell | `/bin/sh` for the installer; any login shell for sessions | shell integration (OSC 133) is wired for **bash** and **zsh** |
-| Fetching | `curl`, `wget` or `python3`, `sha256sum` or `shasum`, `tar` | the installer says which one is missing |
+| Fetching | `curl` for the install command; inside the installer `curl`, `wget` or `python3`, plus `sha256sum` or `shasum`, `tar` | no `curl`: the shell says `curl: not found` (Debian/Ubuntu: `apt install curl`); for the rest the installer says which one is missing |
 | Fetching the portable Python | `curl`, or GNU `wget` | BusyBox `wget` (minimal Alpine) can send the host's token only on its command line, which other users can read in `/proc` — the installer stops and asks for `apk add curl` |
 
 Known to work: Debian 10–13, Ubuntu 18.04–24.04, RHEL/Rocky/Alma 8–9, Fedora, openSUSE, Arch,
@@ -646,8 +678,8 @@ a badge on the host card, so a forgotten (or leaked) one-liner gets noticed.
 
 ### The dedicated user cannot `sudo` — decide what it may do
 
-The recommended install runs the agent as a dedicated `webterm` user, created with
-`useradd -m -s /bin/bash webterm`. That user has **no password and no sudo**, which is the
+The recommended install (`… | sudo sh`, choice 1) runs the agent as a dedicated `webterm` user,
+which the installer creates with `useradd -m -s /bin/bash webterm`. That user has **no password and no sudo**, which is the
 whole point: whoever gets past the login gets that user's access and nothing more. It also
 means your first `sudo apt install` in a session fails with *"Sorry, try again"* — sudo is
 asking for a password the account does not have.

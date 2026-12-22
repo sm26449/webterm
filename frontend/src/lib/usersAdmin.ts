@@ -45,7 +45,7 @@ export function scimState(s: Pick<ScimStatus, 'configured' | 'enabled' | 'oidc_e
   return s.oidc_enabled ? 'on' : 'noSso'
 }
 
-export type LoginMethod = 'password' | 'password_2fa' | 'passkey' | 'sso'
+export type LoginMethod = 'password' | 'password_2fa' | 'passkey' | 'sso' | 'launch'
 
 export type SsoMapping = {
   id: number; group: string; role: string; role_id: number; role_name: string

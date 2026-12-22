@@ -70,7 +70,8 @@ def _concrete(path: str) -> str:
 # Fişierele cu rute HTTP ale API-ului: api.py + rutele mutate în module proprii (hosts_api.py, forward_api.py, backup_api.py,
 # docker_api.py, services_api.py, deploy_keys_api.py, files_api.py, share_api.py).
 ROUTE_FILES = ("api.py", "hosts_api.py", "forward_api.py", "backup_api.py", "docker_api.py",
-               "services_api.py", "deploy_keys_api.py", "files_api.py", "share_api.py", "mqtt_api.py")
+               "services_api.py", "deploy_keys_api.py", "files_api.py", "share_api.py", "mqtt_api.py",
+               "launch_api.py")
 
 
 def static_gate():

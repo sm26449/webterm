@@ -23,7 +23,8 @@ os.environ.setdefault("WEBTERM_PUBLIC_URL", "https://webterm.example")
 sys.path.insert(0, os.path.join(ROOT, "gateway"))
 
 PATHS = ("/api/enroll-tokens", "/api/enroll-tokens/{gid}", "/api/integration/hosts",
-         "/api/integration/hosts/{host_id}", "/install/group/{group_token}", "/healthz")
+         "/api/integration/hosts/{host_id}", "/install/group/{group_token}", "/healthz",
+         "/api/launch")
 
 ERROR = {"type": "object", "required": ["detail", "code"], "properties": {
     "detail": {"type": "string", "description": "English text for a person; do not parse it."},
@@ -54,7 +55,7 @@ ENROLL_NEW = {"type": "object", "properties": {
     "expires": {"type": "number", "description": "Unix seconds."},
     "max_uses": {"type": "integer"}, "folder": {"type": "string"},
     "install_url": {"type": "string", "description": "GET it on the machine and pipe it to sh."},
-    "install_command": {"type": "string", "description": "Shell one-liner: curl, wget or python3."}}}
+    "install_command": {"type": "string", "description": "Shell one-liner: `curl -fsS <install_url> | sh`."}}}
 
 RETIRE = {"type": "object", "properties": {
     "ok": {"type": "boolean"}, "retired": {"type": "boolean"}, "dry_run": {"type": "boolean"},
@@ -70,6 +71,52 @@ EVENT = {"type": "object", "required": ["id", "type", "ts", "host"], "properties
     "host": {"type": "object", "properties": {
         "id": {"type": "integer"}, "external_id": {"type": "string"},
         "name": {"type": "string"}, "folder": {"type": "string"}}}}}
+
+# Lansarea semnată (docs/design/SIGNED-LAUNCH.md): ce semnează lansatorul. Nu e un corp HTTP trimis de
+# el — browserul îl postează — dar formatul e contractul lansatorului, deci stă aici, scris de mână.
+LAUNCH_ASSERTION = {
+    "type": "object", "required": ["iss", "aud", "sub", "jti", "iat", "exp"],
+    "description": (
+        "The signed launch assertion: a JWS compact token. Header: `alg` = `EdDSA` (Ed25519; no other "
+        "algorithm is accepted), `kid` = lowercase hex SHA-256 of the 32 raw bytes of the Ed25519 "
+        "public key (several keys may be trusted at once, for rotation), no `crit`. The gateway trusts "
+        "the issuer in WEBTERM_LAUNCH_ISSUER and the PEM public key(s) in WEBTERM_LAUNCH_PUBKEY / "
+        "WEBTERM_LAUNCH_PUBKEY_FILE; without both, every launch is refused. Send the browser to "
+        "`<gateway>/launch#a=<JWS>` (fragment, never the query). Single use; `exp - iat` at most 60 s; "
+        "30 s clock skew. It signs in only an account the person linked to `iss` + `sub` by hand, "
+        "never an Owner; a new session waits for the person's Continue (or the account's own TOTP "
+        "or passkey). LINKING starts in EverShell, never here: Settings sends the browser to "
+        "WEBTERM_LAUNCH_LINK_URL?nonce=<nonce>&aud=<gateway URL>; sign the person in on your side and "
+        "send the browser back to `<aud>/launch#a=<JWS>` with `act` = `link` and `link_nonce` = the "
+        "nonce, without `host`, within 10 minutes. The nonce is single-use and bound to the EverShell "
+        "browser session that asked for it."),
+    "properties": {
+        "iss": {"type": "string", "description": "Exactly WEBTERM_LAUNCH_ISSUER."},
+        "aud": {"type": "string", "description": "Exactly the gateway's public URL (WEBTERM_PUBLIC_URL)."},
+        "sub": {"type": "string", "maxLength": 200, "description": "Stable id of the person in the launcher."},
+        "email": {"type": "string", "description": "Shown to the person when they link the identity; never used to pick an account."},
+        "host": {"type": "string", "maxLength": 128,
+                 "description": "The host's `external_id`. Required with `act` = `terminal`; absent with `link`."},
+        "act": {"type": "string", "enum": ["terminal", "link"], "description": "Default `terminal`."},
+        "link_nonce": {"type": "string", "description": "Only with `act` = `link`: the `nonce` EverShell "
+                                                        "sent to WEBTERM_LAUNCH_LINK_URL, returned unchanged."},
+        "jti": {"type": "string", "pattern": "^[A-Za-z0-9._~:-]{16,128}$", "description": "Unique per assertion."},
+        "iat": {"type": "integer", "description": "Unix seconds."},
+        "exp": {"type": "integer", "description": "Unix seconds; at most iat + 60."}}}
+
+LAUNCH_RESULT = {"type": "object", "description": (
+    "One of: signed in or already signed in (`ok: true`, `next` = `#/new/<host id>` or "
+    "`host_denied: true` when the host is missing or not allowed — the same answer for both); "
+    "linked (`ok: true, linked: true`, after `act` = `link`); a new session waiting for the person "
+    "(`confirm: true` or `second_factor`, with `ticket`, `account` and `issuer`; the cookie is set "
+    "only by the page's follow-up call)."),
+    "properties": {
+        "ok": {"type": "boolean"}, "next": {"type": "string"}, "host_denied": {"type": "boolean"},
+        "host_id": {"type": "integer"}, "host_name": {"type": "string"},
+        "second_factor": {"type": "object", "properties": {"totp": {"type": "boolean"},
+                                                           "passkey": {"type": "boolean"}}},
+        "linked": {"type": "boolean"}, "confirm": {"type": "boolean"}, "ticket": {"type": "string"},
+        "account": {"type": "string"}, "issuer": {"type": "string"}}}
 
 # (method, path) → (summary, scope or None, success schema, {status: "codes"})
 COMMON = {"401": "no valid token", "403": "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"}
@@ -111,9 +158,9 @@ OPS = {
 def build() -> dict:
     from fastapi.openapi.utils import get_openapi
     from app import config
-    from app import api, hosts_api
+    from app import api, hosts_api, launch_api
     # rutele stau pe routerele modulelor (aplicaţia le montează, nu le copiază în `app.routes`)
-    routes = [r for rt in (api.router, hosts_api.router) for r in rt.routes
+    routes = [r for rt in (api.router, hosts_api.router, launch_api.router) for r in rt.routes
               if getattr(r, "path", None) in PATHS]
     doc = get_openapi(
         title="EverShell integration API", version=config.GATEWAY_VERSION, routes=routes,
@@ -122,13 +169,15 @@ def build() -> dict:
             "root folder in step, retire them, and receive host events. Every call carries an "
             "automation token (`Authorization: Bearer wt_…`) with the scope named on the "
             "operation; the token works only in the root folder fixed on it. Errors are "
-            "`{detail, code, vars}`; branch on `code`. Full prose: docs/INTEGRATION-KOLOKAT.md "
-            "and docs/AUTOMATION-TOKENS.md."))
+            "`{detail, code, vars}`; branch on `code`. The signed launch (`POST /api/launch`, "
+            "schema `LaunchAssertion`) is the exception: the browser calls it, with no token. Full "
+            "prose: docs/INTEGRATION-KOLOKAT.md and docs/AUTOMATION-TOKENS.md."))
     doc["servers"] = [{"url": "https://webterm.example", "description": "Your gateway's public URL"}]
     comp = doc.setdefault("components", {})
     comp.setdefault("schemas", {}).update({
         "Error": ERROR, "Host": HOST, "EnrollToken": ENROLL_ROW, "EnrollTokenIssued": ENROLL_NEW,
-        "RetireResult": RETIRE, "HostEvent": EVENT})
+        "RetireResult": RETIRE, "HostEvent": EVENT, "LaunchAssertion": LAUNCH_ASSERTION,
+        "LaunchResult": LAUNCH_RESULT})
     comp["securitySchemes"] = {"automationToken": {
         "type": "http", "scheme": "bearer",
         "description": "An automation token (`wt_…`) created in Settings → Access & automation "
@@ -167,6 +216,29 @@ def build() -> dict:
                "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {
                    "type": "object", "properties": {"ok": {"type": "boolean"}}}}}},
                    "503": {"description": "`gateway.dbUnavailable`", "content": err}}})
+    doc["paths"]["/api/launch"]["post"].update({
+        "summary": "Signed launch: sign the browser in and open a host (\"Open terminal\")",
+        "operationId": "launch",
+        "description": "Called by the gateway's own `/launch` page with the assertion from the URL "
+                       "fragment; a launcher does not call it. The assertion format is the "
+                       "`LaunchAssertion` schema. Same origin, JSON body, rate-limited like sign-in.",
+        "security": [],
+        "requestBody": {"required": True, "content": {"application/json": {"schema": {
+            "type": "object", "required": ["a"], "properties": {
+                "a": {"type": "string", "description": "The JWS compact assertion (`LaunchAssertion`)."}}}}}},
+        "responses": {
+            "200": {"description": "See `LaunchResult`; no new session cookie is set by this call",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LaunchResult"}}}},
+            "401": {"description": "`launch.invalid`: the same answer for every refusal (signature, key, "
+                                   "audience, issuer, expiry, lifetime, replay, unlinked identity, "
+                                   "disabled account, Owner, bad or foreign `link_nonce`, launch not "
+                                   "configured); the reason is in the gateway's audit log",
+                    "content": err},
+            "409": {"description": "`launch.otherAccount`: the browser is signed in to another account; "
+                                   "`launch.alreadyLinked`: (`act` = `link`) the identity is linked to another account",
+                    "content": err},
+            "413": {"description": "`req.tooLarge`", "content": err},
+            "429": {"description": "`auth.rateLimited`", "content": err}}})
     doc["webhooks"] = {"hostEvent": {"post": {
         "summary": "Host event sent to WEBTERM_INTEGRATION_WEBHOOK_URL",
         "description": "Only for hosts that have an external_id. Signed: `X-EverShell-Signature: "
