@@ -50,8 +50,8 @@ CI_TESTS="agent_hardening agent_reliability agent_tmux_hygiene ed25519_kat
           telnet telnet_bastion telnet_shim totp transcript_cap transcript_cap_offloop stepup signing
           agent_update_signing signing_api uninstall ws_keepalive agent_events
           audit_log cloud_backup transcript_text shell_integration tail_altscreen
-          guardrail_alerts multi_account api_token update_check install_command upgrade_script
-          reauth_secrets host_edit host_external_id enroll_token_api integration_hosts inthook openapi_integration input_robustness archive_private backup_hostile agent_v65 config_env compose_env compose_mqtt forward_stepup session_attach_stepup
+          guardrail_alerts multi_account api_token update_check install_command installer_auto upgrade_script
+          reauth_secrets host_edit host_external_id enroll_token_api integration_hosts integration_remote_hosts inthook service_config openapi_integration input_robustness archive_private backup_hostile agent_v65 config_env compose_env compose_mqtt forward_stepup session_attach_stepup
           audit_2026_07 i18n_catalog route_auth import_layers conntypes invariants audit_reads agent_flood attach_alert account_confirm csrf_ratelimit cert_pin web_sessions webauthn agent_uninstall resync_flush agent_supersede oidc
           backup_dest cloud_direct backup_ftps serial security_events enroll_group ssh_keygen
           split_views ssh_keys ssh_jump telnet_jump docker_sudo docker_stats host_delete diagnostics_cap agent_v54 agent_v55 agent_v56 agent_v57 agent_v58 agent_v59 agent_v60 agent_v62 agent_netpolicy deploy_script forward_proxy_headers
@@ -61,7 +61,7 @@ CI_TESTS="agent_hardening agent_reliability agent_tmux_hygiene ed25519_kat
           sec_stepup_hardening sec_login_proxy sec_sso_account sec_closed_scrollback sec_setup_token security_summary
           sec_stepup_cap sec_stepup_factor no_creds_in_url fs_cwd_access fs_copy_access backup_reauth reported_names login_hardening share_scope blocked_targets login_origin jump_stepup share_presence login_burst
           snippet_targets host_test_connection hosts_csv alert_history replay_links share_ratelimit
-          changelog_section rbac_matrix rbac_filter rbac_escalation rbac_ws rbac_migration rbac_secreview
+          changelog_section rbac_matrix rbac_filter rbac_escalation folder_tree rbac_ws rbac_migration rbac_secreview
           rbac_roles rbac_oidc sso_rolemap authentik_provision certmon cert_renew_script
           syshealth host_health_script host_backup_script host_backup_sets upload_root_move pyruntime
           last_login signed_launch rbac_explain rbac_expiry rbac_crown rbac_token_role

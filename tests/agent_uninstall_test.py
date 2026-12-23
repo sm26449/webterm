@@ -99,11 +99,13 @@ async def main():
         # ── un token greşit nu poate marca nimic ────────────────────────────
         hid2 = (await c.post("/api/hosts", json={"name": "h2"})).json()["id"]
         r = await c.post("/agent/uninstalled", headers={"Authorization": "Bearer nu-e-bun"})
-        check("token invalid → 401", r.status_code == 401, r.status_code)
+        # 3.13: fără token valid, răspunsul unui POST pe o cale necunoscută (405 cu UI-ul construit,
+        # 404 fără), nu 401 — nimic anonim nu confirmă ruta (shell_integration_test compară tot răspunsul)
+        check("token invalid → răspunsul unei căi necunoscute", r.status_code in (404, 405), r.status_code)
         r2 = await db.fetchone("SELECT uninstalled_at FROM hosts WHERE id=?", hid2)
         check("…şi celălalt host rămâne nemarcat", not r2["uninstalled_at"])
         r = await c.post("/agent/uninstalled")
-        check("fără token → 401", r.status_code == 401, r.status_code)
+        check("fără token → răspunsul unei căi necunoscute", r.status_code in (404, 405), r.status_code)
 
         # ── evenimentul e în jurnalul hostului şi în audit ───────────────────
         ev = await db.fetchone(

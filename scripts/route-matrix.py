@@ -34,6 +34,8 @@ def main() -> int:
             perm = " ∪ ".join("`%s`" % p for p in spec.perm)
             scope = {"G": "G", "L": "L"}.get(spec.kind) or "H(%s)" % (spec.host or "")
             tok = spec.tokens or ""
+            if not isinstance(tok, str):            # tuplu de scope-uri alternative
+                tok = "/".join(tok)
         else:
             perm, scope, tok = "—", {"public": "P", "self": "S", "scim": "SCIM"}.get(kind, "?"), ""
         print("| `%s` | %s | %s | %s | %s |" % (path, method, perm, scope, tok))

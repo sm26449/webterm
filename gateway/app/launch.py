@@ -146,6 +146,11 @@ def verify(token) -> dict:
         raise Refused("missing claim %s" % e.claim)
     except jwt.PyJWTError as e:
         raise Refused("invalid assertion (%s)" % type(e).__name__)
+    # PyJWT acceptă `aud` ca listă care ne conţine. Contractul cere UN şir: o listă [gwA, gwB]
+    # semnată cu aceeaşi cheie ar fi valabilă pe două instanţe, iar `launch_jti` e per instanţă,
+    # deci nu opreşte reluarea aceleiaşi aserţiuni pe cealaltă (review Codex D1).
+    if claims.get("aud") != config.PUBLIC_URL:
+        raise Refused("wrong audience")
     iat, exp = claims.get("iat"), claims.get("exp")
     # bool e subclasă de int în Python: `true` nu e un moment în timp
     if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (iat, exp)):
@@ -221,7 +226,11 @@ async def owner_level(user_id: int) -> bool:
 
 async def factors(user) -> tuple:
     """(totp, passkey): factorii pe care contul îi are. D3: oricare dintre ei → pasul al doilea."""
-    pk = await db.fetchone("SELECT 1 FROM webauthn_credentials WHERE user_id=? LIMIT 1", user["id"])
+    # Passkey-ul se oferă doar unde WebAuthn chiar merge (rp_id valid): altfel un cont doar cu
+    # passkey ar primi un buton care cade mereu în 401 (review Codex D2), ca la pagina de login.
+    pk = None
+    if webauthn_api.available():
+        pk = await db.fetchone("SELECT 1 FROM webauthn_credentials WHERE user_id=? LIMIT 1", user["id"])
     return bool(user["totp_enabled"]), pk is not None
 
 

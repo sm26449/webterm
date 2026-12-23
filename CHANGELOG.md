@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.13.0] — 2026-12-23 · agent (65)
+
 ### Added
 
 - **"Open terminal" from another system (Kolokat).** A person working in the control plane had to
@@ -26,6 +28,38 @@ back.
   removed in the same Settings section. Assertions are single-use and live at most 60 seconds; every refusal looks
   the same to the browser and the reason goes to the audit log. Format: the `LaunchAssertion`
   schema in `docs/api/integration-openapi.json`; see docs/INTEGRATION-KOLOKAT.md.
+- **SSH and telnet hosts from a control plane.** Switches, PDUs and machines without an agent had
+  to be added by hand. Automation tokens get a `remote` scope that creates SSH and telnet hosts
+  under the token's root folder and replaces their credentials. No route ever returns a
+  credential. An SSH host must come with its expected host key, pinned at creation, so a token
+  never trusts a key on first use and never changes a pinned one. Tokens never create, flag or
+  touch *Require 2FA* hosts; a jump goes only through an agent host under the same root; every
+  creation is audited and alerted, at most 120 an hour per token. An existing `hosts` token does
+  not gain this: `remote` is a separate scope and permission (`hosts.remote`).
+- **Folders as a tree, and a role over a whole subtree.** `kolokat/project-x/nodes` now nests
+  under `kolokat/project-x` and `kolokat` in the sidebar, each level collapsible, and renaming a
+  folder moves its subfolders. A new role scope, "Folder and all subfolders" (`subtree:<name>`,
+  also in SSO group mappings and token roles), gives a per-project operator the whole tree,
+  including subfolders created later. Plain "Folder" bindings stay exact and do not widen on
+  upgrade (INV-17); only someone who holds the role over the whole subtree can grant it.
+- **More webhook events for the control plane.** `agent.update_failed` (once per host and target
+  version, with a fixed reason code) and `security.*` (host key changed, login lockouts, new
+  logins, account and role changes, automation tokens created or revoked, launch links), as typed
+  fields only. Webhooks are best-effort and lost on restart: poll `GET /api/integration/hosts` as
+  the source of truth.
+- **Automation tokens warn before they expire.** An expired token silently stopped enrollment and
+  retirement. At 14 days and again at 3 days before expiry, administrators get one alert (email
+  and in-app) and the webhook one `token.expiring` event. Renewal stays manual on purpose: a token
+  that could renew itself would never die if stolen.
+- **Running EverShell as a service.** `WEBTERM_BOOTSTRAP_OWNER_EMAIL` +
+  `WEBTERM_BOOTSTRAP_OWNER_PASSWORD_FILE` create the first Owner on an empty instance before
+  anything is served, so the setup page never opens and nobody can claim the instance first; a bad
+  value refuses to start, and the password is accepted from a file only.
+  `WEBTERM_LOG_FORMAT=json` writes one JSON object per log line, plus an access line per request
+  without query strings, path tokens, headers or cookies. `GET /api/integration/health` (token
+  with scope `hosts` or `enroll`) reports version, database, agents online under the token's root,
+  webhook queue and the token's own expiry, so an orchestrator can probe readiness while
+  `/healthz` stays anonymous and reveals nothing.
 
 ### Changed
 
@@ -40,6 +74,36 @@ back.
   agent's user. The UI also shows how to download the script, read it, and run it afterwards.
   A download cut short runs nothing, the install password stays a header, and the command needs
   `curl` on the host.
+- **The installer can be driven by automation.** cloud-init and Ansible (Kolokat) cannot read
+  messages meant for people. `--json` never asks anything, writes the human output to stderr and
+  prints exactly one JSON object on stdout when it exits (success, failure or a signal), and the
+  exit codes are now documented and stable (2 usage, 3 unsupported system, 4 download/TLS,
+  5 token refused, 6 permission, 7 agent did not start, 8 cancelled). See docs/INSTALL.md.
+- **No more blind trust in a self-signed gateway at install time.** `--gateway-ca FILE` verifies
+  every download against your CA, and `--gateway-fingerprint HEX` accepts only the gateway key
+  you name. In both cases the agent gets that key as its pin before it first connects, instead of
+  trusting whatever certificate it sees first.
+- **The agent files are no longer public.** `/agent/ptyd.py`, `/agent/shell-integration.sh` and
+  the portable Python reveal the product and its version, so they now answer only with the host's
+  agent token (the installer sends it from a private file, never on a command line); anyone else
+  gets the same answer as a page that does not exist. The "Enable shell integration" command typed
+  in a session carries a one-time link instead (10 minutes, 5 downloads). BusyBox `wget`, which can
+  send the token only on its command line, is no longer used; the installer downloads with curl,
+  GNU wget or python3.
+- **Installer hardening.** Alpine hosts (BusyBox `adduser`, no `useradd`) can now get the
+  dedicated user; the agent's part of the install runs with a fixed `PATH` instead of root's; and a
+  downloaded installer in a group-writable folder is refused like one in a world-writable folder,
+  as is one that other users can write to or that belongs to another user. With `--gateway-ca` the
+  installer no longer uses GNU wget (it also trusts the system CAs, so the token could reach a
+  publicly trusted impostor); a downloaded agent that fails its checksum no longer deletes the
+  agent already installed; and only an HTTP 404 counts as "token refused" (exit 5).
+- **Folder names are normalised on save.** Empty parts and leading or trailing `/` are dropped,
+  and `.`/`..` parts or names over 120 characters are refused (`host.badFolder`), so a folder path
+  means one thing to the tree and to roles. Existing folders saved unchanged stay as they are. The
+  sidebar's folder chips now show top-level folders, each filtering its whole subtree.
+- **Install commands created before the upgrade stop working after it.** They live up to 24 hours,
+  and the old installer downloads the agent without the host token the gateway now requires, so it
+  fails at the download step. Create a new install command after upgrading.
 
 ## [3.12.2] — 2026-12-21 · agent (65)
 

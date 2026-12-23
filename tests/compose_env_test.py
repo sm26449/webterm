@@ -55,10 +55,14 @@ def main():
 
     # Excepţii DECLARATE, cu motiv — o listă albă explicită e diferenţa dintre „ştim de ele"
     # şi „ne-au scăpat". Orice adăugare aici trebuie să vină cu o frază.
+    # 3.13: parola de bootstrap DIRECT în mediu e citită de config.py doar ca s-o REFUZE (ar sta în
+    # `Config.Env`, citibil prin dockerproxy); n-o pasăm, ca valoarea să nu ajungă în container.
+    NEVER_PASSED = {"WEBTERM_BOOTSTRAP_OWNER_PASSWORD"}
     ALLOWED = {
         # în producţie nu vrem un buton care dezactivează verificarea TLS către agent:
         # absent → default `False`, exact ce trebuie.
-        "docker-compose.prod.yml": {"WEBTERM_AGENT_INSECURE"},
+        "docker-compose.prod.yml": {"WEBTERM_AGENT_INSECURE"} | NEVER_PASSED,
+        "docker-compose.yml": NEVER_PASSED,
     }
 
     for compose in ("docker-compose.yml", "docker-compose.prod.yml"):

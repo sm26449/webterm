@@ -33,12 +33,48 @@
 #    --yes, -y        do not ask for confirmation
 #    --no-tmux        never install the tmux package
 #    --portable-python  always use the portable Python
+#    --json           for automation (cloud-init, Ansible): never asks anything (like --yes, with
+#                     the same defaults as when there is no terminal), prints every human message
+#                     on stderr, and prints exactly ONE JSON object on stdout when it exits, on
+#                     success and on failure (shape below). No JSON on stdout = the script did not
+#                     run (a truncated download): treat that as a failure.
+#    --gateway-ca FILE  check the gateway's TLS certificate against this CA (PEM) for every
+#                     download, instead of skipping the check on a self-signed gateway; the agent
+#                     then pins the gateway's public key it saw (no trust-on-first-use). Needs
+#                     curl or python3 (wget also trusts the system CAs next to the given one).
+#    --gateway-fingerprint HEX  the SHA-256 of the gateway's public key (SPKI, 64 hex digits):
+#                     every download and the agent accept only that key. Needs curl or python3
+#                     (wget cannot check a pin). Can be combined with --gateway-ca.
 #  As root with neither --user nor --current-user, it asks on the terminal; with no terminal
 #  (cloud-init, automation) it uses the dedicated user "webterm". Not root: the current user.
+#
+#  Exit codes (stable; automation may rely on them):
+#    0  installed, the agent is running
+#    1  any other error
+#    2  usage: unknown or invalid option
+#    3  unsupported system or missing tool (no python3 >= 3.6 and no portable build, no curl...)
+#    4  gateway unreachable, download failed or cut short, checksum or TLS/pin check failed
+#    5  the gateway refused this host's token (the host was re-enrolled or deleted meanwhile)
+#    6  permission or user problem: needs root, user creation failed, unsafe home folder or file
+#    7  the agent was installed but did not start
+#    8  cancelled (answered no at the confirmation)
+#    130 / 143  interrupted (SIGINT / SIGTERM)
+#
+#  --json output (one line on stdout), for example:
+#    {"ok":true,"exit_code":0,"error":null,"message":"The EverShell agent is running.",
+#     "user":"webterm","home":"/home/webterm","agent_version":65,
+#     "steps":["preflight","user","linger","tmux","python","agent","shell","service"],
+#     "changed":["the user webterm was created","linger was enabled for webterm"]}
+#  "error" is null or one of: failed usage unsupported download token permission not_started
+#  cancelled interrupted. "message" is the reason in English; "user", "home" and "agent_version"
+#  are null when not known yet; "steps" are the steps that were started.
 #
 #  Safety: everything is inside functions, and the only command is the last line, so a download
 #  that is cut short runs nothing.
 set -eu
+# --json: a download cut short before the last line runs no function, so nothing would print the
+# JSON object. This trap, set before anything else, says so; main() replaces it.
+case " $* " in *" --json "*) trap 'trap - EXIT; printf "%s\n" "{\"ok\":false,\"exit_code\":4,\"error\":\"download\",\"message\":\"the installer was not received completely\",\"user\":null,\"home\":null,\"agent_version\":null,\"steps\":[],\"changed\":[]}"; exit 4' EXIT ;; esac
 
 # ---- Values for this host, filled in by the gateway (the only generated part of this file) ----
 GW="@@GW@@"
@@ -58,14 +94,34 @@ DOCS_SUDO="https://github.com/sm26449/webterm/blob/main/docs/INSTALL.md#the-dedi
 
 # ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
 
-step() { echo ""; echo "[$1/$TOTAL_STEPS] $2"; }
+STEP_NAMES="preflight user linger tmux python agent shell service"
+STEPS_DONE=""             # the steps started so far, for the JSON summary
+step() {
+  echo ""; echo "[$1/$TOTAL_STEPS] $2"
+  STEPS_DONE="$STEPS_DONE $(echo "$STEP_NAMES" | cut -d" " -f"$1")"
+}
 
 # What has been changed so far, so an error never claims "nothing was installed" after it did.
 CHANGED=""
+CHANGED_LIST=""           # the same, one item per line, for the JSON summary
+changed() {
+  CHANGED="${CHANGED:+$CHANGED, }$1"
+  CHANGED_LIST="$CHANGED_LIST$1
+"
+}
 # Set once steps 5-8 have started: from step 6 on they may stop an older agent and replace files in
 # ~/.webterm, so a failure after that point must not claim that nothing changed.
 USER_PART_STARTED=0
+JSON=0
+MESSAGE=""
+TARGET=""
+THOME=""
+AGENT_VER=""              # from the "Agent: version N" line of steps 5-8, for the JSON summary
+# die CODE MESSAGE...: prints the message, says what was already changed, exits with CODE (see the
+# exit-code table at the top).
 die() {
+  CODE=$1; shift
+  MESSAGE=$(printf '%s ' "$@" | sed 's/^ERROR: //; s/  */ /g; s/ $//')
   printf '%s\n' "$@" >&2
   if [ "$USER_PART_STARTED" = 1 ]; then
     echo "       Steps 5-8 had started: files in ~/.webterm of the agent's user may have changed, and" >&2
@@ -76,8 +132,70 @@ die() {
   else
     echo "       Nothing was changed on this host." >&2
   fi
-  exit 1
+  exit "$CODE"
 }
+
+# A JSON string, quoted and escaped: \ " and every control character (newlines included).
+# awk is byte-wise under LC_ALL=C; bytes above 127 (UTF-8) are copied as they are.
+json_str() {
+  printf '%s\n' "$1" | LC_ALL=C awk '
+    BEGIN { for (i = 1; i < 32; i++) esc[sprintf("%c", i)] = sprintf("\\u%04x", i)
+            esc["\t"] = "\\t"; esc["\r"] = "\\r"; esc["\""] = "\\\""; esc["\\"] = "\\\\" }
+    { s = ""; n = length($0)
+      for (i = 1; i <= n; i++) { ch = substr($0, i, 1); s = s ((ch in esc) ? esc[ch] : ch) }
+      out = (NR > 1) ? out "\\n" s : s }
+    END { printf "\"%s\"", out }'
+}
+json_or_null() { if [ -n "$1" ]; then json_str "$1"; else printf null; fi; }
+# A JSON array of strings, from words (steps) or from lines (changes).
+json_words() {
+  printf '['; sep=""
+  for w in $1; do printf '%s%s' "$sep" "$(json_str "$w")"; sep=","; done
+  printf ']'
+}
+json_lines() {
+  printf '['; sep=""
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    printf '%s%s' "$sep" "$(json_str "$l")"; sep=","
+  done <<EOF_LINES
+$1
+EOF_LINES
+  printf ']'
+}
+
+# The exit status and, with --json, the one JSON object on the original stdout (fd 5). Runs once,
+# at every exit: success, die, a failed command under `set -e`, or a signal.
+on_exit() {
+  rc=$?
+  trap - EXIT INT TERM
+  case "$rc" in 0|1|2|3|4|5|6|7|8|130|143) ;; *) rc=1 ;; esac
+  if [ "$JSON" = 1 ]; then
+    case "$rc" in
+      0) err="" ;; 2) err=usage ;; 3) err=unsupported ;; 4) err=download ;; 5) err=token ;;
+      6) err=permission ;; 7) err=not_started ;; 8) err=cancelled ;; 130|143) err=interrupted ;;
+      *) err=failed ;;
+    esac
+    if [ "$rc" = 0 ] && [ -z "$MESSAGE" ]; then MESSAGE="The EverShell agent is running."; fi
+    [ -n "$MESSAGE" ] || MESSAGE="the installer stopped (exit status $rc); see the messages on stderr"
+    # The version comes from the output of steps 5-8 (the "Agent: version N" line), never from
+    # a read of ~/.webterm/ptyd.py: that folder belongs to the agent's user, and a FIFO or a symlink
+    # put there would hang root or make it read another file (review 3.13).
+    AV=""
+    if [ "$rc" = 0 ]; then AV=$AGENT_VER; fi
+    case "$AV" in ''|*[!0-9]*) AV="" ;; esac
+    [ "${#AV}" -le 9 ] || AV=""
+    {
+      printf '{"ok":%s,"exit_code":%s,"error":%s,"message":%s,' \
+        "$([ "$rc" = 0 ] && echo true || echo false)" "$rc" "$(json_or_null "$err")" "$(json_str "$MESSAGE")"
+      printf '"user":%s,"home":%s,"agent_version":%s,"steps":%s,"changed":%s}\n' \
+        "$(json_or_null "$TARGET")" "$(json_or_null "$THOME")" "${AV:-null}" \
+        "$(json_words "$STEPS_DONE")" "$(json_lines "$CHANGED_LIST")"
+    } >&5
+  fi
+  exit "$rc"
+}
+on_signal() { MESSAGE="interrupted by a signal"; exit "$1"; }
 
 # A terminal we can ask questions on. stdin is the script itself (curl | sh), so we read the
 # answers from /dev/tty. No controlling terminal (cloud-init, ssh without -t) = no questions.
@@ -118,12 +236,12 @@ home_of() {
 check_target_home() {
   case "$THOME" in
     /*) ;;
-    *) die "ERROR: $TARGET has no absolute home folder in the user database." ;;
+    *) die 6 "ERROR: $TARGET has no absolute home folder in the user database." ;;
   esac
-  [ -d "$THOME" ] || die "ERROR: the home folder $THOME of $TARGET does not exist."
+  [ -d "$THOME" ] || die 6 "ERROR: the home folder $THOME of $TARGET does not exist."
   HOWN=$(stat -c %u -- "$THOME" 2>/dev/null || true)
-  [ -n "$HOWN" ] || die "ERROR: cannot check who owns $THOME (no 'stat -c' on this host)."
-  [ "$HOWN" = "$TUID" ] || die "ERROR: the home folder $THOME is owned by uid $HOWN, not by $TARGET."
+  [ -n "$HOWN" ] || die 3 "ERROR: cannot check who owns $THOME (no 'stat -c' on this host)."
+  [ "$HOWN" = "$TUID" ] || die 6 "ERROR: the home folder $THOME is owned by uid $HOWN, not by $TARGET."
 }
 
 # ── Options ──────────────────────────────────────────────────────────────────────────────────────
@@ -132,7 +250,23 @@ usage() {
   echo "Usage: curl -fsS <link> | sudo sh                     (asks which user; default: webterm)"
   echo "       curl -fsS <link> | sudo sh -s -- --user NAME"
   echo "       curl -fsS <link> | sh                          (as the current user)"
-  echo "Options: --user NAME, --current-user, --yes (-y), --no-tmux, --portable-python, --help"
+  echo "       curl -fsS <link> | sudo sh -s -- --json        (automation: one JSON object on stdout)"
+  echo "Options: --user NAME, --current-user, --yes (-y), --no-tmux, --portable-python, --json,"
+  echo "         --gateway-ca FILE, --gateway-fingerprint HEX (SPKI SHA-256), --help"
+  echo "Exit codes: 0 ok, 1 other error, 2 usage, 3 unsupported system or missing tool,"
+  echo "  4 download / TLS / checksum failed, 5 host token refused, 6 permission or user problem,"
+  echo "  7 agent installed but not started, 8 cancelled, 130/143 interrupted."
+}
+
+# The CA for --gateway-ca, read here (the agent's user may not be able to read the file) and passed
+# on to steps 5-8 as text. Only the certificate blocks are kept, and only base64 characters may be
+# in them: the text travels inside double quotes (emit_values), so nothing in it may be special.
+read_gateway_ca() {
+  [ -f "$1" ] && [ -r "$1" ] || die 2 "ERROR: --gateway-ca $1: no such readable file."
+  CA_PEM=$(LC_ALL=C awk '/^-----BEGIN CERTIFICATE-----/ { on = 1 } on { sub(/\r$/, ""); print } /^-----END CERTIFICATE-----/ { on = 0 }' "$1")
+  [ -n "$CA_PEM" ] || die 2 "ERROR: --gateway-ca $1 holds no PEM certificate (-----BEGIN CERTIFICATE-----)."
+  BAD=$(printf '%s\n' "$CA_PEM" | LC_ALL=C tr -d 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/= \n-' | wc -c)
+  [ "$BAD" -eq 0 ] || die 2 "ERROR: --gateway-ca $1: unexpected characters inside the certificate blocks."
 }
 
 parse_args() {
@@ -143,33 +277,52 @@ parse_args() {
   [ "${WEBTERM_NO_TMUX_INSTALL:-0}" = "1" ] && NO_TMUX=1
   USER_ARGS=""            # options passed on to the part that runs as the agent's user
   COMPLETE=0
+  GW_CA=""; CA_PEM=""; GW_FP=""
   while [ $# -gt 0 ]; do
     case "$1" in
       # the marker the last line adds after your options (see there); valid only in last place
       __evershell_complete__)
-        [ $# -eq 1 ] || die "ERROR: unknown option: $1"
+        [ $# -eq 1 ] || die 2 "ERROR: unknown option: $1"
         COMPLETE=1; shift ;;
       --user)
         if [ $# -lt 2 ] || [ "$2" = __evershell_complete__ ]; then
-          die "ERROR: --user needs a user name, e.g.   curl -fsS <link> | sudo sh -s -- --user webterm"
+          die 2 "ERROR: --user needs a user name, e.g.   curl -fsS <link> | sudo sh -s -- --user webterm"
         fi
-        [ -z "$MODE" ] || die "ERROR: give only one of --user and --current-user."
+        [ -z "$MODE" ] || die 2 "ERROR: give only one of --user and --current-user."
         MODE=user; TARGET=$2; shift 2 ;;
       --user=*)
-        [ -z "$MODE" ] || die "ERROR: give only one of --user and --current-user."
+        [ -z "$MODE" ] || die 2 "ERROR: give only one of --user and --current-user."
         MODE=user; TARGET=${1#--user=}; shift ;;
       --current-user)
-        [ -z "$MODE" ] || die "ERROR: give only one of --user and --current-user."
+        [ -z "$MODE" ] || die 2 "ERROR: give only one of --user and --current-user."
         MODE=current; shift ;;
       --yes|-y) ASSUME_YES=1; shift ;;
       --no-tmux) NO_TMUX=1; shift ;;
       --portable-python) USER_ARGS="$USER_ARGS --portable-python"; shift ;;
-      --help|-h) usage; exit 0 ;;
-      *) usage >&2; die "ERROR: unknown option: $1" ;;
+      --json) ASSUME_YES=1; shift ;;          # JSON=1 was set by main, before anything else
+      --gateway-ca|--gateway-fingerprint)
+        if [ $# -lt 2 ] || [ "$2" = __evershell_complete__ ]; then die 2 "ERROR: $1 needs a value."; fi
+        if [ "$1" = --gateway-ca ]; then GW_CA=$2; else GW_FP=$2; fi
+        shift 2 ;;
+      --gateway-ca=*) GW_CA=${1#--gateway-ca=}; shift ;;
+      --gateway-fingerprint=*) GW_FP=${1#--gateway-fingerprint=}; shift ;;
+      --help|-h) usage; MESSAGE="help printed; nothing was installed"; exit 0 ;;
+      *) usage >&2; die 2 "ERROR: unknown option: $1" ;;
     esac
   done
-  [ "$COMPLETE" = 1 ] || die "ERROR: the installer was not received completely (the download was cut short)." \
+  [ "$COMPLETE" = 1 ] || die 4 "ERROR: the installer was not received completely (the download was cut short)." \
     "       Get a new install command from EverShell: the link works only once."
+  if [ -n "$GW_FP" ]; then
+    # 64 hex digits, spelled out (no ranges: locale), stored lower-case like the agent's pins
+    case "$GW_FP" in *[!0123456789abcdefABCDEF]*) die 2 "ERROR: --gateway-fingerprint must be 64 hex digits (the SHA-256 of the gateway's public key)." ;; esac
+    [ "${#GW_FP}" -eq 64 ] || die 2 "ERROR: --gateway-fingerprint must be 64 hex digits (the SHA-256 of the gateway's public key)."
+    GW_FP=$(printf '%s' "$GW_FP" | tr ABCDEF abcdef)
+  fi
+  if [ -n "$GW_CA" ]; then read_gateway_ca "$GW_CA"; fi
+  if [ -n "$GW_CA$GW_FP" ]; then
+    case "$GW" in https://*) ;; *) die 2 "ERROR: --gateway-ca / --gateway-fingerprint need an https:// gateway (this one is $GW)." ;; esac
+    case "$WS_URL" in wss://*) ;; *) die 2 "ERROR: --gateway-ca / --gateway-fingerprint need a wss:// agent address (this one is $WS_URL)." ;; esac
+  fi
 }
 
 # ── Step 1: preflight and step 2: the agent's user ───────────────────────────────────────────────
@@ -197,7 +350,7 @@ ask_user() {
          echo "  No such user: $REPLY" >/dev/tty ;;
     esac
   done
-  die "ERROR: no valid choice."
+  die 2 "ERROR: no valid choice."
 }
 
 choose_user() {
@@ -220,30 +373,38 @@ choose_user() {
   if [ "$MODE" = current ] || { [ "$IS_ROOT" = 0 ] && [ "$TARGET" = "$ME" ]; }; then
     MODE=current; TARGET=$ME; TUID=$(id -u); THOME=${HOME:-}
     # the same check the user part repeats: an empty HOME once made "$HOME/.webterm" mean /.webterm
-    case "$THOME" in /*) ;; *) die "ERROR: HOME is empty or not an absolute path, so there is no home folder to install into." \
+    case "$THOME" in /*) ;; *) die 6 "ERROR: HOME is empty or not an absolute path, so there is no home folder to install into." \
       "       Run the command from a normal login of the user (su - USER, sudo -iu USER)." ;; esac
-    [ -d "$THOME" ] || die "ERROR: the home folder $THOME does not exist."
+    [ -d "$THOME" ] || die 6 "ERROR: the home folder $THOME does not exist."
     # As root, HOME must be root's: `sudo -E` (or an old sudo) keeps the caller's HOME, and that
     # user could then replace the files of an agent that runs as root.
     if [ "$IS_ROOT" = 1 ]; then check_target_home; fi
     return 0
   fi
   # the name is checked BEFORE any lookup: `id -u ""` or `id -u -x` must never be asked
-  valid_existing_user "$TARGET" || die "ERROR: --user $TARGET is not a valid user name: letters, digits, . _ and -," \
+  valid_existing_user "$TARGET" || die 2 "ERROR: --user $TARGET is not a valid user name: letters, digits, . _ and -," \
     "       not starting with -, at most 32 characters."
   if TUID=$(id -u "$TARGET" 2>/dev/null); then
     # a uid-0 account under another name would still be a root install, hidden as a "user"
-    [ "$TUID" != 0 ] || die "ERROR: $TARGET has uid 0 (root). To install as root, use --current-user."
+    [ "$TUID" != 0 ] || die 2 "ERROR: $TARGET has uid 0 (root). To install as root, use --current-user."
     THOME=$(home_of "$TARGET" || true)
     check_target_home
   else
-    valid_new_user "$TARGET" || die "ERROR: --user $TARGET is not a valid user name: lower-case letters, digits, _ and -," \
+    valid_new_user "$TARGET" || die 2 "ERROR: --user $TARGET is not a valid user name: lower-case letters, digits, _ and -," \
       "       starting with a letter or _, at most 32 characters."
     CREATE=1
-    command -v useradd >/dev/null 2>&1 || die "ERROR: the user $TARGET does not exist and this host has no useradd to create it." \
-      "       Create it yourself (Alpine: adduser -D $TARGET), then run the command again."
+    # useradd (shadow-utils) everywhere but Alpine / BusyBox systems, which have only BusyBox
+    # `adduser` (other options than Debian's Perl `adduser`, so only BusyBox's is accepted here)
+    if command -v useradd >/dev/null 2>&1; then
+      USERADD=useradd
+    elif command -v adduser >/dev/null 2>&1 && adduser --help 2>&1 | grep -q BusyBox; then
+      USERADD=adduser
+    else
+      die 3 "ERROR: the user $TARGET does not exist and this host has neither useradd nor BusyBox adduser to create it." \
+        "       Create it yourself, then run the command again with --user $TARGET."
+    fi
   fi
-  [ "$IS_ROOT" = 1 ] || die "ERROR: installing as $TARGET needs root (to create the user and enable linger)." \
+  [ "$IS_ROOT" = 1 ] || die 6 "ERROR: installing as $TARGET needs root (to create the user and enable linger)." \
     "       Run it with sudo:   curl -fsS <link> | sudo sh -s -- --user $TARGET"
   SWITCH=1
   # runuser (util-linux) is root's tool for this: no password prompt, no tty needed. sudo is the
@@ -253,11 +414,11 @@ choose_user() {
   elif command -v sudo >/dev/null 2>&1; then
     RUNAS=sudo
   else
-    die "ERROR: this host has neither runuser nor sudo to run the install as $TARGET."
+    die 3 "ERROR: this host has neither runuser nor sudo to run the install as $TARGET."
   fi
   # steps 5-8 run in their own session, away from this terminal (see run_user_part): checked now,
   # before anything is changed
-  command -v setsid >/dev/null 2>&1 || die "ERROR: this host has no setsid (util-linux / BusyBox), which is needed to run" \
+  command -v setsid >/dev/null 2>&1 || die 3 "ERROR: this host has no setsid (util-linux / BusyBox), which is needed to run" \
     "       steps 5-8 as $TARGET without access to this terminal."
 }
 
@@ -277,7 +438,10 @@ confirm_plan() {
     echo "  WARNING:     the agent will run as ROOT: whoever controls EverShell controls this host."
   if [ "$SWITCH" = 1 ]; then
     echo "  As root this installer will:"
-    [ "$CREATE" = 1 ] && echo "    - create the user: useradd -m -s /bin/bash $TARGET"
+    if [ "$CREATE" = 1 ]; then
+      if [ "$USERADD" = useradd ]; then echo "    - create the user: useradd -m -s $(new_user_shell) $TARGET"
+      else echo "    - create the user: adduser -D -h /home/$TARGET -s $(new_user_shell) $TARGET"; fi
+    fi
     echo "    - enable linger, so the agent starts at boot: loginctl enable-linger $TARGET"
     [ "$NO_TMUX" = 0 ] && echo "    - install the tmux package if it is missing"
     echo "  Then, as $TARGET (not root), it will:"
@@ -296,10 +460,13 @@ confirm_plan() {
     ask "Continue? [Y/n] "
     case "$REPLY" in
       ''|y|Y|yes|YES) ;;
-      *) die "Cancelled." ;;
+      *) die 8 "Cancelled." ;;
     esac
   fi
 }
+
+new_user_shell() { if [ -x /bin/bash ]; then echo /bin/bash; else echo /bin/sh; fi; }
+USERADD=useradd
 
 # ── Step 2 (root): create the user ───────────────────────────────────────────────────────────────
 
@@ -310,13 +477,17 @@ create_user() {
     return 0
   fi
   step 2 "Creating user $TARGET (no password, no sudo)"
-  USH=/bin/sh
-  [ -x /bin/bash ] && USH=/bin/bash
-  # no password = a locked account: nobody can log in as it over SSH; not in the sudo group
-  useradd -m -s "$USH" "$TARGET" </dev/null || die "ERROR: useradd could not create the user $TARGET."
-  CHANGED="the user $TARGET was created"
-  TUID=$(id -u "$TARGET") || die "ERROR: the user $TARGET was created but cannot be looked up."
-  [ "$TUID" != 0 ] || die "ERROR: $TARGET got uid 0. Remove it (userdel $TARGET) and check /etc/login.defs."
+  USH=$(new_user_shell)
+  # no password = a locked account: nobody can log in as it over SSH; not in the sudo group.
+  # BusyBox adduser: -D = no password (locked), -h = the home folder it creates.
+  if [ "$USERADD" = useradd ]; then
+    useradd -m -s "$USH" "$TARGET" </dev/null || die 6 "ERROR: useradd could not create the user $TARGET."
+  else
+    adduser -D -h "/home/$TARGET" -s "$USH" "$TARGET" </dev/null || die 6 "ERROR: adduser could not create the user $TARGET."
+  fi
+  changed "the user $TARGET was created"
+  TUID=$(id -u "$TARGET") || die 6 "ERROR: the user $TARGET was created but cannot be looked up."
+  [ "$TUID" != 0 ] || die 6 "ERROR: $TARGET got uid 0. Remove it (userdel $TARGET) and check /etc/login.defs."
   THOME=$(home_of "$TARGET" || true)
   check_target_home
 }
@@ -340,7 +511,7 @@ enable_linger() {
     echo "WARNING: loginctl enable-linger $TARGET failed; the agent will start at boot through cron if it can."
     return 0
   fi
-  CHANGED="${CHANGED:+$CHANGED, }linger was enabled for $TARGET"
+  changed "linger was enabled for $TARGET"
   # the user's `systemd --user` manager starts in the background; wait for it, so step 8 finds
   # it through XDG_RUNTIME_DIR (otherwise it would pick cron although systemd is there)
   i=0
@@ -397,7 +568,7 @@ install_tmux() {
   if timeout -k 1 5 true >/dev/null 2>&1; then TMO="timeout -k 10 60"; fi
   pkg() {
     if [ "$AS_ROOT" = "sudo" ]; then set -- sudo -n $TMO "$@"; else set -- $TMO "$@"; fi
-    "$@" </dev/null >/dev/null 2>&1
+    "$@" </dev/null >/dev/null 2>&1 5>&-
   }
   PM=""
   if command -v apt-get >/dev/null 2>&1; then
@@ -420,7 +591,7 @@ install_tmux() {
   fi
   if command -v tmux >/dev/null 2>&1; then
     echo "tmux: installed with $PM (sessions survive an agent restart)."
-    CHANGED="${CHANGED:+$CHANGED, }the tmux package was installed"
+    changed "the tmux package was installed"
   elif [ -n "$PM" ]; then
     echo "WARNING: tmux is missing and $PM could not install it (package manager busy, no network, or no such package) —"
     echo "         sessions will not survive an agent restart. Install tmux by hand, then restart the agent."
@@ -436,7 +607,8 @@ install_tmux() {
 emit_values() {
   printf '%s="%s"\n' GW "$GW" WS_URL "$WS_URL" TOKEN "$TOKEN" INSECURE "$INSECURE" \
     AGENT_SHA256 "$AGENT_SHA256" INTEGRATION_SHA256 "$INTEGRATION_SHA256" PYRT_PYTHON "$PYRT_PYTHON" \
-    PYRT_GLIBC_MINOR "$PYRT_GLIBC_MINOR" PYRT_BUILDS "$PYRT_BUILDS" TOTAL_STEPS "$TOTAL_STEPS" DOCS_SUDO "$DOCS_SUDO"
+    PYRT_GLIBC_MINOR "$PYRT_GLIBC_MINOR" PYRT_BUILDS "$PYRT_BUILDS" TOTAL_STEPS "$TOTAL_STEPS" DOCS_SUDO "$DOCS_SUDO" \
+    CA_PEM "$CA_PEM" GW_FP "$GW_FP"
 }
 
 # Steps 5-8 as TEXT (a quoted heredoc: nothing in it is expanded here). The script came on stdin
@@ -446,55 +618,208 @@ emit_values() {
 user_part() {
 cat <<'EVERSHELL_USER_PART'
 set -eu
-# No code from ~/.local runs inside this install: every Python call below also passes -s or -I
-# (no user site-packages, no usercustomize, no .pth files of this user).
+# No code from ~/.local or the working folder runs inside this install: every Python call below,
+# except starting/stopping the installed agent itself, passes -I (isolated: no user site-packages, no usercustomize, no .pth files, no PYTHON* variables,
+# no script/working folder on sys.path).
 export PYTHONNOUSERSITE=1
 step() { echo ""; echo "[$1/$TOTAL_STEPS] $2"; }
 
 # ── HOME ──
 # An empty HOME made "$HOME/.webterm" the absolute path /.webterm: as root the agent installed
 # itself into the root of the filesystem (review 3.10.2). Checked before anything else.
+# Exit codes: the table at the top of the installer (3 unsupported, 4 download, 5 token, 6 user...).
 check_home() {
   case "${HOME:-}" in
     /*) ;;
     *) echo "ERROR: HOME is empty or not an absolute path, so there is no home folder to install into."
        echo "       Run the command from a normal login of the user (su - USER, sudo -iu USER). The agent was not installed."
-       exit 1 ;;
+       exit 6 ;;
   esac
   if [ ! -d "$HOME" ]; then
     echo "ERROR: the home folder $HOME does not exist. The agent was not installed."
-    exit 1
+    exit 6
+  fi
+  if ! path_ok "$HOME/.webterm/ptyd.py"; then
+    echo "ERROR: the home folder $HOME has characters that cannot be written safely into the service"
+    echo "       file and the crontab (quotes, backslash, \$, %, control characters). The agent was not installed."
+    exit 6
   fi
 }
 
-# ── Download tool ──
-# `curl` is missing on many minimal images (debian-slim, alpine without curl): fall back to `wget`,
-# then to python3 (the agent needs it anyway), and say exactly what is missing otherwise.
+# ── Downloads ──
+# Every download from the gateway carries this host's token (the gateway answers "not found"
+# without it) and the same TLS settings. The token and the TLS options are in files of a 0700 temp
+# folder (curl -K, GNU wget WGETRC) or in the environment (python3), never on a command line:
+# /proc/*/cmdline is readable by every user. BusyBox wget takes headers only on its command line,
+# so it is not used; curl is missing on many minimal images, so GNU wget, then python3, follow.
+#   --gateway-ca:          curl --cacert / python cafile=, never -k; GNU wget's ca_certificate
+#                          ADDS to the system CAs (a publicly trusted impostor would get the token),
+#                          so wget is not used
+#   --gateway-fingerprint: curl --pinnedpubkey / python compares the key; wget cannot, so not used
+# Python fetcher exit codes, as curl's: 22 HTTP error, 60 TLS verification, 90 pin mismatch.
+PYFETCH='import hashlib,os,ssl,sys
+import http.client as hc
+from urllib.parse import urlsplit
+url, out = sys.argv[1], sys.argv[2]
+env = os.environ.get
+u = urlsplit(url)
+def tlv(b, o):
+    t, n = b[o], b[o + 1]
+    o += 2
+    if n & 0x80:
+        k = n & 0x7f
+        n = int.from_bytes(b[o:o + k], "big")
+        o += k
+    return t, o, o + n
+def spki(der):
+    _, cs, ce = tlv(der, 0)
+    _, ts, te = tlv(der, cs)
+    parts, o = [], ts
+    while o < te:
+        t, s0, e0 = tlv(der, o)
+        parts.append((t, o, e0))
+        o = e0
+    base = 1 if parts[0][0] == 0xA0 else 0
+    return der[parts[base + 5][1]:parts[base + 5][2]]
+try:
+    if u.scheme == "https":
+        if env("WT_CA"):
+            ctx = ssl.create_default_context(cafile=env("WT_CA"))
+        elif env("WT_FP") or env("WT_INSECURE") == "true":
+            ctx = ssl._create_unverified_context()
+        else:
+            ctx = ssl.create_default_context()
+        c = hc.HTTPSConnection(u.hostname, u.port or 443, timeout=120, context=ctx)
+    else:
+        c = hc.HTTPConnection(u.hostname, u.port or 80, timeout=120)
+    c.connect()
+except ssl.SSLError as x:
+    sys.stderr.write("TLS verification failed: %s\n" % x)
+    sys.exit(60)
+except Exception as x:
+    sys.stderr.write("cannot connect to %s: %s\n" % (u.netloc, x))
+    sys.exit(7)
+if env("WT_FP"):
+    got = hashlib.sha256(spki(c.sock.getpeercert(True))).hexdigest()
+    if got != env("WT_FP"):
+        sys.stderr.write("the gateway key %s is not the expected %s\n" % (got, env("WT_FP")))
+        sys.exit(90)
+h = {"User-Agent": "evershell-installer"}
+if env("WT_TOKEN"):
+    h["Authorization"] = "Bearer " + env("WT_TOKEN")
+c.request("GET", u.path + ("?" + u.query if u.query else ""), headers=h)
+r = c.getresponse()
+if r.status != 200:
+    sys.stderr.write("HTTP %d from %s\n" % (r.status, u.netloc))
+    sys.exit(22 if r.status == 404 else 23)
+d = r.read()
+if env("WT_SHA") and hashlib.sha256(d).hexdigest() != env("WT_SHA"):
+    sys.exit(1)
+with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+    f.write(d)'
+
+# The SHA-256 pin, in curl's form (sha256//<base64>), from 64 hex digits: in awk, because the
+# host may have no base64, xxd or python yet when the first download runs.
+hex_to_b64() {
+  printf '%s\n' "$1" | awk '
+    BEGIN { H = "0123456789abcdef"; B = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" }
+    { n = 0; for (i = 1; i <= length($0); i += 2) byte[n++] = (index(H, substr($0, i, 1)) - 1) * 16 + index(H, substr($0, i + 1, 1)) - 1
+      out = ""
+      for (i = 0; i < n; i += 3) {
+        b0 = byte[i]; b1 = (i + 1 < n) ? byte[i + 1] : 0; b2 = (i + 2 < n) ? byte[i + 2] : 0
+        v = b0 * 65536 + b1 * 256 + b2
+        out = out substr(B, int(v / 262144) % 64 + 1, 1) substr(B, int(v / 4096) % 64 + 1, 1)
+        out = out ((i + 1 < n) ? substr(B, int(v / 64) % 64 + 1, 1) : "=") ((i + 2 < n) ? substr(B, v % 64 + 1, 1) : "=")
+      }
+      print out }'
+}
+
+# A value inside double quotes in a curl config file: \ and " escaped.
+rc_quote() { printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')"; }
+
+# The token and TLS files, in a temp folder of ~/.webterm (created by choose_python, which writes
+# nothing before it has a usable Python). Once, before the first download.
+DL=""
+prepare_downloads() {
+  [ -z "$DL" ] || return 0
+  DL=$(mktemp -d "$HOME/.webterm/.dl.XXXXXX") || { echo "ERROR: cannot create a temp folder in ~/.webterm."; exit 6; }
+  trap 'rm -rf "$DL"' EXIT
+  CA_FILE=""
+  ( umask 077
+    if [ -n "$CA_PEM" ]; then printf '%s\n' "$CA_PEM" > "$DL/gateway-ca.pem"; fi
+    printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" > "$DL/curlrc"
+    printf 'header = Authorization: Bearer %s\n' "$TOKEN" > "$DL/wgetrc" )
+  [ -n "$CA_PEM" ] && CA_FILE="$DL/gateway-ca.pem"
+  if [ -n "$CA_FILE" ]; then
+    printf 'cacert = %s\n' "$(rc_quote "$CA_FILE")" >> "$DL/curlrc"
+  elif [ -n "$GW_FP" ] || [ "$INSECURE" = "true" ]; then
+    # a pin replaces the CA check (it is stricter); without either, a self-signed gateway
+    echo 'insecure' >> "$DL/curlrc"
+    echo 'check_certificate = off' >> "$DL/wgetrc"
+  fi
+  if [ -n "$GW_FP" ]; then
+    printf 'pinnedpubkey = "sha256//%s"\n' "$(hex_to_b64 "$GW_FP")" >> "$DL/curlrc"
+  fi
+}
+
+# The download tool, chosen before anything is written (no usable tool = nothing changed).
 choose_fetcher() {
   if command -v curl >/dev/null 2>&1; then
-    CURL="curl -fsS"
-    [ "$INSECURE" = "true" ] && CURL="curl -fsSk"
-    FETCH_OUT="-o"
-  elif command -v wget >/dev/null 2>&1; then
-    CURL="wget -q"
-    [ "$INSECURE" = "true" ] && CURL="wget -q --no-check-certificate"
-    FETCH_OUT="-O"
-  elif command -v python3 >/dev/null 2>&1; then
-    wt_fetch() {
-      WT_INSECURE="$INSECURE" python3 -s -c 'import os,ssl,sys,urllib.request as u
-c=ssl._create_unverified_context() if os.environ.get("WT_INSECURE")=="true" else None
-open(sys.argv[2],"wb").write(u.urlopen(sys.argv[1],timeout=120,context=c).read())' "$1" "$3"
-    }
-    CURL=wt_fetch
-    FETCH_OUT="-o"
+    FETCHER=curl
+  elif [ -z "$GW_FP" ] && [ -z "$CA_PEM" ] && wget --version 2>/dev/null | grep -q "GNU Wget"; then
+    FETCHER=wget
+  elif command -v python3 >/dev/null 2>&1 && python3 -I -c 'import http.client, ssl, urllib.parse' >/dev/null 2>&1; then
+    FETCHER=python
   else
-    echo "ERROR: none of curl, wget or python3 is available on this server."
-    echo "       Install one of them and run the command again:"
+    echo "ERROR: no download tool that can send this host's token safely: install curl and run the"
+    echo "       command again (BusyBox wget can send it only on its command line, where other users"
+    echo "       of this machine could read it${GW_FP:+; and wget cannot check --gateway-fingerprint}${CA_PEM:+;"
+    echo "       and wget trusts the system CAs next to --gateway-ca, so it is not used with it})."
     echo "          apt install curl    (Debian/Ubuntu)"
     echo "          yum install curl    (RHEL/CentOS)"
     echo "          apk add curl        (Alpine)"
-    exit 1
+    echo "       The agent was not installed."
+    exit 3
   fi
+}
+
+# fetch URL OUT: downloads with the token and the TLS settings above. Returns the tool's status.
+fetch() {
+  case "$FETCHER" in
+    curl) curl -fsS -K "$DL/curlrc" -w '%{http_code}' "$1" -o "$2" > "$DL/http_code" ;;
+    # -nv, not -q: the only way to tell a 404 (token refused) from other HTTP errors is the
+    # "ERROR 404" line wget prints on stderr (kept in the temp folder for fetch_failed)
+    wget) WGETRC="$DL/wgetrc" wget -nv "$1" -O "$2" 2> "$DL/wget.err" ;;
+    *) WT_TOKEN="$TOKEN" WT_INSECURE="$INSECURE" WT_CA="$CA_FILE" WT_FP="$GW_FP" python3 -I -c "$PYFETCH" "$1" "$2" ;;
+  esac
+}
+
+# The exit code for a failed download: the gateway answers an unknown token like a missing file
+# (HTTP 404: curl 22 + code 404, our python 22, wget 8 + "ERROR 404" on stderr) → 5; any other
+# HTTP error, or a wget whose status cannot be told → 4 (download), like network, TLS or pin.
+fetch_failed() {
+  rc=$1; what=$2
+  if [ "$FETCHER" = wget ]; then
+    HC=""
+    grep -q 'ERROR 404' "$DL/wget.err" 2>/dev/null && HC=404
+    [ ! -s "$DL/wget.err" ] || tail -n 3 "$DL/wget.err"
+  else
+    HC=$(cat "$DL/http_code" 2>/dev/null || true)
+  fi
+  case "$FETCHER:$rc:$HC" in
+    curl:22:404|wget:8:404|python:22:*)
+      echo "ERROR: the gateway refused this host's token for $what (the host was re-enrolled or deleted"
+      echo "       in EverShell meanwhile). Get a new install command. The agent was not installed."
+      exit 5 ;;
+    curl:60:*|curl:51:*|curl:90:*|curl:35:*|python:60:*|python:90:*|wget:5:*)
+      echo "ERROR: the gateway's TLS certificate or key did not pass the check for $what (wrong"
+      echo "       --gateway-ca / --gateway-fingerprint, or someone is intercepting). The agent was not installed."
+      exit 4 ;;
+    *)
+      echo "ERROR: $what could not be downloaded from $GW (network, DNS or the gateway; exit status $rc)."
+      echo "       The agent was not installed."
+      exit 4 ;;
+  esac
 }
 
 # ── Step 5: Python ──
@@ -505,7 +830,7 @@ open(sys.argv[2],"wb").write(u.urlopen(sys.argv[1],timeout=120,context=c).read()
 #   WEBTERM_PYTHON=/path/to/python3.x  use that interpreter (must be 3.6+)
 #   --portable-python or WEBTERM_PORTABLE_PYTHON=1: always portable
 #   WEBTERM_ALLOW_OLD_PYTHON=1  keep an old python3 when no portable build fits (terminals only)
-py_ok() { [ -n "$1" ] && [ -x "$1" ] && "$1" -s -c 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)' >/dev/null 2>&1; }
+py_ok() { [ -n "$1" ] && [ -x "$1" ] && "$1" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)' >/dev/null 2>&1; }
 
 # The interpreter and agent paths go into the systemd unit and the crontab: absolute, and only
 # characters that need no escaping there (no quotes, backslash, `$`, `%`, control characters).
@@ -549,7 +874,7 @@ check_root_python() {
       echo "       Whoever can write it (or a folder above it) would get root through the agent."
       echo "       Use a root-owned interpreter (e.g. /usr/bin/python3) or install as a dedicated user."
       echo "       The agent was not installed."
-      exit 1
+      exit 6
     fi
   done
 }
@@ -569,17 +894,17 @@ choose_python() {
   PYRT_DIR="$HOME/.webterm/python"
   PY="${WEBTERM_PYTHON:-$(command -v python3 2>/dev/null || true)}"
   PYV="none"
-  [ -n "$PY" ] && [ -x "$PY" ] && PYV=$("$PY" -s -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || echo unknown)
+  [ -n "$PY" ] && [ -x "$PY" ] && PYV=$("$PY" -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || echo unknown)
   if [ -n "${WEBTERM_PYTHON:-}" ] && ! py_ok "$PY"; then
     echo "ERROR: WEBTERM_PYTHON=$WEBTERM_PYTHON is not a Python 3.6+ interpreter (found: $PYV)."
     echo "       The agent was not installed."
-    exit 1
+    exit 2
   fi
   if [ -n "${WEBTERM_PYTHON:-}" ] && ! path_ok "$PY"; then
     echo "ERROR: WEBTERM_PYTHON must be an absolute path made of plain characters (letters, digits,"
     echo "       space and ._/+@=:,-): it is written into the service file and the crontab. Got: $PY"
     echo "       The agent was not installed."
-    exit 1
+    exit 2
   fi
   NEED_PORTABLE=0
   if [ "$PORTABLE" = 1 ] || ! py_ok "$PY"; then NEED_PORTABLE=1; fi
@@ -626,7 +951,7 @@ choose_python() {
         [ "$PYV" != "none" ] && echo "       Terminals only, knowingly:  ... | WEBTERM_ALLOW_OLD_PYTHON=1 sh"
         echo "       Details: https://github.com/sm26449/webterm/blob/main/docs/INSTALL.md#supported-hosts"
         echo "       The agent was not installed."
-        exit 1
+        exit 3
       fi
     else
       echo "Python: $WHY → installing a portable Python $PYRT_PYTHON ($PYRT_TARGET) in $PYRT_DIR"
@@ -635,19 +960,20 @@ choose_python() {
   if ! path_ok "$HOME/.webterm/ptyd.py"; then
     echo "ERROR: the home folder $HOME has characters that cannot be written safely into the service"
     echo "       file and the crontab (quotes, backslash, \$, %, control characters). The agent was not installed."
-    exit 1
+    exit 6
   fi
   if [ "$NEED_PORTABLE" = 0 ]; then
     if ! path_ok "$PY"; then
       echo "ERROR: the interpreter path $PY has characters that cannot be written safely into the service"
       echo "       file and the crontab. Point WEBTERM_PYTHON at a plain path. The agent was not installed."
-      exit 1
+      exit 3
     fi
     check_root_python "$PY"
     echo "Python: using $PY ($PYV)."
   fi
   # ~/.webterm holds the agent, its token and its logs: only this user may read it
   mkdir -p "$HOME/.webterm" && chmod 700 "$HOME/.webterm"
+  prepare_downloads
   if [ "$NEED_PORTABLE" = 1 ]; then install_portable_python; fi
 }
 
@@ -656,49 +982,25 @@ choose_python() {
 # extracted into a fresh temp dir and moved into place.
 install_portable_python() {
   PYRT_FILE=$(pyrt_file "$PYRT_TARGET"); PYRT_SHA=$(pyrt_sha "$PYRT_TARGET")
-  T=$(mktemp -d "$HOME/.webterm/.pyrt.XXXXXX") || { echo "ERROR: cannot create a temp dir in ~/.webterm"; exit 1; }
-  trap 'rm -rf "$T"' EXIT
-  umask 077
-  printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" > "$T/curlrc"
-  printf 'header = Authorization: Bearer %s\n' "$TOKEN" > "$T/wgetrc"
-  umask 022
-  # The token goes in a 0600 file, never on the command line (/proc/*/cmdline is readable by every
-  # user). curl reads it with -K, GNU wget from WGETRC. BusyBox wget (minimal Alpine) ignores
-  # WGETRC and only takes --header on argv — so without curl or GNU wget we stop and say so.
-  if command -v curl >/dev/null 2>&1; then
-    PYRT_GET=curl
-  elif wget --version 2>/dev/null | grep -q "GNU Wget"; then
-    PYRT_GET=wget
-  else
-    echo "ERROR: downloading the portable Python needs curl (or GNU wget). This wget (BusyBox?) can"
-    echo "       send the host's token only on its command line, where other users of this machine"
-    echo "       could read it. Install curl and run the install command again:"
-    echo "          apk add curl        (Alpine)"
-    echo "          apt install curl    (Debian/Ubuntu)"
-    echo "       The agent was not installed."
-    exit 1
-  fi
-  if [ "$PYRT_GET" = curl ]; then
-    $CURL -K "$T/curlrc" "$GW/agent/python/$PYRT_TARGET.tar.gz" -o "$T/py.tgz"
-  else
-    WGETRC="$T/wgetrc" $CURL "$GW/agent/python/$PYRT_TARGET.tar.gz" -O "$T/py.tgz"
-  fi || { echo "ERROR: the portable Python could not be downloaded from the gateway (see its log)."; exit 1; }
-  rm -f "$T/curlrc" "$T/wgetrc"
+  T=$(mktemp -d "$HOME/.webterm/.pyrt.XXXXXX") || { echo "ERROR: cannot create a temp dir in ~/.webterm"; exit 6; }
+  trap 'rm -rf "$T" "$DL"' EXIT
+  # with this host's token (see prepare_downloads: never on a command line)
+  fetch "$GW/agent/python/$PYRT_TARGET.tar.gz" "$T/py.tgz" || fetch_failed $? "the portable Python"
   GOT=$(sha256sum "$T/py.tgz" 2>/dev/null | cut -d" " -f1)
   [ -n "$GOT" ] || GOT=$(shasum -a 256 "$T/py.tgz" 2>/dev/null | cut -d" " -f1)
   if [ "$GOT" != "$PYRT_SHA" ]; then
     echo "ERROR: the portable Python does not match its pinned SHA-256 — refused, nothing installed." >&2
     echo "  expected $PYRT_SHA" >&2
     echo "  got      ${GOT:-<no sha256sum/shasum on this host>}" >&2
-    exit 1
+    exit 4
   fi
   # names: all under python/, none absolute, no `..` component
-  tar tzf "$T/py.tgz" > "$T/names" || { echo "ERROR: the portable Python archive cannot be read."; exit 1; }
+  tar tzf "$T/py.tgz" > "$T/names" || { echo "ERROR: the portable Python archive cannot be read."; exit 4; }
   if grep -v '^python/' "$T/names" | grep -q . || grep -Eq '(^|/)\.\.(/|$)' "$T/names"; then
-    echo "ERROR: the portable Python archive has entries outside python/ — refused." >&2; exit 1
+    echo "ERROR: the portable Python archive has entries outside python/ — refused." >&2; exit 4
   fi
   # entry types: files, dirs, symlinks only; every symlink target resolves inside python/
-  tar tzvf "$T/py.tgz" > "$T/long" || exit 1
+  tar tzvf "$T/py.tgz" > "$T/long" || exit 4
   if ! awk '
     { t = substr($1, 1, 1) }
     t != "-" && t != "d" && t != "l" { print "unexpected entry type: " $0; bad = 1; next }
@@ -716,31 +1018,81 @@ install_portable_python() {
       }
     }
     END { exit bad }' "$T/long"; then
-    echo "ERROR: the portable Python archive has unsafe entries — refused." >&2; exit 1
+    echo "ERROR: the portable Python archive has unsafe entries — refused." >&2; exit 4
   fi
   # -o (--no-same-owner): as root, GNU tar would otherwise keep the archive's owners (uids of
   # the build machine) and modes; then nothing in the tree may be writable by group/others, and
   # as root it all belongs to root (the agent runs this interpreter as root at every start).
   mkdir "$T/x" && (cd "$T/x" && tar xzof ../py.tgz) || { echo "ERROR: extracting the portable Python failed."; exit 1; }
   if [ "$(id -u)" = 0 ]; then
-    chown -hR 0:0 "$T/x/python" || { echo "ERROR: cannot give the portable Python to root."; exit 1; }
+    chown -hR 0:0 "$T/x/python" || { echo "ERROR: cannot give the portable Python to root."; exit 6; }
   fi
   chmod -R go-w "$T/x/python" || { echo "ERROR: cannot tighten the portable Python's permissions."; exit 1; }
   if ! py_ok "$T/x/python/bin/python3"; then
-    echo "ERROR: the portable Python does not run on this machine (libc/CPU?) — nothing installed."; exit 1
+    echo "ERROR: the portable Python does not run on this machine (libc/CPU?) — nothing installed."; exit 3
   fi
   rm -rf "$PYRT_DIR.old"
   [ -e "$PYRT_DIR" ] && mv "$PYRT_DIR" "$PYRT_DIR.old"
   mv "$T/x/python" "$PYRT_DIR" && rm -rf "$PYRT_DIR.old"
-  rm -rf "$T"; trap - EXIT
+  rm -rf "$T"; trap 'rm -rf "$DL"' EXIT
   PY="$PYRT_DIR/bin/python3"
   if ! path_ok "$PY"; then
-    echo "ERROR: the portable Python's path $PY cannot be written safely into the service file."; exit 1
+    echo "ERROR: the portable Python's path $PY cannot be written safely into the service file."; exit 6
   fi
   check_root_python "$PY"
   echo "Python: installed $("$PY" -I -c 'import sys; print(sys.version.split()[0])') in $PYRT_DIR"
   echo "        from $PYRT_FILE (sha256 verified: $PYRT_SHA);"
   echo "        the agent will run with $PY. The system python3 was not touched."
+}
+
+# --gateway-ca / --gateway-fingerprint: the public key the agent's address (WS_URL) presents, as
+# the agent itself computes it: the downloaded (and checksum-verified) ptyd.py is imported and its
+# own `WSClient.spki_pin` is used, so the pin cannot differ from what the agent checks. With a CA
+# the connection is verified first (hostname included); with a fingerprint the key must match it.
+PINPY='import importlib.util,os,socket,ssl,sys
+from urllib.parse import urlsplit
+spec = importlib.util.spec_from_file_location("evershell_ptyd", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+u = urlsplit(sys.argv[2])
+env = os.environ.get
+if env("WT_CA"):
+    ctx = ssl.create_default_context(cafile=env("WT_CA"))
+else:
+    ctx = ssl._create_unverified_context()
+try:
+    raw = socket.create_connection((u.hostname, u.port or 443), timeout=30)
+except Exception as x:
+    sys.stderr.write("cannot connect to %s: %s\n" % (u.netloc, x))
+    sys.exit(7)
+try:
+    t = ctx.wrap_socket(raw, server_hostname=u.hostname)
+except ssl.SSLError as x:
+    sys.stderr.write("TLS verification failed: %s\n" % x)
+    sys.exit(60)
+pin = m.WSClient.spki_pin(t.getpeercert(True))
+t.close()
+if not pin:
+    sys.exit(1)
+if env("WT_FP") and pin != env("WT_FP"):
+    sys.stderr.write("the agent address presents key %s, not the expected %s\n" % (pin, env("WT_FP")))
+    sys.exit(90)
+print(pin)'
+gateway_pin() {
+  PIN=""
+  [ -n "$CA_PEM$GW_FP" ] || return 0
+  if PIN=$(WT_CA="$CA_FILE" WT_FP="$GW_FP" "$PY" -I -c "$PINPY" "$HOME/.webterm/ptyd.py" "$WS_URL"); then
+    case "$PIN" in *[!0123456789abcdef]*|'') PIN="" ;; esac
+    [ "${#PIN}" -eq 64 ] || PIN=""
+  else
+    rc=$?
+    PIN=""
+    echo "ERROR: the agent address $WS_URL did not pass the TLS check (exit status $rc: wrong"
+    echo "       --gateway-ca / --gateway-fingerprint, or someone is intercepting). The agent was not configured."
+    exit 4
+  fi
+  [ -n "$PIN" ] || { echo "ERROR: could not read the public key of $WS_URL. The agent was not configured."; exit 4; }
+  echo "TLS: the agent will accept only the gateway key $PIN (no trust-on-first-use)."
 }
 
 # ── Step 6: the agent ──
@@ -749,30 +1101,41 @@ install_portable_python() {
 # the first connection, so THIS download is unauthenticated.
 fetch_and_verify_agent() {
   step 6 "Agent: downloading ~/.webterm/ptyd.py and checking its SHA-256"
-  $CURL "$GW/agent/ptyd.py" $FETCH_OUT "$HOME/.webterm/ptyd.py" || {
-    echo "ERROR: the agent could not be downloaded from $GW/agent/ptyd.py (network, DNS or the gateway)."
-    echo "       The agent was not installed."; exit 1; }
-  chmod 700 "$HOME/.webterm/ptyd.py"
+  # into the temp folder first: a failed or refused download never replaces a working agent
+  # and it is checked THERE: a download that does not match is deleted, the agent already in
+  # ~/.webterm (if any) stays as it was
+  fetch "$GW/agent/ptyd.py" "$DL/ptyd.py" || fetch_failed $? "the agent ($GW/agent/ptyd.py)"
   if [ -n "$AGENT_SHA256" ]; then
-    GOT=$(sha256sum "$HOME/.webterm/ptyd.py" 2>/dev/null | cut -d" " -f1)
-    [ -n "$GOT" ] || GOT=$(shasum -a 256 "$HOME/.webterm/ptyd.py" 2>/dev/null | cut -d" " -f1)
+    GOT=$(sha256sum "$DL/ptyd.py" 2>/dev/null | cut -d" " -f1)
+    [ -n "$GOT" ] || GOT=$(shasum -a 256 "$DL/ptyd.py" 2>/dev/null | cut -d" " -f1)
     if [ -z "$GOT" ]; then
       echo "WARNING: no sha256sum/shasum on this host — the agent could not be verified."
     elif [ "$GOT" != "$AGENT_SHA256" ]; then
-      rm -f "$HOME/.webterm/ptyd.py"
+      rm -f "$DL/ptyd.py"
       echo "ERROR: the downloaded agent does not match the expected checksum." >&2
       echo "  expected $AGENT_SHA256" >&2
       echo "  got      $GOT" >&2
       echo "  Someone may be intercepting this download. The agent was not installed." >&2
-      exit 1
+      exit 4
     else
       echo "Agent: sha256 verified ($GOT)."
     fi
   fi
+  # read by the root part for the --json "agent_version" (it does not read this user's files)
+  echo "Agent: version $(sed -n 's/^AGENT_VERSION = \([0-9][0-9]*\).*/\1/p' "$DL/ptyd.py" | head -n 1)"
+  chmod 700 "$DL/ptyd.py"
+  mv -f "$DL/ptyd.py" "$HOME/.webterm/ptyd.py"
   # a (re)install starts without the client certificate of the previous install (it gets a new one)
   rm -f "$HOME/.webterm/agent-mtls.pem" "$HOME/.webterm/agent-mtls.prev.pem"
+  gateway_pin
   ( umask 077
-    printf '{"url": "%s", "token": "%s", "insecure": %s}\n' "$WS_URL" "$TOKEN" "$INSECURE" > "$HOME/.webterm/agent.json" )
+    if [ -n "$PIN" ]; then
+      # the agent cannot take a CA file; it checks this pin on every connection instead, with TLS
+      # verification off, so it never trusts the first certificate it sees
+      printf '{"url": "%s", "token": "%s", "insecure": true, "cert_pins": ["%s"]}\n' "$WS_URL" "$TOKEN" "$PIN" > "$HOME/.webterm/agent.json"
+    else
+      printf '{"url": "%s", "token": "%s", "insecure": %s}\n' "$WS_URL" "$TOKEN" "$INSECURE" > "$HOME/.webterm/agent.json"
+    fi )
   chmod 600 "$HOME/.webterm/agent.json"
   echo "Config: $HOME/.webterm/agent.json (mode 0600: the gateway address and this host's token)."
   AGENT="$HOME/.webterm/ptyd.py"
@@ -791,15 +1154,11 @@ install_shell_integration() {
     echo "Shell integration: skipped (WEBTERM_NO_SHELL_INTEGRATION=1)."
     return 0
   fi
-  if "$PY" -I -c 'import os,ssl,sys,hashlib,urllib.request
-url, want, insecure = sys.argv[1:4]
-ctx = ssl._create_unverified_context() if insecure == "true" else None
-d = urllib.request.urlopen(url, context=ctx, timeout=15).read()
-if hashlib.sha256(d).hexdigest() != want:
-    sys.exit(1)
-dd = os.path.expanduser("~/.webterm"); os.makedirs(dd, 0o700, exist_ok=True)
-fd = os.open(os.path.join(dd, "shell-integration.sh"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-os.write(fd, d); os.close(fd)' "$GW/agent/shell-integration.sh" "$INTEGRATION_SHA256" "$INSECURE" 2>/dev/null; then
+  # with this host's token and the same TLS settings as the other downloads (PYFETCH); the file
+  # is written (0600) only when its SHA-256 matches
+  if WT_TOKEN="$TOKEN" WT_INSECURE="$INSECURE" WT_CA="$CA_FILE" WT_FP="$GW_FP" WT_SHA="$INTEGRATION_SHA256" \
+     "$PY" -I -c "$PYFETCH" "$GW/agent/shell-integration.sh" "$DL/shell-integration.sh" 2>/dev/null \
+     && mv -f "$DL/shell-integration.sh" "$HOME/.webterm/shell-integration.sh"; then
     for f in "$HOME/.bashrc" "$HOME/.zshrc"; do
       [ -f "$f" ] || [ "$f" = "$HOME/.bashrc" ] && touch "$f"
       if [ -f "$f" ] && ! grep -q 'webterm/shell-integration' "$f"; then
@@ -954,7 +1313,7 @@ sup_cron() {
   # without a user bus (`sudo su - user`) `disable` does not reach the manager: remove the symlink
   # directly, or the old unit starts at the next login on top of the cron-started agent
   rm -f "$HOME/.config/systemd/user/default.target.wants/webterm-agent.service" 2>/dev/null || true
-  "$PY" "$AGENT" start
+  "$PY" "$AGENT" start || { echo "ERROR: the agent did not start (cron was set up; see $HOME/.webterm/ptyd.log)."; exit 7; }
 }
 
 install_service() {
@@ -1027,7 +1386,7 @@ install_service() {
       systemctl --user disable --now webterm-agent.service >/dev/null 2>&1 || true
     fi
     rm -f "$HOME/.config/systemd/user/default.target.wants/webterm-agent.service" 2>/dev/null || true
-    "$PY" "$AGENT" start
+    "$PY" "$AGENT" start || { echo "ERROR: the agent did not start; see $HOME/.webterm/ptyd.log"; exit 7; }
   fi
 }
 # ── Step 8: supervision — end ──
@@ -1042,7 +1401,7 @@ start_and_check() {
   sleep 1
   if ! "$PY" "$AGENT" status >/dev/null 2>&1; then
     echo "ERROR: the agent did not start; see $LOGHINT"
-    exit 1
+    exit 7
   fi
   echo ""
   echo "────────────────────────────────────────────────────────"
@@ -1098,48 +1457,78 @@ user_main "$@"
 EVERSHELL_USER_PART
 }
 
+# The output of steps 5-8, line by line, to this script's stdout (fd 3), remembering the last
+# "ERROR: ..." line (the reason of a failure, and the JSON "message") and which steps started.
+relay() {
+  LAST=""
+  while IFS= read -r l || [ -n "$l" ]; do
+    printf '%s\n' "$l" >&3
+    case "$l" in
+      "ERROR: "*) LAST=${l#ERROR: } ;;
+      "Agent: version "*) printf 'AV %s\n' "${l#Agent: version }" ;;
+      "[5/$TOTAL_STEPS] "*|"[6/$TOTAL_STEPS] "*|"[7/$TOTAL_STEPS] "*|"[8/$TOTAL_STEPS] "*)
+        n=${l#?}; printf 'STEP %s\n' "${n%%/*}" ;;
+    esac
+  done
+  printf 'LAST %s\n' "$LAST"
+}
+
 run_user_part() {
   USER_PART_STARTED=1
   if [ "$SWITCH" = 0 ]; then
     # same user: no privilege boundary; the environment (HOME, WEBTERM_* options) is inherited.
     # $USER_ARGS unquoted on purpose: it holds only fixed options accepted by parse_args.
-    if { emit_values; user_part; } | sh -s -- $USER_ARGS; then return 0; fi
-    die "ERROR: steps 5-8 stopped (the reason is printed above)."
-  fi
-  # The agent's user must not get THIS terminal. Started from root's session, code the user
-  # controls (a ~/.local Python usercustomize, a .pth file) could read or type into root's terminal
-  # (TIOCSTI). So steps 5-8 run in a NEW session with no controlling terminal (setsid), and their
-  # stdin, stdout and stderr are pipes, never the terminal.
-  SETSID="setsid"
-  if setsid -w true </dev/null >/dev/null 2>&1; then SETSID="setsid -w"; fi
-  # A CLEAN environment (env -i) with the agent user's HOME: the HOME checks in step 5 run for
-  # that user, not for root. WEBTERM_* options given explicitly to root are passed on.
-  set -- env -i "PATH=$PATH" "HOME=$THOME" "USER=$TARGET" "LOGNAME=$TARGET" "PYTHONNOUSERSITE=1"
-  if [ -n "$TXDG" ]; then set -- "$@" "XDG_RUNTIME_DIR=$TXDG"; fi
-  if [ -n "${WEBTERM_PYTHON:-}" ]; then set -- "$@" "WEBTERM_PYTHON=$WEBTERM_PYTHON"; fi
-  if [ -n "${WEBTERM_PORTABLE_PYTHON:-}" ]; then set -- "$@" "WEBTERM_PORTABLE_PYTHON=$WEBTERM_PORTABLE_PYTHON"; fi
-  if [ -n "${WEBTERM_ALLOW_OLD_PYTHON:-}" ]; then set -- "$@" "WEBTERM_ALLOW_OLD_PYTHON=$WEBTERM_ALLOW_OLD_PYTHON"; fi
-  if [ -n "${WEBTERM_NO_SHELL_INTEGRATION:-}" ]; then set -- "$@" "WEBTERM_NO_SHELL_INTEGRATION=$WEBTERM_NO_SHELL_INTEGRATION"; fi
-  if [ -n "${WEBTERM_AGENT_HARDENED:-}" ]; then set -- "$@" "WEBTERM_AGENT_HARDENED=$WEBTERM_AGENT_HARDENED"; fi
-  set -- "$@" sh -s -- $USER_ARGS
-  if [ "$RUNAS" = runuser ]; then
-    set -- runuser -u "$TARGET" -- "$@"
+    set -- sh -s -- $USER_ARGS
+    AS=""
   else
-    set -- sudo -n -u "$TARGET" -- "$@"
+    # The agent's user must not get THIS terminal. Started from root's session, code the user
+    # controls (a ~/.local Python usercustomize, a .pth file) could read or type into root's terminal
+    # (TIOCSTI). So steps 5-8 run in a NEW session with no controlling terminal (setsid), and their
+    # stdin, stdout and stderr are pipes, never the terminal.
+    SETSID="setsid"
+    if setsid -w true </dev/null >/dev/null 2>&1; then SETSID="setsid -w"; fi
+    # A CLEAN environment (env -i) with the agent user's HOME: the HOME checks in step 5 run for
+    # that user, not for root. WEBTERM_* options given explicitly to root are passed on.
+    # a fixed PATH, not root's: a folder root added to its own PATH must not decide what runs here
+    set -- env -i "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "HOME=$THOME" "USER=$TARGET" "LOGNAME=$TARGET" "PYTHONNOUSERSITE=1"
+    if [ -n "$TXDG" ]; then set -- "$@" "XDG_RUNTIME_DIR=$TXDG"; fi
+    if [ -n "${WEBTERM_PYTHON:-}" ]; then set -- "$@" "WEBTERM_PYTHON=$WEBTERM_PYTHON"; fi
+    if [ -n "${WEBTERM_PORTABLE_PYTHON:-}" ]; then set -- "$@" "WEBTERM_PORTABLE_PYTHON=$WEBTERM_PORTABLE_PYTHON"; fi
+    if [ -n "${WEBTERM_ALLOW_OLD_PYTHON:-}" ]; then set -- "$@" "WEBTERM_ALLOW_OLD_PYTHON=$WEBTERM_ALLOW_OLD_PYTHON"; fi
+    if [ -n "${WEBTERM_NO_SHELL_INTEGRATION:-}" ]; then set -- "$@" "WEBTERM_NO_SHELL_INTEGRATION=$WEBTERM_NO_SHELL_INTEGRATION"; fi
+    if [ -n "${WEBTERM_AGENT_HARDENED:-}" ]; then set -- "$@" "WEBTERM_AGENT_HARDENED=$WEBTERM_AGENT_HARDENED"; fi
+    set -- "$@" sh -s -- $USER_ARGS
+    if [ "$RUNAS" = runuser ]; then
+      set -- runuser -u "$TARGET" -- "$@"
+    else
+      set -- sudo -n -u "$TARGET" -- "$@"
+    fi
+    set -- $SETSID "$@"
+    AS=" as $TARGET"
+    echo ""
+    echo "Steps 5-8 run as $TARGET (not root), in a separate session without this terminal."
   fi
-  echo ""
-  echo "Steps 5-8 run as $TARGET (not root), in a separate session without this terminal."
-  # The output goes through `cat` (a pipe), and the exit status comes back on fd 4: plain POSIX sh
-  # has no pipefail. fd 3 (this terminal) and fd 4 are closed for the user's processes. The `cd`
-  # happens in a subshell, so root's own working folder does not change.
+  # The output goes through `relay` (a pipe), and the exit status comes back on fd 4: plain POSIX
+  # sh has no pipefail. fd 3 (this script's stdout), fd 4 and fd 5 (the JSON channel) are closed
+  # for the user's processes: an agent started there must not keep the caller's stdout open. The
+  # `cd` happens in a subshell, so root's own working folder does not change.
   exec 3>&1
-  RC=$( { { if { emit_values; user_part; } | ( cd "$THOME" && exec $SETSID "$@" ) 2>&1 3>&- 4>&-; then
-              echo 0 >&4
-            else
-              echo "$?" >&4
-            fi; } | cat >&3 4>&-; } 4>&1 )
+  OUT=$( { { if { emit_values; user_part; } | ( cd "$THOME" && exec "$@" ) 2>&1 3>&- 4>&- 5>&-; then
+               echo "RC 0" >&4
+             else
+               echo "RC $?" >&4
+             fi; } | relay 4>&- 5>&-; } 4>&1 )
   exec 3>&-
-  [ "$RC" = 0 ] || die "ERROR: steps 5-8 as $TARGET stopped (exit status ${RC:-unknown}; the reason is printed above)."
+  RC=$(printf '%s\n' "$OUT" | sed -n 's/^RC //p' | tail -n 1)
+  LASTERR=$(printf '%s\n' "$OUT" | sed -n 's/^LAST //p' | tail -n 1)
+  AGENT_VER=$(printf '%s\n' "$OUT" | sed -n 's/^AV \([0-9][0-9]*\)$/\1/p' | tail -n 1)
+  for n in $(printf '%s\n' "$OUT" | sed -n 's/^STEP \([5678]\)$/\1/p'); do
+    STEPS_DONE="$STEPS_DONE $(echo "$STEP_NAMES" | cut -d" " -f"$n")"
+  done
+  [ "$RC" = 0 ] && return 0
+  # steps 5-8 exit with the codes of the table at the top; anything else (runuser, sudo) = 1
+  case "$RC" in 2|3|4|5|6|7) CODE=$RC ;; *) CODE=1 ;; esac
+  die "$CODE" "ERROR: steps 5-8$AS stopped (exit status ${RC:-unknown}): ${LASTERR:-the reason is printed above}"
 }
 
 # The file this script was started from, when it was downloaded first (`sudo sh evershell-install.sh`):
@@ -1153,14 +1542,48 @@ script_file() {
   # swapped between download and run, and this script runs as root. Refuse.
   SDIR=${SELF%/*}
   DMODE=$(stat -c %a -- "$SDIR" 2>/dev/null || true)
-  [ -n "$DMODE" ] || die "ERROR: cannot check the folder $SDIR (no 'stat -c' on this host)."
+  [ -n "$DMODE" ] || die 3 "ERROR: cannot check the folder $SDIR (no 'stat -c' on this host)."
   if [ $(( 0$DMODE & 02 )) -ne 0 ]; then
-    die "ERROR: $SELF is in a folder every user can write to ($SDIR), so it may have been replaced." \
+    die 6 "ERROR: $SELF is in a folder every user can write to ($SDIR), so it may have been replaced." \
       "       Download it into your home folder:   cd ~ && (umask 077; curl -fsS <link> -o evershell-install.sh)"
   fi
+  # a group-writable folder: every member of that group could have replaced it just the same
+  if [ $(( 0$DMODE & 020 )) -ne 0 ]; then
+    die 6 "ERROR: $SELF is in a folder its group can write to ($SDIR), so it may have been replaced." \
+      "       Download it into your home folder:   cd ~ && (umask 077; curl -fsS <link> -o evershell-install.sh)"
+  fi
+  # The file itself: writable by its group or by everyone, or owned by another user, it could have
+  # been changed after the download by someone who is not the one running it (here: maybe as root).
+  # Accepted owners: root, the user running it, and under sudo the user who called sudo.
+  # a symlink: the checks above saw the link's folder, not the real file's
+  if [ -L "$SELF" ]; then
+    die 6 "ERROR: $SELF is a symbolic link; run the downloaded file itself."
+  fi
+  FINFO=$(stat -c '%u %a' -- "$SELF" 2>/dev/null || true)
+  [ -n "$FINFO" ] || die 3 "ERROR: cannot check the file $SELF (no 'stat -c' on this host)."
+  FUID=${FINFO%% *}; FMODE=${FINFO#* }
+  if [ $(( 0$FMODE & 022 )) -ne 0 ]; then
+    die 6 "ERROR: $SELF can be written by other users (mode $FMODE), so it may have been changed." \
+      "       Make it private first:   chmod 600 '$SELF'"
+  fi
+  ME=$(id -u)
+  case "$FUID" in
+    0|"$ME") ;;
+    *) if [ "$ME" = 0 ] && [ -n "${SUDO_UID:-}" ] && [ "$FUID" = "$SUDO_UID" ]; then :; else
+         die 6 "ERROR: $SELF belongs to another user (uid $FUID), who could have changed it." \
+           "       Download it again as yourself:   cd ~ && (umask 077; curl -fsS <link> -o evershell-install.sh)"
+       fi ;;
+  esac
 }
 
 main() {
+  # --json first, before anything can fail: from here on stdout is fd 5 and carries only the JSON
+  # object; every human message goes to stderr. (A value like `--user --json` is refused anyway.)
+  for a in "$@"; do case "$a" in --json) JSON=1 ;; esac; done
+  if [ "$JSON" = 1 ]; then exec 5>&1 1>&2; fi
+  trap on_exit EXIT
+  trap 'on_signal 130' INT
+  trap 'on_signal 143' TERM
   # --help only prints text and changes nothing, so it works from any folder (even /tmp).
   for a in "$@"; do case "$a" in -h|--help) parse_args "$@" ;; esac; done
   script_file

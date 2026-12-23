@@ -25,6 +25,7 @@ import { fmt } from '../lib/shortcuts'
 import { setHostMuted, updatesSignal, useUpdatesPref } from '../lib/updatesPref'
 import { Badge, Button, ErrorState, IconButton } from './ui'
 import { byText } from '../lib/sortText'
+import { buildFolderTree, folderSegments, inSubtree, renameInTree, subtreeItems, treeRows } from '../lib/folderTree'
 
 // modale rar folosite → chunk-uri separate, în afara bundle-ului inițial
 const AddHostModal = lazy(() => import('./AddHostModal'))
@@ -365,7 +366,8 @@ export default function Sidebar(props: {
     props.onChanged()
   }
 
-  // redenumește un grup întreg = mută toate host-urile din folder în noul nume
+  // redenumește un grup întreg = mută toate host-urile din folder în noul nume; 3.13: şi pe cele
+  // din subfoldere (`a/x` devine `b/x` când `a` devine `b`), altfel arborele s-ar rupe în două
   async function renameGroup(folder: string) {
     const next = await promptText({
       title: t('sidebar.renameGroupDlgTitle'), message: t('sidebar.promptRenameGroup', { folder }),
@@ -374,12 +376,12 @@ export default function Sidebar(props: {
     if (next === null) return
     const name = next.trim()
     if (name === folder) return
-    const inGroup = props.hosts.filter((h) => (h.folder || '') === folder)
+    const inGroup = props.hosts.filter((h) => renameInTree(h.folder, folder, name) !== null)
     // U17: un PATCH eşuat (ex. rol fără `hosts.edit` pe unul dintre hosturi) era înghiţit — grupul
     // părea redenumit pe jumătate fără nicio explicaţie. Spunem câte au eşuat şi de ce.
     const results = await Promise.allSettled(inGroup.map((h) => withCrownConfirm((crown) => api(`/api/hosts/${h.id}`, {
       method: 'PATCH',
-      body: JSON.stringify({ name: h.name, note: h.note, folder: name, ...crown }),
+      body: JSON.stringify({ name: h.name, note: h.note, folder: renameInTree(h.folder, folder, name) ?? name, ...crown }),
     }), (e) => confirm(crownDialog(e, t)))))
     const failed = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
     if (failed.length) {
@@ -451,8 +453,9 @@ export default function Sidebar(props: {
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({})
   const [groupFilter, setGroupFilter] = useState<string | null>(null)
 
-  // grupurile existente (foldere) pentru filtrare rapidă
-  const groups = [...new Set(props.hosts.map((h) => h.folder || '').filter(Boolean))].sort(byText)
+  // grupurile pentru filtrare rapidă: doar folderele de SUS (3.13, arbore) — un chip filtrează
+  // tot subarborele lui, altfel `a/b/c` ar umple rândul de chip-uri cu fiecare nivel
+  const groups = [...new Set(props.hosts.map((h) => folderSegments(h.folder)[0] || '').filter(Boolean))].sort(byText)
   // etichetele deja folosite → sugestii în Add-host (evită fragmentarea taxonomiei: web/webserver)
   const allTags = [...new Set(props.hosts.flatMap((h) => h.tags || []))].sort(byText)
 
@@ -479,7 +482,7 @@ export default function Sidebar(props: {
   const subtreeMatches = (h: Host, depth = 0): boolean =>
     depth < 4 && childrenOf(h.id).some((c) => textMatches(c) || subtreeMatches(c, depth + 1))
   const hostMatches = (h: Host) =>
-    (!groupFilter || (h.folder || '') === groupFilter) && (textMatches(h) || subtreeMatches(h))
+    (!groupFilter || inSubtree(h.folder, groupFilter)) && (textMatches(h) || subtreeMatches(h))
 
   // Sidebar = navigare: card de host → deschide pagina hostului. Sesiunile
   // (active + închise, istoric, atașare) trăiesc în pagina hostului, nu aici.
@@ -935,34 +938,39 @@ export default function Sidebar(props: {
           // ţintele cuibărite (via_host_id) NU intră în bucla de foldere: le randează
           // recursiv renderHost sub agentul-părinte. Altfel ar apărea de două ori.
           const visible = props.hosts.filter((h) => hostMatches(h) && !isNested(h) && !h.ephemeral)
-          // grupurile cu nume întâi (alfabetic), hosturile fără folder la FINAL —
-          // altfel plutesc deasupra grupurilor etichetate și par un bug de randare
-          const folders = [...new Set(visible.map((h) => h.folder || ''))].sort((a, b) =>
-            a === '' ? 1 : b === '' ? -1 : a.localeCompare(b))
-          const hasNamed = folders.some((f) => f !== '')
-          return folders.map((folder) => {
-            // host-urile căzute stau la FUNDUL grupului: sus rămâne „ce pot folosi acum",
-            // iar un host oprit intenţionat nu se mai amestecă printre cele vii. Partiţie
-            // stabilă — ordinea existentă se păstrează în interiorul fiecărei jumătăţi.
-            const inAll = visible.filter((h) => (h.folder || '') === folder)
-            const inFolder = [...inAll.filter((h) => reachState(h) !== 'offline'),
-                              ...inAll.filter((h) => reachState(h) === 'offline')]
-            const nDown = inFolder.filter((h) => reachState(h) === 'offline').length
-            const collapsed = collapsedFolders[folder]
+          // 3.13: folderele ca ARBORE pe segmentele `/` (`kolokat/project-x` stă sub `kolokat`),
+          // alfabetic pe fiecare nivel; hosturile fără folder la FINAL — altfel plutesc deasupra
+          // grupurilor etichetate și par un bug de randare. Pliat = tot subarborele ascuns.
+          const tree = buildFolderTree(visible, (h) => h.folder)
+          const hasNamed = tree.some((n) => n.path !== '')
+          // host-urile căzute stau la FUNDUL folderului: sus rămâne „ce pot folosi acum",
+          // iar un host oprit intenţionat nu se mai amestecă printre cele vii. Partiţie
+          // stabilă — ordinea existentă se păstrează în interiorul fiecărei jumătăţi.
+          const upFirst = (list: Host[]) => [...list.filter((h) => reachState(h) !== 'offline'),
+                                             ...list.filter((h) => reachState(h) === 'offline')]
+          const indent = (depth: number) => (depth > 0 ? { paddingLeft: depth * 12 } : undefined)
+          return treeRows(tree, collapsedFolders).map((row) => {
+            if (row.kind === 'item') return null
+            const node = row.node
+            const folder = node.path
+            const all = subtreeItems(node)
+            const nDown = all.filter((h) => reachState(h) === 'offline').length
+            const collapsed = row.collapsed
             // arată un antet și pentru hosturile fără folder, DAR doar când există
             // și grupuri cu nume (pe o listă complet plată n-are rost o etichetă)
             const showHeader = folder !== '' || hasNamed
             return (
-              <div key={folder || '__root__'}>
+              <div key={folder || '__root__'} style={indent(row.depth)}>
                 {showHeader && (
                   <div className="group/folder flex items-center gap-1 px-3 py-1.5 text-xs font-medium uppercase tracking-wide text-slate-500">
                     <button
                       onClick={() => setCollapsedFolders({ ...collapsedFolders, [folder]: !collapsed })}
+                      aria-expanded={!collapsed}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-slate-300"
                     >
                       <ChevronIcon open={!collapsed} size={12} />
                       <span className="opacity-70"><FolderMoveIcon /></span>
-                      <span className={`truncate ${folder ? '' : 'italic text-slate-400'}`}>{folder || t('sidebar.noFolder')}</span>
+                      <span className={`truncate ${folder ? '' : 'italic text-slate-400'}`}>{folder ? node.name : t('sidebar.noFolder')}</span>
                     </button>
                     {folder && (
                       <button
@@ -983,17 +991,17 @@ export default function Sidebar(props: {
                     >
                       <DownloadIcon />
                     </button>
-                    {/* cu host-uri căzute în grup, contorul devine „vii/total" — altfel un grup
-                        PLIAT ascundea complet că are ceva jos */}
+                    {/* cu host-uri căzute în subarbore, contorul devine „vii/total" — altfel un
+                        folder PLIAT ascundea complet că are ceva jos */}
                     <span className="shrink-0 text-slate-400"
                       title={nDown > 0 ? t('sidebar.groupDownCount', { down: nDown }) : undefined}>
-                      {nDown > 0 ? `${inFolder.length - nDown}/${inFolder.length}` : inFolder.length}
+                      {nDown > 0 ? `${all.length - nDown}/${all.length}` : all.length}
                     </span>
                   </div>
                 )}
-                {/* NU `inFolder.map(renderHost)`: `.map` ar pasa indexul drept `depth`, indentând
+                {/* NU `.map(renderHost)`: `.map` ar pasa indexul drept `depth`, indentând
                     fiecare host progresiv (bug „decalat"). Apel explicit, depth 0 la rădăcină. */}
-                {!collapsed && inFolder.map((h) => renderHost(h))}
+                {!collapsed && upFirst(node.items).map((h) => renderHost(h))}
               </div>
             )
           })

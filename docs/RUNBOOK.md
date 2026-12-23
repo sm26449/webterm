@@ -133,6 +133,30 @@ docker logs webterm-app-1 --since 15m                      # gateway logs
 curl -sk -D- -o /dev/null https://<domeniu>/api/state      # does it respond? which version (x-webterm-version)?
 ```
 
+With `WEBTERM_LOG_FORMAT=json` every line is one JSON object, which you can filter by level:
+`docker logs webterm-app-1 --since 15m 2>&1 | jq -c 'select(.level=="ERROR" or .level=="CRITICAL")'`.
+An orchestrator holding an integration token can ask `GET /api/integration/health` for the
+version, the database state and how many of its agents are connected. `/healthz` answers only
+whether the process and the database are up.
+
+**The gateway refuses to start with `boot refused: bootstrap: …`.** `WEBTERM_BOOTSTRAP_OWNER_EMAIL`
+/ `WEBTERM_BOOTSTRAP_OWNER_PASSWORD_FILE` are set on an instance with no account yet, and the line
+says what is wrong: one variable missing, the file missing, unreadable or empty, an invalid email,
+a password outside 8–1024 characters, or `WEBTERM_BOOTSTRAP_OWNER_PASSWORD` set in the
+environment, which is never accepted. Fix it and start again. Nothing was created. Or unset both
+variables to use the setup page instead. On an instance that already has accounts, the variables
+are ignored and cannot stop it.
+
+**`boot refused: bootstrap: this instance was bootstrapped once already … but has no account now`.**
+The bootstrap creates the first Owner once. The database remembers that (the `app_settings` key
+`bootstrap_owner_applied`, written in the same transaction as the account), so when every account
+is gone later (a database emptied by hand, a partial restore), the gateway does not silently
+recreate the Owner from the environment. Decide on purpose: unset both bootstrap variables to use
+the setup page, or start from an empty data volume, or delete only that key and start again:
+`docker compose run --rm --no-deps app python3 -c "import sqlite3; c = sqlite3.connect('/data/webterm.db'); c.execute(\"DELETE FROM app_settings WHERE key='bootstrap_owner_applied'\"); c.commit()"`
+(with the gateway stopped). The next start then creates the Owner from the variables again. `FATAL: WEBTERM_LOG_FORMAT=… is not one of: text, json` means
+what it says.
+
 The symptom "backend perfectly healthy, but the page dies in the browser"
 (the v1.0.11 case) shows up in the logs as loops of `GET / → /api/state → GET /`
 with no WebSocket upgrade at all. Since v1.0.14, in this case the page itself

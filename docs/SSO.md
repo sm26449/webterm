@@ -99,7 +99,7 @@ only in `wt-db` would pass Authentik and then be refused by WebTerm.
 
 - *role* — `admin`, `operator`, `viewer`, or the name of an existing custom role (not case
   sensitive). `owner` is refused.
-- *scope* — `all`, `folder:<name>`, `tag:<name>` or `host:<name>` (a host name; a host that does
+- *scope* — `all`, `folder:<name>`, `subtree:<name>` (the folder and all its subfolders), `tag:<name>` or `host:<name>` (a host name; a host that does
   not exist yet is skipped with a warning, two hosts with the same name are skipped as ambiguous).
 - *group* — the exact name the IdP sends (case-sensitive; no surrounding spaces). `*` (every SSO
   user) is not accepted here — an Owner maps it in the UI. A group name containing `,` or `=`

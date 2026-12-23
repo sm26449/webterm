@@ -188,7 +188,13 @@ def main():
                     # scope-ul `hosts`: ţine în pas şi retrage hosturile de sub rădăcina tokenului
                     ("GET", "/api/integration/hosts"), ("GET", "/api/integration/hosts/{host_id}"),
                     ("PATCH", "/api/integration/hosts/{host_id}"),
-                    ("DELETE", "/api/integration/hosts/{host_id}")}
+                    ("DELETE", "/api/integration/hosts/{host_id}"),
+                    # 3.13: sonda de sănătate a orchestratorului (scope `hosts` sau `enroll`)
+                    ("GET", "/api/integration/health"),
+                    # scope-ul `remote` (3.13): creează hosturi SSH/telnet sub rădăcină, cu cheia de
+                    # host pinată, şi le înlocuieşte credenţialul (write-only)
+                    ("POST", "/api/integration/hosts"),
+                    ("PUT", "/api/integration/hosts/{host_id}/credential")}
     check("tokenurile de automatizare: EXACT lista albă de dinainte (status/hosts/sessions/run)",
           tok_routes == expected_tok, str(sorted(tok_routes ^ expected_tok)))
 

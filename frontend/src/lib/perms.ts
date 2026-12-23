@@ -12,7 +12,8 @@ import { sectionVisible } from './settingsIndex'
    nimic — serverul refuză. */
 
 export type RoleKey = 'owner' | 'admin' | 'operator' | 'viewer'
-export type ScopeKind = 'all' | 'folder' | 'tag' | 'host'
+// `subtree` (3.13) = folderul şi toate subfolderele lui; `folder` rămâne exact (INV-17)
+export type ScopeKind = 'all' | 'folder' | 'subtree' | 'tag' | 'host'
 
 export interface Binding {
   id: number
@@ -38,7 +39,7 @@ export interface MyPerms {
 export const ROLE_KEYS: readonly RoleKey[] = ['owner', 'admin', 'operator', 'viewer']
 /** rolurile predefinite care dau un shell undeva (⚑): toate în afară de Viewer */
 export const SHELL_ROLES: readonly string[] = ['owner', 'admin', 'operator']
-export const SCOPE_KINDS: readonly ScopeKind[] = ['all', 'folder', 'tag', 'host']
+export const SCOPE_KINDS: readonly ScopeKind[] = ['all', 'folder', 'subtree', 'tag', 'host']
 
 // ── Roluri custom (3.6.2) ─────────────────────────────────────────────────────────────────
 export interface PermSpec { id: string; kind: 'host' | 'global'; shell: boolean }
@@ -146,6 +147,7 @@ export function scopeLabel(b: Pick<Binding, 'scope_kind' | 'scope_value'>,
   switch (b.scope_kind) {
     case 'all': return t('roles.scope.allLabel')
     case 'folder': return t('roles.scope.folderLabel', { name: b.scope_value })
+    case 'subtree': return t('roles.scope.subtreeLabel', { name: b.scope_value })
     case 'tag': return t('roles.scope.tagLabel', { name: b.scope_value })
     case 'host': {
       const n = hostName(Number(b.scope_value))

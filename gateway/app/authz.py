@@ -82,6 +82,10 @@ _CATALOGUE = (
     # retrage hosturile de sub folderul-rădăcină fixat pe el — niciodată mai mult decât poate
     # creatorul lui pe acel host, niciodată pe unul crown-jewel.
     ("hosts.sync", "global", False),
+    # 3.13: un token cu scope `remote` creează hosturi SSH/telnet (switch-uri, PDU-uri) sub aceeaşi
+    # rădăcină şi le înlocuieşte credenţialul, fără să-l poată citi vreodată. Separată de `hosts.sync`:
+    # un token `hosts` emis înainte de 3.13 nu capătă în tăcere puterea de a scrie credenţiale.
+    ("hosts.remote", "global", False),
     ("hosts.export", "global", False),
     ("settings.manage", "global", False),
     ("users.manage", "global", False),
@@ -138,7 +142,39 @@ BUILTIN_ROLES: dict[str, dict] = {
                "description": "Watches: host state, live sessions read-only, recordings."},
 }
 ROLE_ORDER = ("owner", "admin", "operator", "viewer")
-SCOPE_KINDS = ("all", "folder", "tag", "host")
+# 3.13: `subtree` = un folder ŞI toate subfolderele lui. Tip NOU, nu o lărgire a lui `folder`:
+# legăturile existente pe `folder` rămân exacte, altfel s-ar fi lărgit în tăcere la upgrade.
+SCOPE_KINDS = ("all", "folder", "subtree", "tag", "host")
+FOLDER_MAX = 120
+
+
+def folder_parts(v) -> Optional[list]:
+    """Segmentele unui nume de folder CANONIC, sau None. Canonic = fără segmente goale (deci fără
+    `/` la capete sau `//`), fără `.`/`..`, fără spaţii la marginea unui segment, fără caractere
+    de control, cel mult FOLDER_MAX caractere. Numele sunt etichete, nu căi — `..` e refuzat doar
+    ca nimeni să nu creadă că „urcă" un nivel."""
+    if not isinstance(v, str) or not v or len(v) > FOLDER_MAX:
+        return None
+    if any(ord(c) < 32 or ord(c) == 127 for c in v):
+        return None
+    parts = v.split("/")
+    for p in parts:
+        if not p or p != p.strip() or p in (".", ".."):
+            return None
+    return parts
+
+
+def folder_in_subtree(folder, root) -> bool:
+    """THE subtree test (scope `subtree`, rădăcina tokenurilor de integrare): `folder` e chiar
+    `root` sau un descendent al lui, pe SEGMENTE — `ab` nu e sub `a`, `a/b` e. Comparaţia e pe
+    textul brut al folderului hostului (date vechi pot avea `/a` sau `a//b`): un nume ciudat cel
+    mult NU se potriveşte, niciodată nu se potriveşte în plus. O rădăcină necanonică (rând scris
+    pe lângă API) nu acoperă nimic (fail closed)."""
+    # INV-17 (docs/design/INVARIANTS.md): doar o legătură `subtree` acoperă subfolderele; `folder` rămâne exact.
+    if folder_parts(root) is None:
+        return False
+    folder = folder if isinstance(folder, str) else ""
+    return folder == root or folder.startswith(root + "/")
 
 # Legacy automation-token scopes → the permissions each one can ever reach (before the creator
 # cap). `read` must cover what the read routes need TODAY (status details, the host list and the
@@ -150,6 +186,8 @@ TOKEN_SCOPE_PERMS = {
     "enroll": frozenset({"hosts.enroll"}),
     # doar rutele `/api/integration/hosts`, doar hosturile de sub rădăcina tokenului
     "hosts": frozenset({"hosts.sync"}),
+    # doar crearea hosturilor SSH/telnet sub rădăcină şi înlocuirea credenţialului lor (write-only)
+    "remote": frozenset({"hosts.remote"}),
 }
 
 # 3.6.10 — what an automation token can NEVER hold, whatever role it is given and whoever created
@@ -311,7 +349,10 @@ class Binding:
         if k == "all":
             return True
         if k == "folder":
+            # INV-17 (docs/design/INVARIANTS.md): `folder` = exact acel folder, niciodată subfolderele lui.
             return (h.folder or "") == v
+        if k == "subtree":
+            return folder_in_subtree(h.folder or "", v)
         if k == "tag":
             return v in h.tags
         if k == "host":
@@ -606,10 +647,14 @@ async def authenticate(request: Request, tokens: Optional[str] = None):
     if tokens:
         tok = await security.api_token_principal(request)
         if tok is not None:
-            if tokens not in security.token_scopes(tok):
+            # 3.13: o rută poate accepta MAI MULTE scope-uri (tuplu; ex. sonda de sănătate a
+            # integrării: `hosts` sau `enroll`); un token cu oricare dintre ele trece de aici
+            wanted = (tokens,) if isinstance(tokens, str) else tuple(tokens)
+            if not any(s in security.token_scopes(tok) for s in wanted):
+                scope = " or ".join(wanted)
                 raise ApiError(403, "token.missingScope",
-                               "the token does not have the '%s' scope" % tokens,
-                               vars={"scope": tokens})
+                               "the token does not have the '%s' scope" % scope,
+                               vars={"scope": scope})
             p = Principal("token", tok.get("created_by_id"), "token:" + tok["name"], tok["id"])
             user = {"id": None, "email": "token:" + tok["name"], "is_token": True,
                     "token_id": tok["id"], "actor_id": tok.get("created_by_id")}
@@ -743,7 +788,8 @@ def perm(name, *, host: Optional[str] = None, tokens: Optional[str] = None,
 
     name          permission id, or a tuple of alternatives (any of them passes)
     host          'host_id' | 'sid' | 'fid' | 'link_id' | 'body:<field>' — how to find the host
-    tokens        'read' | 'run': Bearer tokens with that legacy scope are accepted here
+    tokens        'read' | 'run' | …: Bearer tokens with that scope are accepted here; a tuple
+                  accepts a token holding any one of the scopes
     list          list/filter route: never denies; Grants go on request.state for filtering
     """
     alts = (name,) if isinstance(name, str) else tuple(name)
@@ -825,15 +871,27 @@ PUBLIC: dict[str, str] = {
     "/api/replay/text": "idem; the text view of the same recording, audited",
     "/agent/ws": "the agent authenticates with its host token in the handshake",
     "/agent/uninstalled": ("the agent reports it was removed; authenticated with ITS token, "
-                           "never a user session. Deletes nothing — only marks"),
-    "/agent/ptyd.py": "agent source: public by construction, verified by signature",
+                           "never a user session; without it the answer of a POST to an unknown "
+                           "path. Deletes nothing — only marks"),
+    "/agent/ptyd.py": ("agent source for the installer: the HOST's agent token is checked in "
+                       "the handler; without it the answer is the unknown-path 404 (3.13: no agent "
+                       "or install endpoint tells an anonymous caller that this is EverShell or "
+                       "which version; the web UI and its login page are public by nature)"),
     "/agent/python/{target}": ("portable Python for old hosts (3.6.9): authenticated with the "
                                "HOST's agent token in the handler; pinned files only, SHA-256 "
                                "verified before caching and again on the host"),
-    "/agent/shell-integration.sh": "idem; integrity is checked by sha256, not by auth",
-    "/install/{enroll_token}": "the enroll token IS the credential; expires in 24h, single-use",
+    "/agent/shell-integration.sh": ("shell-integration script for the installer: HOST agent "
+                                    "token checked in the handler, else the unknown-path 404; "
+                                    "integrity is checked by sha256 on the host"),
+    "/agent/shell-integration/{cap}": ("idem for the one-liner typed in a session: the path "
+                                       "capability IS the credential (random, hashed in memory, "
+                                       "10 min, 5 uses, minted by /api/shell-integration/command "
+                                       "for a logged-in user); else the unknown-path 404"),
+    "/install/{enroll_token}": ("the enroll token IS the credential; expires in 24h, single-use; "
+                                "an invalid one gets the unknown-path 404"),
     "/install/group/{group_token}": ("the group token IS the credential; opt-in, expiring, "
-                                     "revocable, capped, auto-enroll audited + alerted"),
+                                     "revocable, capped, auto-enroll audited + alerted; an "
+                                     "invalid one gets the unknown-path 404"),
     "/__wtfwd/auth": ("forward handshake; validates the session cookie in the handler AND "
                       "checks forward.use on the forward's host before issuing a ticket"),
     "/api/webauthn/login/options": "passkey login ceremony — BEFORE there is a session",
@@ -877,7 +935,8 @@ SELF: dict[tuple, str] = {
     ("POST", "/api/split-views"): "own layout; every pane needs session.watch|open (+ step-up on 2FA hosts)",
     ("PATCH", "/api/split-views/{sv_id}"): "own layout; idem; shape changes refused while a pane is hidden",
     ("DELETE", "/api/split-views/{sv_id}"): "own layout",
-    ("GET", "/api/shell-integration/command"): "the shell-integration one-liner (no secret)",
+    ("GET", "/api/shell-integration/command"): ("the shell-integration one-liner; carries a "
+                                                "short-lived download capability, no host secret"),
     ("GET", "/api/settings/watermark"): "everyone needs it to render the watermark",
     ("GET", "/api/replay-links"): "own replay links (filtered to visible hosts)",
     ("POST", "/api/replay-links/revoke-all"): "own replay links (only reduces access)",
@@ -1191,7 +1250,7 @@ async def owner_level_given_in_webterm(user_id: int) -> bool:
 def normalize_scope(kind: str, value) -> tuple[str, str]:
     kind = (kind or "").strip().lower()
     if kind not in SCOPE_KINDS:
-        raise ApiError(400, "authz.badScope", "scope must be all, folder, tag or host")
+        raise ApiError(400, "authz.badScope", "scope must be all, folder, subtree, tag or host")
     v = "" if value is None else str(value).strip()
     if kind == "all":
         return "all", ""
@@ -1210,6 +1269,13 @@ def normalize_scope(kind: str, value) -> tuple[str, str]:
         v = v[:120]
         if not v:
             raise ApiError(400, "authz.badScope", "a folder scope needs a folder name")
+    elif kind == "subtree":
+        # Strict, fără „curăţare": `a/` sau `/a` refuzate, nu rescrise în tăcere — o legătură
+        # peste un arbore trebuie să numească exact arborele pe care îl vede cel care acordă.
+        if folder_parts(v) is None:
+            raise ApiError(400, "authz.badSubtree",
+                           "a subtree scope needs a folder name: parts separated by /, none empty, "
+                           "no . or .., at most %d characters" % FOLDER_MAX, vars={"max": FOLDER_MAX})
     elif kind == "host":
         try:
             v = str(int(v))
@@ -1219,15 +1285,25 @@ def normalize_scope(kind: str, value) -> tuple[str, str]:
 
 
 def _scope_perms(grants: Grants, kind: str, value: str, ref: Optional[HostRef]) -> frozenset:
-    """Host perms the granter holds over the WHOLE scope (conservative: for a folder or a tag
-    only bindings at exactly that scope, or at all, count)."""
+    """Host perms the granter holds over the WHOLE scope (conservative: for a tag only bindings
+    at exactly that scope, or at all, count). Folders (3.13, INV-17):
+      * `folder X` — a `folder X` binding, or a `subtree` binding on X or an ancestor of X;
+      * `subtree X` — only a `subtree` binding on X or an ancestor. A `folder X` binding is NOT
+        enough: it does not cover subfolders created later, which the grant would."""
     out = set(grants.all_host_perms)
     if kind == "all":
         return frozenset(out)
     if kind == "host":
         return grants.on(ref) if ref is not None else frozenset(grants.all_host_perms)
     for b in grants.bindings:
-        if b.scope_kind == kind and b.scope_value == value:
+        if b.scope_kind == "all":
+            continue
+        if kind in ("folder", "subtree") and b.scope_kind == "subtree":
+            # INV-17 (docs/design/INVARIANTS.md): peste un arbore acordă doar cine ţine arborele (sau un strămoş).
+            ok = folder_in_subtree(value, b.scope_value)
+        else:
+            ok = b.scope_kind == kind and b.scope_value == value
+        if ok:
             out |= b.perms & HOST_PERMS
     return frozenset(out)
 
@@ -1810,4 +1886,6 @@ async def explain(target_uid: int, host_id: int, ref: HostRef, crown: bool = Fal
 
 
 def scope_label(kind: str, value: str) -> str:
+    if kind == "subtree":
+        return "folder %s and its subfolders" % value
     return "all hosts" if kind == "all" else "%s %s" % (kind, value)

@@ -3,6 +3,7 @@
 import logging
 import os
 import secrets
+import time
 from pathlib import Path
 
 log = logging.getLogger("webterm")
@@ -47,7 +48,7 @@ def _secret(name, default=""):
     return default
 
 
-GATEWAY_VERSION = "3.12.2"
+GATEWAY_VERSION = "3.13.0"
 
 # Referința imaginii care rulează (setată la deploy prin compose), afișată în UI
 # ca să știi mereu ce versiune e live. Gol în dev (rulare din surse).
@@ -131,6 +132,22 @@ AGENT_INSECURE = os.environ.get("WEBTERM_AGENT_INSECURE", "") == "1"
 # printed to the logs. Required to create the first account (anti-hijack).
 # `_secret`: acceptă şi WEBTERM_SETUP_TOKEN_FILE (docker secret), ca tokenul să nu stea în Config.Env.
 SETUP_TOKEN = _secret("WEBTERM_SETUP_TOKEN") or None
+
+# 3.13 — instalare FĂRĂ pagina de setup (un orchestrator, ex. Kolokat, porneşte EverShell fără om):
+# primul Owner din mediu, aplicat de bootstrap.py la pornire DOAR cât timp DB-ul nu are niciun cont,
+# înainte ca aplicaţia să servească vreo cerere (deci nimeni nu câştigă cursa la /setup). Parola
+# vine NUMAI din fişier: `WEBTERM_BOOTSTRAP_OWNER_PASSWORD` direct în mediu ar sta în `Config.Env`,
+# citibil prin docker-socket-proxy (vezi `_secret`), deci varianta aia refuză pornirea. Calea, nu
+# conţinutul: fişierul se citeşte abia când chiar e nevoie (instalare goală), nu la fiecare boot.
+BOOTSTRAP_OWNER_EMAIL = _str("WEBTERM_BOOTSTRAP_OWNER_EMAIL", "")
+BOOTSTRAP_OWNER_PASSWORD_FILE = _str("WEBTERM_BOOTSTRAP_OWNER_PASSWORD_FILE", "")
+BOOTSTRAP_OWNER_PASSWORD_IN_ENV = bool((os.environ.get("WEBTERM_BOOTSTRAP_OWNER_PASSWORD") or "").strip())
+
+# Momentul pornirii procesului (epoch), raportat orchestratorului de `/api/integration/health`.
+STARTED_AT = time.time()
+
+# `WEBTERM_LOG_FORMAT` (text | json) NU se citeşte aici: îl aplică `logfmt.configure()` din main.py
+# înaintea importului acestui modul, ca şi avertismentele de mai sus să iasă în formatul ales.
 
 # --- SSO / OIDC (opţional; ex. Authentik) --------------------------------------------------
 # Login federat: userii vin printr-un IdP (OIDC), provizionaţi la primul login, admin complet
@@ -276,8 +293,9 @@ ALERT_TO = os.environ.get("WEBTERM_ALERT_TO", "")
 # URL-ul de webhook E un secret (Slack/Discord îl tratează ca token) → acceptă şi `_FILE`.
 ALERT_WEBHOOK = _secret("WEBTERM_ALERT_WEBHOOK")
 # Webhook-ul de integrare (inthook.py): evenimente despre hosturi (`host.enrolled`, `host.online`,
-# `host.offline`, `host.retired`) către un control plane extern, semnate HMAC cu secretul de mai
-# jos. Fără ambele valori nu pleacă nimic. Secretul acceptă `_FILE`.
+# `host.offline`, `host.retired`), `agent.update_failed`, `token.expiring` şi `security.*` (3.13) către un control
+# plane extern, semnate HMAC cu secretul de mai jos. Fără ambele valori nu pleacă nimic. Secretul
+# acceptă `_FILE`.
 INTEGRATION_WEBHOOK_URL = _secret("WEBTERM_INTEGRATION_WEBHOOK_URL")
 INTEGRATION_WEBHOOK_SECRET = _secret("WEBTERM_INTEGRATION_WEBHOOK_SECRET")
 # Lansarea semnată („Open terminal" din Kolokat, docs/design/SIGNED-LAUNCH.md, decizia D4 (a)):

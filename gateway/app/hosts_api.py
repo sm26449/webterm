@@ -9,6 +9,7 @@ import json
 import logging
 import sqlite3
 import time
+from datetime import datetime, timezone
 
 import asyncssh
 
@@ -18,8 +19,8 @@ from typing import Optional
 
 
 from .errors import ApiError
-from . import (audit, authz, certmon, core, fscopy,
-               db, email_alerts, security, conntypes, netnames, shares, ssomap, stepup)
+from . import (audit, authz, certmon, config, core, fscopy,
+               db, email_alerts, inthook, security, conntypes, netnames, shares, ssomap, stepup)
 from . import hostmodel
 
 log = logging.getLogger("webterm")
@@ -340,6 +341,9 @@ async def update_host(host_id: int, host: HostPatch, request: Request,
     if not row:
         raise ApiError(404, "host.missing", "no such host")
     given = host.model_dump(exclude_unset=True)
+    if "folder" in given:
+        # acelaşi nume canonic ca la creare (arbore + scope `subtree`); neschimbat = lăsat în pace
+        given["folder"] = hostmodel.norm_folder(given["folder"], current=row["folder"] or "")
     # 3.6 (§A.11.1): folderul şi etichetele DECID cine vede hostul — mutarea lui în `lab` dă
     # shell fiecărui Operator din lab. Deci `host.edit` singur nu ajunge: cere `hosts.create` @ all.
     grants = authz.grants_of(request)
@@ -968,7 +972,12 @@ async def forget_credentials(host_id: int, body: ForgetCredsIn,
 #   · un host crown-jewel e în afara lui; pe unul „Require 2FA" poate schimba doar eticheta lui
 #     de identificare (nume, notă, id extern), nu cine îl vede şi nu îl poate şterge;
 #   · bifa „Require 2FA" o poate doar PUNE.
-# Rute separate de cele din browser, înguste: nimic despre conexiune, credenţiale sau sesiuni.
+# Rute separate de cele din browser, înguste: nimic despre conexiune sau sesiuni.
+# 3.13 — scope-ul `remote` (perm `hosts.remote`): tokenul mai poate CREA hosturi SSH/telnet sub
+# rădăcină (switch-uri, PDU-uri, maşini fără agent) şi le poate ÎNLOCUI credenţialul, niciodată
+# citi. Hosturile SSH/telnet de sub rădăcină intră în raza rutelor de mai jos doar pentru un token
+# care poartă şi `remote` (creatorul având încă `hosts.remote`): un token `hosts` mai vechi vede
+# exact ce vedea înainte.
 
 INTEGRATION_NOTE_MAX = 2000
 
@@ -984,22 +993,45 @@ class IntegrationHostPatch(BaseModel):
 
 
 def _integration_json(row) -> dict:
-    return {"id": row["id"], "name": row["name"], "note": row["note"] or "",
-            "folder": row["folder"] or "",
-            "tags": [t for t in (row["tags"] or "").split(",") if t],
-            "external_id": row["external_id"], "external_url": row["external_url"],
-            "require_2fa": bool(row["require_2fa"]),
-            "online": hostmodel.host_online(row), "last_heartbeat": row["last_heartbeat"],
-            "hostname": row["hostname"], "agent_version": row["agent_version"]}
+    out = {"id": row["id"], "name": row["name"], "note": row["note"] or "",
+           "folder": row["folder"] or "",
+           "tags": [t for t in (row["tags"] or "").split(",") if t],
+           "external_id": row["external_id"], "external_url": row["external_url"],
+           "require_2fa": bool(row["require_2fa"]),
+           "online": hostmodel.host_online(row), "last_heartbeat": row["last_heartbeat"],
+           "hostname": row["hostname"], "agent_version": row["agent_version"],
+           "connection_type": conntypes.of(row)}
+    if conntypes.of(row) in conntypes.NETWORK:
+        # Credenţialul e WRITE-ONLY: răspunsul spune doar DACĂ există unul stocat, niciodată ce e.
+        # Amprenta pinului e publică (o arată şi `ssh-keygen -lf`), şi îi permite integrării să
+        # verifice că pinul e cel trimis.
+        out.update({"ssh_port": row["ssh_port"], "ssh_username": row["ssh_username"],
+                    "auth_method": row["auth_method"], "credential_policy": row["credential_policy"],
+                    "via_host_id": row["via_host_id"],
+                    "has_credential": bool(row["credential_encrypted"]),
+                    "host_key_fingerprint": core.hostkey_fingerprint(row["known_hosts"] or "") or None,
+                    "host_key_alarm": bool(row["hostkey_alarm"])})
+    return out
 
 
-def _integration_reachable(row, root: str) -> bool:
-    """Hostul e în raza tokenului: host-agent persistent, sub rădăcină (potrivire EXACTĂ pe litere,
-    ca la roluri) şi nu crown-jewel. Un host crown-jewel e invizibil cu totul — nici măcar un refuz
-    nu trebuie să-i trădeze marcajul, pe care nu-l vede decât un Owner (`_sees_crown`)."""
-    return (row is not None and hostmodel.under_root(row["folder"], root)
-            and conntypes.is_agent(row) and not (row["ephemeral"] or 0)
-            and not (row["crown_jewel"] or 0))
+def _integration_reachable(row, root: str, remote: bool = False) -> bool:
+    """Hostul e în raza tokenului: host-agent persistent (sau, cu `remote`, un host SSH/telnet
+    persistent), sub rădăcină (pe segmente întregi, INV-17) şi nu crown-jewel. Un host crown-jewel e
+    invizibil cu totul — nici măcar un refuz nu trebuie să-i trădeze marcajul, pe care nu-l vede
+    decât un Owner (`_sees_crown`)."""
+    if row is None:
+        return False
+    kind_ok = conntypes.is_agent(row) or (remote and conntypes.of(row) in conntypes.NETWORK)
+    return (kind_ok and authz.folder_in_subtree(row["folder"] or "", root)
+            and not (row["ephemeral"] or 0) and not (row["crown_jewel"] or 0))
+
+
+def _remote_reach(request: Request, tok: dict) -> bool:
+    """Tokenul poartă şi scope-ul `remote`, iar creatorul lui are ÎNCĂ `hosts.remote` (+ `hosts.create`):
+    doar atunci hosturile SSH/telnet de sub rădăcină îi intră în rază. Oricare lipseşte → nu le vede."""
+    creator = getattr(authz.grants_of(request), "creator", None)
+    return ("remote" in security.token_scopes(tok)
+            and hostmodel.creator_may(creator, hostmodel.INTEGRATION_SCOPES["remote"]))
 
 
 async def _integration_host(request: Request, tok: dict, host_id: int, perm: str):
@@ -1010,7 +1042,8 @@ async def _integration_host(request: Request, tok: dict, host_id: int, perm: str
     row = await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)
     creator = getattr(authz.grants_of(request), "creator", None)
     have = await authz.perms_on(creator, host_id) if row is not None else frozenset()
-    if not _integration_reachable(row, tok["enroll_root"]) or "host.view" not in have:
+    if (not _integration_reachable(row, tok["enroll_root"], _remote_reach(request, tok))
+            or "host.view" not in have):
         raise ApiError(404, "host.missing", "no such host")
     if perm not in have:
         raise ApiError(403, "authz.denied",
@@ -1025,13 +1058,9 @@ def _refuse_2fa_host(row) -> None:
                        "the host requires 2FA — a person changes or deletes it in the browser")
 
 
-@router.get("/api/integration/hosts")
-async def integration_list_hosts(request: Request, external_id: Optional[str] = None,
-                                 user=Depends(authz.perm('hosts.sync', tokens='hosts'))):
-    tok = await hostmodel.integration_token(request, user, "hosts")
-    creator = getattr(authz.grants_of(request), "creator", None)
-    vis = await authz.visible_hosts(creator, "host.view")
-    root = tok["enroll_root"]
+async def _integration_rows(root: str, vis, external_id: Optional[str] = None,
+                            remote: bool = False) -> list:
+    """Hosturile din raza tokenului pe care creatorul le vede, ordonate după nume."""
     # LIKE doar ca prefiltru (în SQLite ignoră majusculele ASCII: `Kolokat/x` s-ar potrivi cu
     # rădăcina `kolokat`); decizia o ia `_integration_reachable`, exact pe litere, ca la roluri
     like = root.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
@@ -1041,8 +1070,17 @@ async def integration_list_hosts(request: Request, external_id: Optional[str] = 
         sql += " AND external_id=?"
         args.append(external_id.strip())
     rows = await db.fetchall(sql + " ORDER BY name", *args)
-    return [_integration_json(r) for r in rows
-            if _integration_reachable(r, root) and authz.in_visible(vis, r["id"])]
+    return [r for r in rows if _integration_reachable(r, root, remote) and authz.in_visible(vis, r["id"])]
+
+
+@router.get("/api/integration/hosts")
+async def integration_list_hosts(request: Request, external_id: Optional[str] = None,
+                                 user=Depends(authz.perm('hosts.sync', tokens='hosts'))):
+    tok = await hostmodel.integration_token(request, user, "hosts")
+    creator = getattr(authz.grants_of(request), "creator", None)
+    vis = await authz.visible_hosts(creator, "host.view")
+    return [_integration_json(r) for r in
+            await _integration_rows(tok["enroll_root"], vis, external_id, _remote_reach(request, tok))]
 
 
 @router.get("/api/integration/hosts/{host_id}")
@@ -1058,7 +1096,15 @@ async def integration_update_host(host_id: int, body: IntegrationHostPatch, requ
     tok = await hostmodel.integration_token(request, user, "hosts")
     root = tok["enroll_root"]
     row = await _integration_host(request, tok, host_id, "host.edit")
+    remote = _remote_reach(request, tok)
     given = body.model_dump(exclude_unset=True)
+    if given.get("require_2fa") is not None and not conntypes.is_agent(row) \
+            and bool(given["require_2fa"]) != bool(row["require_2fa"]):
+        # INV-06 (docs/design/INVARIANTS.md): pe un host SSH/telnet (credenţial scris de token) bifa
+        # „Require 2FA" rămâne a omului, în ambele sensuri — tokenul nu o pune şi nu o scoate
+        raise ApiError(403, "integration.cannotSet2fa",
+                       "a token does not change Require 2FA on an SSH or telnet host; a person does "
+                       "that in the browser")
     if given.get("require_2fa") is False and row["require_2fa"]:
         # a STINGE cerinţa de 2FA cere un om cu al doilea factor (ca în browser); un token furat
         # ar scoate bifa şi apoi tot restul gardului n-ar mai apăra nimic
@@ -1099,7 +1145,7 @@ async def integration_update_host(host_id: int, body: IntegrationHostPatch, requ
             # putut muta hostul, marca crown-jewel / 2FA sau şterge (iar id-ul se reutilizează).
             # Se scriu DOAR câmpurile trimise — un PATCH de folder nu readuce etichete scoase între timp.
             cur = await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)
-            if not _integration_reachable(cur, root) or cur["require_2fa"] \
+            if not _integration_reachable(cur, root, remote) or cur["require_2fa"] \
                     or cur["token_hash"] != row["token_hash"]:
                 raise ApiError(409, "integration.changedMeanwhile",
                                "the host changed meanwhile; read it again and retry")
@@ -1133,7 +1179,7 @@ async def integration_update_host(host_id: int, body: IntegrationHostPatch, requ
     if want_2fa:
         async with stepup.require_2fa_toggle_lock(host_id):
             cur = await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)
-            if (_integration_reachable(cur, root) and cur["token_hash"] == row["token_hash"]
+            if (_integration_reachable(cur, root, remote) and cur["token_hash"] == row["token_hash"]
                     and not cur["require_2fa"]):
                 await _commit_require_2fa(host_id, True, False)
                 changed.append("require_2fa")
@@ -1176,8 +1222,8 @@ async def integration_retire_host(host_id: int, request: Request, dry_run: bool 
     # starea de ACUM, imediat înainte de pasul ireversibil (între timp: marcat 2FA / crown-jewel,
     # mutat, sau şters şi id-ul reutilizat de alt host)
     cur = await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)
-    if (not _integration_reachable(cur, tok["enroll_root"]) or cur["require_2fa"]
-            or cur["token_hash"] != row["token_hash"]):
+    if (not _integration_reachable(cur, tok["enroll_root"], _remote_reach(request, tok))
+            or cur["require_2fa"] or cur["token_hash"] != row["token_hash"]):
         raise ApiError(409, "integration.changedMeanwhile",
                        "the host changed meanwhile; read it again and retry")
     conn = core.sources.pop(host_id, None)
@@ -1192,6 +1238,330 @@ async def integration_retire_host(host_id: int, request: Request, dry_run: bool 
         " (external_id %s)" % row["external_id"] if row["external_id"] else ""))
     log.warning("integration %s retired host #%d (%s)", user["email"], host_id, row["name"])
     return {"ok": True, "retired": True, "dry_run": False, **plan}
+
+
+# ── [hosts] Integration: readiness / version probe for an orchestrator (3.13) ───────────────────────
+# `/healthz` rămâne anonim şi mut (regula: nimic înainte de autentificare nu spune produsul sau
+# versiunea). Orchestratorul care a pornit instanţa are deja un token de integrare; cu el află
+# versiunea, dacă DB-ul răspunde, câţi agenţi din folderul LUI sunt conectaţi şi starea webhook-ului.
+# Numărătorile de hosturi cer scope-ul `hosts`: un token doar `enroll` „nu vede hosturile existente"
+# (ROLES-AND-SSH §A, scope `enroll`), deci primeşte `null` acolo, nu un număr.
+
+@router.get("/api/integration/health")
+async def integration_health(request: Request,
+                             user=Depends(authz.perm(('hosts.sync', 'hosts.enroll'),
+                                                     tokens=('hosts', 'enroll')))):
+    tok_row = await db.fetchone("SELECT scopes FROM api_tokens WHERE id=?",
+                                user.get("token_id") if isinstance(user, dict) else None)
+    scopes = security.token_scopes(dict(tok_row)) if tok_row else set()
+    scope = "hosts" if "hosts" in scopes else "enroll"
+    tok = await hostmodel.integration_token(request, user, scope)
+    try:
+        await db.fetchone("SELECT 1")
+    except Exception:
+        raise ApiError(503, "gateway.dbUnavailable", "database unavailable")
+    online = total = None
+    if scope == "hosts":
+        creator = getattr(authz.grants_of(request), "creator", None)
+        vis = await authz.visible_hosts(creator, "host.view")
+        mine = await _integration_rows(tok["enroll_root"], vis)
+        total = len(mine)
+        online = sum(1 for r in mine if hostmodel.host_online(r))
+    # Decizia owner-ului: orchestratorul vede din timp când îi expiră tokenul (reînnoirea rămâne
+    # manuală). Doar tokenul care întreabă, nu altele: nimic despre tokenurile altcuiva.
+    exp = tok.get("expires") or None
+    days_left = max(0, int((exp - time.time()) // 86400)) if exp else None
+    expires_at = (datetime.fromtimestamp(exp, tz=timezone.utc).isoformat(timespec="seconds")
+                  .replace("+00:00", "Z")) if exp else None
+    return {"version": config.GATEWAY_VERSION, "db": "ok",
+            "agents_online": online, "agents_total": total,
+            "webhook": {"configured": inthook.enabled(), "queue": inthook.queue_len()},
+            "token": {"expires_at": expires_at, "days_left": days_left},
+            "started_at": config.STARTED_AT}
+
+
+# ── [hosts] Integration: SSH / telnet hosts created by a token (scope `remote`) ──────────────────
+# Decizii de securitate (3.13, credenţiale scrise de un token care poate fi furat):
+#   · INV-03: niciun TOFU. Un host SSH creat de token vine cu cheia de host AŞTEPTATĂ (linia publică
+#     OpenSSH), pinată la creare; altă cheie la prima conectare = alarma obişnuită de host-key, pe
+#     care o rezolvă un om. Tokenul nu re-pinează niciodată o cheie existentă.
+#   · credenţialul (parolă / cheie privată + passphrase; telnet: login + parolă) e WRITE-ONLY:
+#     criptat cu `hostmodel.credential_blob`, nicio rută de integrare nu-l întoarce, nici în audit.
+#   · INV-01: înlocuirea credenţialului nu mută ţinta, iar scrierea e condiţionată de ţinta citită
+#     (un om care a mutat hostul între timp → 409, parola nu pleacă spre noua adresă).
+#   · INV-06: tokenul nu creează un host „Require 2FA", nu pune / scoate bifa şi nu atinge unul.
+#   · jump doar printr-un host-agent din ACEEAŞI rădăcină, pe care creatorul are `forward.manage`
+#     (`validate_host`) şi care nu e „Require 2FA" (pivotul cere step-up, imposibil pentru un token).
+#   · validarea (nume de host, port, utilizator, ţinte interzise) e a browserului: `validate_host`
+#     + `insert_host`, aceeaşi cale ca „Add host".
+
+REMOTE_CREATE_PER_HOUR = 120
+CREDENTIAL_MAX = 16384
+PASSPHRASE_MAX = 1024
+_remote_created: dict = {}      # token_id → [monotonic, …] (RAM: o repornire îl goleşte)
+
+
+class IntegrationRemoteHostIn(BaseModel):
+    # Toate au valori implicite: un câmp obligatoriu lipsă ar da un 422 care repetă tot corpul
+    # (cu credenţialul) în răspuns; verificările de prezenţă le face handlerul, cu coduri.
+    name: str = ""
+    note: str = ""
+    folder: str = ""              # subfolder SUB rădăcina tokenului ("" = chiar rădăcina)
+    tags: str = ""
+    external_id: str = ""
+    external_url: str = ""
+    connection_type: str = ""     # doar tipurile de reţea (conntypes.NETWORK); fără implicit
+    hostname: str = ""
+    ssh_port: Optional[int] = None
+    ssh_username: str = ""        # telnet: login-ul (opţional)
+    via_host_id: int = 0          # doar tipurile jump: un host-agent sub aceeaşi rădăcină
+    auth_method: str = "password"
+    credential: str = ""          # write-only
+    passphrase: str = ""          # write-only
+    credential_policy: str = "stored"
+    host_key: str = ""            # SSH: obligatoriu, linia publică OpenSSH a serverului
+    require_2fa: bool = False     # doar `false`: altfel refuz, nu ignorare tăcută
+
+
+class IntegrationCredentialIn(BaseModel):
+    auth_method: Optional[str] = None         # netrimis = cel de acum
+    credential: str = ""
+    passphrase: str = ""
+    credential_policy: Optional[str] = None   # netrimis = cea de acum
+    host_key: str = ""
+
+
+def _remote_credential(ssh: bool, auth: str, policy: str, cred: str, passphrase: str) -> None:
+    """Verificările credenţialului scris de un token (forma lui, nu conţinutul — nu-l citim)."""
+    hostmodel.check_cred_policy(policy)
+    if policy != "stored":
+        # „ephemeral" = „şters după instalarea agentului" — un host SSH/telnet n-are agent.
+        # „ask" e refuzat şi el (INV-03): adresa şi pinul alese de un token (posibil furat) + un
+        # prompt unde OAMENII îşi tastează parola = exact forma unui phishing. Doar un om alege `ask`.
+        raise ApiError(400, "integration.badCredentialPolicy",
+                       "credential_policy must be stored for an SSH or telnet host written by a "
+                       "token; ask (a password prompt) is set by a person in the browser")
+    if not ssh and auth != "password":
+        raise ApiError(400, "integration.telnetNoKey",
+                       "a telnet host signs in with a login and a password; auth_method must be password")
+    if len(cred) > CREDENTIAL_MAX or len(passphrase) > PASSPHRASE_MAX:
+        raise ApiError(400, "integration.credentialTooLong",
+                       "credential: at most %d characters; passphrase: at most %d"
+                       % (CREDENTIAL_MAX, PASSPHRASE_MAX),
+                       vars={"max": CREDENTIAL_MAX, "pmax": PASSPHRASE_MAX})
+    if ssh and not cred:
+        raise ApiError(400, "integration.credentialRequired",
+                       "an SSH host with credential_policy stored needs a password or a private key")
+    if auth == "key" and "PRIVATE KEY-----" not in cred:
+        raise ApiError(400, "integration.badKey",
+                       "with auth_method key, credential must be a private key in PEM / OpenSSH format")
+    if passphrase and auth != "key":
+        raise ApiError(400, "integration.badKey", "a passphrase goes only with a private key")
+
+
+def _remote_rate_take(token_id) -> float:
+    """Rezervă o creare în fereastra de o oră a tokenului; 429 peste plafon. Un token furat nu
+    poate umple instalarea cu hosturi-capcană (şi fiecare creare e auditată şi alertată)."""
+    now = time.monotonic()
+    seen = [t for t in _remote_created.get(token_id, ()) if now - t < 3600]
+    if len(seen) >= REMOTE_CREATE_PER_HOUR:
+        _remote_created[token_id] = seen
+        raise ApiError(429, "integration.rateLimited",
+                       "this automation token created %d hosts in the last hour" % REMOTE_CREATE_PER_HOUR,
+                       vars={"n": REMOTE_CREATE_PER_HOUR})
+    seen.append(now)
+    _remote_created[token_id] = seen
+    return now
+
+
+def _remote_rate_refund(token_id, stamp: float) -> None:
+    seen = _remote_created.get(token_id)
+    if seen and stamp in seen:
+        seen.remove(stamp)
+
+
+async def _integration_via(request: Request, tok: dict, via_id: int) -> int:
+    """Hostul `via` al unei ţinte jump: un host-agent în raza tokenului (sub rădăcină, nu
+    crown-jewel, văzut de creator). Acelaşi 400 pentru inexistent, din afara rădăcinii, invizibil
+    sau non-agent: fără oracol despre hosturile din afară."""
+    row = await db.fetchone("SELECT * FROM hosts WHERE id=?", via_id) if via_id else None
+    creator = getattr(authz.grants_of(request), "creator", None)
+    have = await authz.perms_on(creator, via_id) if row is not None else frozenset()
+    if not _integration_reachable(row, tok["enroll_root"]) or "host.view" not in have:
+        raise ApiError(400, "integration.badVia",
+                       "via_host_id: only for jump types, and only an agent host under the "
+                       "token's root folder")
+    # INV-04 (docs/design/INVARIANTS.md): un pivot printr-un host `require_2fa` cere step-up acolo — un token nu-l poate face
+    _refuse_2fa_host(row)
+    return via_id
+
+
+@router.post("/api/integration/hosts")
+async def integration_create_remote_host(body: IntegrationRemoteHostIn, request: Request,
+                                         user=Depends(authz.perm('hosts.remote', tokens='remote'))):
+    """Creează un host SSH/telnet sub rădăcina tokenului, cu cheia de host pinată (SSH) şi
+    credenţialul stocat criptat. Hosturile-agent nu se creează aici: ele se înrolează (`enroll`)."""
+    tok = await hostmodel.integration_token(request, user, "remote")
+    root = tok["enroll_root"]
+    creator = getattr(authz.grants_of(request), "creator", None)
+    ctype = conntypes.of(body.connection_type.strip())
+    if ctype not in conntypes.NETWORK:
+        raise ApiError(400, "integration.remoteType",
+                       "connection_type must be one of: %s (agent hosts are enrolled with the "
+                       "enroll scope)" % ", ".join(conntypes.NETWORK),
+                       vars={"allowed": ", ".join(conntypes.NETWORK)})
+    if body.require_2fa:
+        # INV-06 (docs/design/INVARIANTS.md): un host „Require 2FA" e al oamenilor; tokenul nu-l creează
+        raise ApiError(403, "integration.cannotSet2fa",
+                       "a token does not change Require 2FA on an SSH or telnet host; a person does "
+                       "that in the browser")
+    ssh = ctype in conntypes.SSH_FAMILY
+    name = hostmodel.norm_host_name(body.name, required=True)
+    note = (body.note or "").strip()[:INTEGRATION_NOTE_MAX]
+    folder = hostmodel.enroll_folder(root, body.folder)
+    ext = hostmodel.norm_external_id(body.external_id)
+    url = hostmodel.norm_external_url(body.external_url)
+    if ssh:
+        # INV-03 (docs/design/INVARIANTS.md): fără TOFU — cheia aşteptată e pinată de la creare
+        pin = hostmodel.norm_host_key(body.host_key)
+    elif body.host_key.strip():
+        raise ApiError(400, "integration.hostKeyNotSsh", "only SSH hosts have a host key")
+    else:
+        pin = None
+    via = 0
+    if ctype in conntypes.JUMP:
+        via = await _integration_via(request, tok, body.via_host_id)
+    elif body.via_host_id:
+        raise ApiError(400, "integration.badVia",
+                       "via_host_id: only for jump types, and only an agent host under the "
+                       "token's root folder")
+    auth = body.auth_method if ssh else (body.auth_method or "password")
+    h = hostmodel.HostIn(
+        name=name, note=note, folder=folder, connection_type=ctype, hostname=body.hostname,
+        ssh_username=body.ssh_username, ssh_port=body.ssh_port, via_host_id=via,
+        auth_method=auth, credential=body.credential, passphrase=body.passphrase,
+        require_2fa=False, credential_policy=body.credential_policy, tags=body.tags,
+        ephemeral=False, enroll_ttl=300)
+    # aceeaşi validare ca „Add host" din browser; pentru jump, `forward.manage` pe via se cere
+    # CREATORULUI (tokenul nu-l poartă niciodată: e în TOKEN_NEVER)
+    v = await hostmodel.validate_host(h, user, creator)
+    _remote_credential(ssh, auth, h.credential_policy, h.credential, h.passphrase)
+    v = dict(v, known=pin)
+    stamp = _remote_rate_take(tok["id"])
+    try:
+        async with authz.bindings_lock:
+            # id-ul extern e unic pe instalare (ca la înrolare); verificat sub lock-ul PATCH-ului de
+            # integrare, iar indexul unic din DB rămâne plasa de siguranţă
+            if ext and await db.fetchone("SELECT 1 FROM hosts WHERE external_id=?", ext):
+                raise ApiError(409, "host.externalIdTaken", "another host already has this external_id")
+            row, _enroll, _pw = await hostmodel.insert_host(h, user, v)
+            hid = row["id"]
+            try:
+                # tokenul de enroll generat de `insert_host` nu e întors nimănui: îl ştergem, ca un
+                # host creat de integrare să nu poată fi transformat în host-agent de cine îl ghiceşte
+                await db.execute("UPDATE hosts SET external_id=?, external_url=?, enroll_token=NULL,"
+                                 " enroll_expires=NULL WHERE id=?", ext, url, hid)
+            except sqlite3.IntegrityError:
+                await db.execute("DELETE FROM hosts WHERE id=?", hid)
+                raise ApiError(409, "host.externalIdTaken", "another host already has this external_id")
+    except BaseException:
+        # orice eşec (refuz, eroare DB, anulare) eliberează locul: plafonul numără crearile reuşite
+        _remote_rate_refund(tok["id"], stamp)
+        raise
+    row = await db.fetchone("SELECT * FROM hosts WHERE id=?", hid)
+    inthook.emit("host.enrolled", row)      # acelaşi eveniment ca o înrolare (doar cu id extern)
+    audit.detail(request, "%s host #%d '%s' created by integration in '%s' (%s%s; %s%s)" % (
+        ctype, hid, name[:80], folder, "host key %s, " % core.hostkey_fingerprint(pin) if pin else "",
+        "via #%d" % via if via else "direct",
+        "auth %s, credential stored" % auth if row["credential_encrypted"] else
+        "no stored credential (policy %s)" % h.credential_policy,
+        ", external_id %s" % ext if ext else ""))
+    log.info("integration %s created %s host #%d (%s) in %s", user["email"], ctype, hid, name, folder)
+    # un host nou, creat din afară, în faţa oamenilor cu rol pe folder: aceeaşi alertă (throttled)
+    # ca o înrolare prin token de grup
+    email_alerts.notify_host_enrolled(user["email"], security.client_ip(request), host_id=hid)
+    return _integration_json(row)
+
+
+@router.put("/api/integration/hosts/{host_id}/credential")
+async def integration_set_credential(host_id: int, body: IntegrationCredentialIn, request: Request,
+                                     user=Depends(authz.perm('hosts.remote', tokens='remote'))):
+    """Înlocuieşte credenţialul unui host SSH/telnet din raza tokenului. Write-only: răspunsul spune
+    doar `has_credential`. Nu schimbă ţinta (INV-01), nu pinează nicio cheie de host şi nu atinge
+    alarma de host-key (INV-03): un host SSH fără pin aşteaptă întâi confirmarea unui om."""
+    tok = await hostmodel.integration_token(request, user, "remote")
+    row = await _integration_host(request, tok, host_id, "host.edit")
+    ctype = conntypes.of(row)
+    if ctype not in conntypes.NETWORK:
+        raise ApiError(400, "integration.notRemote",
+                       "only SSH and telnet hosts have a credential to replace here")
+    _refuse_2fa_host(row)
+    ssh = ctype in conntypes.SSH_FAMILY
+    old_auth = row["auth_method"] or "password"
+    auth = body.auth_method if body.auth_method is not None else old_auth
+    policy = body.credential_policy if body.credential_policy is not None else (row["credential_policy"] or "stored")
+    if ssh and auth not in ("password", "key"):
+        raise ApiError(400, "host.badAuthMethod", "auth_method must be password or key")
+    _remote_credential(ssh, auth, policy, body.credential, body.passphrase)
+    old_pin = row["known_hosts"] or ""
+    if ssh:
+        # INV-03 (docs/design/INVARIANTS.md): pe PUT tokenul NU pinează niciodată şi nu stinge alarma de host-key.
+        # Cu `hosts`+`remote` tokenul ajunge şi la hosturi SSH create de OAMENI: un token furat ar
+        # pina cheia atacatorului pe un device cunoscut. Fără pin → un om confirmă cheia întâi.
+        if not old_pin:
+            raise ApiError(409, "integration.hostKeyUnpinned",
+                           "the host has no pinned host key yet; a person confirms the host key in "
+                           "the browser first")
+        if body.host_key.strip():
+            hk = hostmodel.norm_host_key(body.host_key)
+            if not hostmodel.same_hostkey(hk, old_pin):
+                # INV-03 (docs/design/INVARIANTS.md): un pin existent se schimbă doar prin alarma de host-key, de un om
+                raise ApiError(409, "integration.hostKeyConflict",
+                               "the host already has a different pinned host key; a person reviews "
+                               "a host-key change in the browser")
+        elif old_auth == "key" and auth == "password":
+            # INV-03 (docs/design/INVARIANTS.md): cheie → parolă (pinul putea fi învăţat prin TOFU sub cheie):
+            # tokenul trebuie să confirme cheia aşteptată = pinul de acum; n-o lăsăm la TOFU
+            hostmodel.norm_host_key("")
+    elif body.host_key.strip():
+        raise ApiError(400, "integration.hostKeyNotSsh", "only SSH hosts have a host key")
+    via_folder = None
+    if row["via_host_id"]:
+        # INV-06 (docs/design/INVARIANTS.md): tokenul nu pivotează printr-un host Require-2FA.
+        # Aceleaşi verificări ca la creare: între timp pivotul a putut deveni Require-2FA /
+        # crown-jewel, ieşi de sub rădăcină sau din vederea creatorului. Un singur 400, fără oracol.
+        try:
+            await _integration_via(request, tok, row["via_host_id"])
+        except ApiError:
+            raise ApiError(400, "integration.badVia",
+                           "via_host_id: only for jump types, and only an agent host under the "
+                           "token's root folder")
+        via_folder = (await db.fetchone("SELECT folder FROM hosts WHERE id=?", row["via_host_id"]))["folder"]
+    blob = hostmodel.credential_blob(hostmodel.HostIn(
+        name=row["name"], connection_type=ctype, auth_method=auth, credential=body.credential,
+        passphrase=body.passphrase, credential_policy=policy))
+    sets, vals = ["auth_method=?", "credential_policy=?", "credential_encrypted=?"], [auth, policy, blob]
+    # Scriere CONDIŢIONATĂ de starea citită: aceeaşi ţintă (INV-01: tip, adresă, port, via), acelaşi
+    # pin, acelaşi folder, acelaşi rând (token_hash: id-urile se reutilizează), încă fără 2FA /
+    # crown-jewel; pivotul (dacă e) tot fără 2FA / crown-jewel, în acelaşi folder. Orice schimbare
+    # făcută între timp de un om → 409, nimic scris.
+    done = await db.execute_returning(
+        "UPDATE hosts SET %s WHERE id=? AND token_hash=? AND folder IS ? AND connection_type IS ?"
+        " AND hostname IS ? AND ssh_port IS ? AND via_host_id IS ? AND known_hosts IS ?"
+        " AND COALESCE(require_2fa, 0)=0 AND COALESCE(crown_jewel, 0)=0"
+        " AND (COALESCE(via_host_id, 0)=0 OR EXISTS (SELECT 1 FROM hosts v WHERE v.id=hosts.via_host_id"
+        " AND COALESCE(v.require_2fa, 0)=0 AND COALESCE(v.crown_jewel, 0)=0 AND v.folder IS ?))"
+        " RETURNING id" % ", ".join(sets),
+        *vals, host_id, row["token_hash"], row["folder"], row["connection_type"], row["hostname"],
+        row["ssh_port"], row["via_host_id"], row["known_hosts"], via_folder)
+    if done is None:
+        raise ApiError(409, "integration.changedMeanwhile",
+                       "the host changed meanwhile; read it again and retry")
+    audit.detail(request, "credential of host #%d replaced by integration (%s, policy %s)" % (
+        host_id, auth, policy))
+    log.info("integration %s replaced the credential of host #%d", user["email"], host_id)
+    after = await db.fetchone("SELECT * FROM hosts WHERE id=?", host_id)
+    return dict(_integration_json(after if after is not None else row), changed=True)
 
 
 # ── [hosts] Delete / uninstall host, autostart ────────────────────────────────────────────────────

@@ -177,9 +177,11 @@ async def route_checks():
     key = "x86_64-gnu"
     t = pyruntime.MANIFEST["targets"][key]
     r = await c.get("/agent/python/%s.tar.gz" % key)
-    check("no token → 401", r.status_code == 401, r.status_code)
+    check("no token → the unknown-path 404", r.status_code == 404 and r.json() == {"detail": "Not Found"},
+          r.status_code)
     r = await c.get("/agent/python/%s.tar.gz" % key, headers={"Authorization": "Bearer wrong"})
-    check("wrong token → 401", r.status_code == 401, r.status_code)
+    check("wrong token → the unknown-path 404", r.status_code == 404 and r.json() == {"detail": "Not Found"},
+          r.status_code)
     auth = {"Authorization": "Bearer " + token}
     r = await c.get("/agent/python/mips-gnu.tar.gz", headers=auth)
     check("unknown target → 404 pyruntime.unknownTarget",
@@ -190,8 +192,9 @@ async def route_checks():
     check("an unknown /agent/* path → 404", r.status_code == 404, r.status_code)
     # the SPA catch-all exists only when the UI is built; its rule is checked directly (review L5)
     check("SPA catch-all: /api/* and /agent/* are reserved (404), the UI's own paths are not",
-          all(gw_main.spa_reserved(p) for p in ("api", "api/x", "agent", "agent/python/../../etc/passwd", "/agent/x"))
-          and not any(gw_main.spa_reserved(p) for p in ("", "agents", "apix", "settings/agent", "hosts/1")))
+          all(gw_main.spa_reserved(p) for p in ("api", "api/x", "agent", "agent/python/../../etc/passwd", "/agent/x",
+                                                "install/x", "install/group/x.sh"))
+          and not any(gw_main.spa_reserved(p) for p in ("", "agents", "apix", "settings/agent", "hosts/1", "installer")))
 
     # small pinned entry for the test (the real ones are 30 MB): swap the manifest in place
     data = b"\x1f\x8b fake runtime " * 4000
@@ -318,14 +321,15 @@ GOOD = [("python", "dir", ""), ("python/bin", "dir", ""), ("python/bin/python3.1
         ("python/share/t/1", "symlink", "../t/a")]
 
 
-def _shadow_path(work: Path) -> str:
+def _shadow_path(work: Path, hide=("curl", "wget")) -> str:
     """A PATH with every tool of /usr/bin and /bin EXCEPT curl and wget (symlinks), so the script
     sees only the fake fetcher we put first."""
     sh = work / "shadow"
     sh.mkdir()
     for d in ("/usr/bin", "/bin"):
         for n in os.listdir(d):
-            if n in ("curl", "wget") or (sh / n).exists():
+            hidden = n in hide or ("python3" in hide and n.startswith("python3"))
+            if hidden or (sh / n).exists():
                 continue
             try:
                 os.symlink(os.path.join(d, n), sh / n)
@@ -381,7 +385,8 @@ def run_installer(tgz: Path, arch="x86_64", glibc="glibc 2.23", sha=None, fetche
         rest = "/usr/bin:/bin"
     else:
         _new_file(bindir / "wget", FAKE_WGET)
-        rest = _shadow_path(work)
+        # BusyBox wget: fără python3 în PATH, altfel installerul îl ia pe el ca unealtă (3.13)
+        rest = _shadow_path(work, ("curl", "wget", "python3") if fetcher == "busybox-wget" else ("curl", "wget"))
     _new_file(bindir / "uname", "#!/bin/sh\necho \"$FAKE_ARCH\"\n")
     _new_file(bindir / "getconf", "#!/bin/sh\necho \"$FAKE_GLIBC\"\n")
     for f in bindir.iterdir():
@@ -476,7 +481,7 @@ def installer_checks():
           and "TOKEN-SECRET-123" not in log, (out[-300:], log))
     rc, out, home, log = run_installer(good, fetcher="busybox-wget")
     check("no curl, BusyBox wget → refused with 'install curl', nothing fetched, nothing installed",
-          rc != 0 and "needs curl" in out and "apk add curl" in out and "/agent/python/" not in log
+          rc == 3 and "install curl" in out and "apk add curl" in out and "/agent/python/" not in log
           and not (home / ".webterm" / "python").exists(), (out[-300:], log))
 
     weird = SP / "py%dir"

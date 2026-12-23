@@ -70,6 +70,14 @@ services:
       # the per-browser-WS backlog cap before a forced resync
       WEBTERM_CLIENT_BUFFER: ${WEBTERM_CLIENT_BUFFER:-}
       WEBTERM_SETUP_TOKEN: ${WEBTERM_SETUP_TOKEN:-}
+      # 3.13 — first Owner without the setup page (docs/INSTALL.md → Starting without the setup
+      # page): applied once, only on an instance with no account. Password from a FILE only
+      # (mount it, e.g. `- ./secrets/owner-pw:/run/secrets/owner-pw:ro`); the password itself in
+      # the environment (WEBTERM_BOOTSTRAP_OWNER_PASSWORD) is refused and not passed here.
+      WEBTERM_BOOTSTRAP_OWNER_EMAIL: ${WEBTERM_BOOTSTRAP_OWNER_EMAIL:-}
+      WEBTERM_BOOTSTRAP_OWNER_PASSWORD_FILE: ${WEBTERM_BOOTSTRAP_OWNER_PASSWORD_FILE:-}
+      # 3.13 — `json` = one JSON object per log line + a structured access line; empty = text
+      WEBTERM_LOG_FORMAT: ${WEBTERM_LOG_FORMAT:-}
       # SSO / OIDC (opţional). Gol = SSO oprit.
       WEBTERM_OIDC_ISSUER: ${WEBTERM_OIDC_ISSUER:-}
       WEBTERM_OIDC_CLIENT_ID: ${WEBTERM_OIDC_CLIENT_ID:-}
@@ -81,7 +89,7 @@ services:
       WEBTERM_OIDC_ROLE_MAP: ${WEBTERM_OIDC_ROLE_MAP:-}
       WEBTERM_OIDC_SSO_ONLY: ${WEBTERM_OIDC_SSO_ONLY:-}
       WEBTERM_OIDC_SESSION_MAX_HOURS: ${WEBTERM_OIDC_SESSION_MAX_HOURS:-}
-      WEBTERM_IMAGE_REF: ${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.12.2}
+      WEBTERM_IMAGE_REF: ${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.13.0}
       WEBTERM_UPDATE_CHECK: ${WEBTERM_UPDATE_CHECK:-1}
       WEBTERM_UPDATE_CHECK_TOKEN: ${WEBTERM_UPDATE_CHECK_TOKEN:-}
       WEBTERM_UPDATE_COMMAND: ${WEBTERM_UPDATE_COMMAND:-}

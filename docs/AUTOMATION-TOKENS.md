@@ -29,7 +29,9 @@ Every other route of the API accepts only the browser session cookie.
    you later what you would be breaking by revoking it (e.g. `cron-uptime`).
 3. **days** — lifetime, default 90. The server clamps it to **1–365**; there is no "never
    expires".
-4. Tick the **scopes**: `read` (checked by default) and/or `run`. At least one is required.
+4. Tick the **scopes**: `read` (checked by default) and/or `run`; or, for an integration with
+   a control plane, any of `enroll`, `hosts` and `remote` with a root folder (see below). At
+   least one is required.
 5. Enter your **current account password**, then **Create token**. Creating a token is treated
    like enrolling a passkey (it is a durable credential on your account), so after the password
    the server asks for a second factor: your **2FA (TOTP) code** if TOTP is enabled on the
@@ -41,6 +43,9 @@ Every other route of the API accepts only the browser session cookie.
 
 Creating a token sends a security alert by email/webhook (*"an automation token was created
 (name, scopes: …)"*) if alerts are configured, the same as a new passkey or account.
+With the integration webhook configured, creating and revoking a token also send
+`security.token_created` / `security.token_revoked` (the token's id, name and scopes, never its
+value); see [INTEGRATION-KOLOKAT.md](INTEGRATION-KOLOKAT.md#security-events).
 
 Send the token in the `Authorization` header on every request:
 
@@ -58,8 +63,9 @@ carry no ambient cookie.
 |---|---|---|
 | `read` | `GET /api/status`, `GET /api/hosts`, `GET /api/sessions` | `/api/sessions` hides **every** session of a host marked *Require 2FA* when called with a token. |
 | `run` | `POST /api/hosts/{id}/run` | One command, one host, non-interactive. |
-| `enroll` | `POST /api/enroll-tokens`, `GET /api/enroll-tokens`, `DELETE /api/enroll-tokens/{id}` | Adds **new** machines only, under a root folder fixed on the token. Cannot be combined with `read`/`run` or a role. See [Enrolling new machines](#enrolling-new-machines-scope-enroll). |
-| `hosts` | `GET`/`PATCH`/`DELETE /api/integration/hosts…` | Keeps the hosts under the same root folder in step and retires them. May share a token with `enroll`, not with `read`/`run`. See [Keeping hosts in step](#keeping-hosts-in-step-scope-hosts). |
+| `enroll` | `POST /api/enroll-tokens`, `GET /api/enroll-tokens`, `DELETE /api/enroll-tokens/{id}`, `GET /api/integration/health` (no host counts) | Adds **new** machines only, under a root folder fixed on the token. Cannot be combined with `read`/`run` or a role. See [Enrolling new machines](#enrolling-new-machines-scope-enroll). |
+| `hosts` | `GET`/`PATCH`/`DELETE /api/integration/hosts…`, `GET /api/integration/health` | Keeps the hosts under the same root folder in step and retires them. May share a token with `enroll`, not with `read`/`run`. See [Keeping hosts in step](#keeping-hosts-in-step-scope-hosts). |
+| `remote` | `POST /api/integration/hosts`, `PUT /api/integration/hosts/{id}/credential` | Creates SSH and telnet hosts (switches, PDUs, machines without an agent) under the same root folder and replaces their credentials, which it can never read back. May share a token with `enroll` and `hosts`, not with `read`/`run`. See [Creating SSH and telnet hosts](#creating-ssh-and-telnet-hosts-scope-remote). |
 
 A token used on a whitelisted endpoint without the matching scope gets
 `403 the token does not have the '<scope>' scope`. A token used on any other endpoint is simply
@@ -75,8 +81,8 @@ A token acts **for the account that created it**, and only within what that acco
 - demote the creator and the token shrinks with them; remove their last role and the token sees
   nothing; delete the account and the token stops working;
 - when creating a token you can narrow it further with an optional `role` (`viewer`, `operator`,
-  `admin`, `owner` — never above your own) and a scope (`scope_kind`: `all` / `folder` / `tag` /
-  `host`, plus `scope_value`);
+  `admin`, `owner` — never above your own) and a scope (`scope_kind`: `all` / `folder` / `subtree` /
+  `tag` / `host`, plus `scope_value`; `subtree` = the folder and all its subfolders);
 - creating tokens needs `tokens.create` over all hosts (Owner, Admin, Operator @ all); seeing and
   revoking other people's tokens needs `tokens.manage`.
 
@@ -146,7 +152,9 @@ gives people shell habits on (not your production folder), and revoke the token 
 
 The same control plane renames a server, moves it to another project or destroys it, and wants
 EverShell to follow. The `hosts` scope uses the **same root folder** as `enroll` and can sit on
-the same token (tick both), or on its own. It opens `/api/integration/hosts` and nothing else,
+the same token (tick both), or on its own. It opens `/api/integration/hosts` and nothing else
+(plus the readiness probe `GET /api/integration/health`, which both integration scopes open; see
+[INTEGRATION-KOLOKAT.md](INTEGRATION-KOLOKAT.md#running-evershell-as-a-service-313)),
 and only for **agent hosts in the root folder or below it** (folder names match exactly,
 letter case included). A host anywhere else, and a crown-jewel host even inside the root, answers
 `404 host.missing`, exactly like an id that does not exist.
@@ -179,6 +187,87 @@ the machine does that, or it simply stops existing.
 
 **If this token is stolen:** see [THREAT-MODEL.md](THREAT-MODEL.md) item 6. In short: it can
 rename, re-tag and retire the hosts under the root folder, and nothing else; it gives no shell.
+
+### Creating SSH and telnet hosts (scope `remote`)
+
+For machines that cannot run the agent: switches, PDUs, serial console servers, appliances. Tick
+**remote** when creating the token (same root folder; usually together with **hosts**, so the
+same token can list, rename and retire what it created). Creating the token needs
+`hosts.create` **and** `hosts.remote` over all hosts (Owner and Admin have both).
+
+`POST /api/integration/hosts` creates one host:
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `connection_type` | string | required | `ssh`, `ssh-jump`, `telnet` or `telnet-jump`. Agent hosts are enrolled (`enroll` scope), not created here. |
+| `name` | string | required | 1–120 characters. |
+| `hostname` | string | required | The address the gateway (or the jump host's agent) connects to. Same checks as **+ host** in the browser: the cloud metadata service and link-local addresses are refused. |
+| `ssh_port` | integer | 22 / 23 | 1–65535. |
+| `ssh_username` | string | `""` | Required for SSH; the login for telnet (optional). |
+| `auth_method` | string | `password` | SSH: `password` or `key`. Telnet: `password` only. |
+| `credential` | string | `""` | The password, or the private key (PEM / OpenSSH) for `key`. Write-only. At most 16384 characters. |
+| `passphrase` | string | `""` | Only with `key`. Write-only. |
+| `credential_policy` | string | `stored` | Only `stored` (an SSH host then needs `credential`). `ask` is refused: a password prompt on an address and host key chosen by a token is what a stolen token would use to collect passwords, so only a person sets `ask`, in the browser. |
+| `host_key` | string | required for SSH | The server's **OpenSSH public key line** (`ssh-ed25519 AAAA…`, as printed by `ssh-keyscan` or found in `/etc/ssh/ssh_host_*_key.pub`). A fingerprint or a certificate is refused. Not allowed for telnet. |
+| `via_host_id` | integer | `0` | Jump types only: an **agent host under the same root folder**, not marked *Require 2FA*, on which the token's creator holds `forward.manage`. |
+| `folder`, `tags`, `note`, `external_id`, `external_url` | | | As for `PATCH` above; the folder is under the root. |
+| `require_2fa` | boolean | `false` | `true` is refused: *Require 2FA* on these hosts is set by a person. |
+
+The answer is the host, as `GET /api/integration/hosts/{id}` shows it. SSH and telnet hosts carry
+`connection_type`, `ssh_port`, `ssh_username`, `auth_method`, `credential_policy`, `via_host_id`,
+`has_credential` (never the credential), `host_key_fingerprint` (`SHA256:…` of the pinned key,
+so you can check it is the one you sent) and `host_key_alarm`.
+
+**The host key is pinned at creation.** There is no trust-on-first-use for a host a token
+created: if the server later presents another key, the connection stops before anything is sent
+and the normal host-key alarm asks a person to review the new fingerprint. Creation is the only
+time a token pins a key: it never pins, changes or clears the pin (or the alarm) of an existing
+host.
+
+`PUT /api/integration/hosts/{id}/credential` replaces the credential of an SSH or telnet host
+under the root: `credential`, `passphrase`, and optionally `auth_method` and `credential_policy`
+(unsent = unchanged; the policy must end up `stored`, so a host a person set to `ask` needs
+`"credential_policy": "stored"`). It never changes where the host points (address, port, type,
+jump host). An SSH host must already have a pinned key: one without (for example added by a
+person who has not connected yet) is refused with `409 integration.hostKeyUnpinned` until a
+person confirms its key in the browser. A `host_key` you send must equal the pin, and a switch
+from `key` to `password` must send it (a key learnt on first use with key authentication is not
+trusted for a password without that confirmation). For a jump type, the jump host is checked
+again as on create. The new credential is used from the next connection; open sessions are not
+touched. Answers the host plus `changed`.
+
+With `hosts` on the same token, `GET`, `PATCH` and `DELETE /api/integration/hosts…` also reach
+the SSH and telnet hosts under the root (created by the token or by a person); a `hosts` token
+without `remote` keeps seeing agent hosts only. `PATCH` never changes their connection or
+credential, and refuses `require_2fa` on them (`403 integration.cannotSet2fa`).
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `integration.remoteType` | `connection_type` missing, `agent` or unknown. |
+| 400 | `integration.hostKeyRequired`, `integration.badHostKey`, `integration.hostKeyNotSsh` | SSH without a usable `host_key`; a `host_key` on a telnet host. |
+| 400 | `integration.credentialRequired`, `integration.badKey`, `integration.badCredentialPolicy`, `integration.telnetNoKey`, `integration.credentialTooLong` | The credential does not fit the method, or the policy is not `stored`. |
+| 400 | `integration.badVia` | `via_host_id` on a non-jump type, or not an agent host under the root (the same answer for a host that does not exist). On `PUT …/credential`: the host's jump host is no longer usable by the token (now *Require 2FA*, crown-jewel, or outside the root). |
+| 400 | `host.hostnameRequired`, `host.blockedTarget`, `ssh.userRequired`, `host.badAuthMethod`, `host.badPort`, `host.badCredentialPolicy`, `integration.badName`, `enroll.badFolder`, `host.badExternalId`, `host.badExternalUrl` | The browser's own checks. |
+| 400 | `integration.notRemote` | `PUT …/credential` on an agent host. |
+| 403 | `integration.cannotSet2fa` | `require_2fa: true` on create, or a change of the flag on an SSH/telnet host. |
+| 403 | `host.needs2faNoToken` | The host (or the jump host) is marked *Require 2FA*. |
+| 403 | `authz.denied` | The creator lacks `forward.manage` on the jump host, or `host.edit` on the host. |
+| 409 | `host.externalIdTaken` | Another host has that `external_id`; nothing is created. |
+| 409 | `integration.hostKeyUnpinned` | `PUT …/credential` on an SSH host with no pinned key yet; a person confirms the key in the browser first. |
+| 409 | `integration.hostKeyConflict` | `host_key` differs from the pinned key. |
+| 409 | `integration.changedMeanwhile` | A person changed the host (address, folder, pin, 2FA…) while the request ran; nothing was written. |
+| 429 | `integration.rateLimited` | 120 hosts created by this token in the last hour (counted in memory; a restart resets it). |
+
+Every creation and replacement is in the audit log (type, address, fingerprint, auth method;
+never the secret). A creation also raises the *host enrolled* alert and, when the host has an
+`external_id`, the `host.enrolled` webhook event.
+
+**If this token is stolen:** see [THREAT-MODEL.md](THREAT-MODEL.md) item 6. In short: it can add
+SSH and telnet hosts that point where the thief wants, with a key and password the thief chose,
+in front of the people who have a role on the root folder; and it can overwrite the stored
+credentials of the SSH and telnet hosts under the root. It cannot read any credential, repoint a
+host, pin or change a key on an existing host, clear a host-key alarm, put a password prompt
+(`ask`) on a host, or change a *Require 2FA* host (it can only read one in the list).
 
 ### The `run` request body (`RunIn`)
 
@@ -269,8 +358,11 @@ curl -sS -X POST -H "Authorization: Bearer $WT_TOKEN" -H "Content-Type: applicat
 
 ## What tokens cannot do
 
-Only the four endpoints above accept a token (`authz.perm(…, tokens=…)`); everything else depends
-on the browser session. In particular a token cannot:
+Only the endpoints in the scopes table above accept a token (`authz.perm(…, tokens=…)`);
+everything else depends on the browser session. In particular a token cannot:
+
+- **Read a stored credential.** The `remote` scope writes SSH and telnet credentials; no route
+  ever returns one (`has_credential` only).
 
 - **Read the audit log.** `GET /api/audit` is cookie-only on purpose: its entries hold the full
   text of commands run on the fleet, search queries, and each operator's email and IP. A token
@@ -293,6 +385,14 @@ on the browser session. In particular a token cannot:
 - **Expiry is mandatory**: 1–365 days, fixed at creation. An expired token stops working at once
   (checked on every request) and stays in the list marked **expired** until you revoke it.
   There is no renewal; create a new token.
+- **Expiry warnings.** Once a day the gateway looks for tokens that expire soon. When a token has
+  14 days or less left, and again at 3 days or less, it sends one security alert (email and the
+  in-app bell, to the accounts that can see instance security alerts, Owners included) and, if the
+  integration webhook is configured, one `token.expiring` event. Each warning goes out once (the
+  gateway records which one it sent), and a token created with 3 days or less gets only the 3-day
+  warning. Revoked and already expired tokens get none. Renewal stays manual: a person signs in
+  (password, plus 2FA where required), creates a new token and replaces the old one in the system
+  that uses it. Nothing renews or rotates a token by itself.
 - **Revoke** (the *revoke* link on the row, after a confirm dialog) deletes the token. It is
   checked on every request, so the next call fails.
 - **Deleting an account** also deletes every token that account created, and the server log

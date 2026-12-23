@@ -7,10 +7,12 @@ able to turn them into options or directives, so they are checked when the repor
 (`core` reconcile) and again right before use (`deploy_keys_api._dk_ssh_target`). No imports from
 the gateway: any layer may use it.
 """
+import http.client
 import ipaddress
 import os
 import re
 import socket
+import urllib.request
 
 # Numele unui user Unix raportat de agent, pus într-o destinaţie `ssh` sau într-un `User` din
 # `~/.ssh/config`. Setul POSIX portabil plus punct şi majuscule: conturile din LDAP / AD (`john.doe`,
@@ -231,3 +233,28 @@ def create_checked_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, s
             err = e
     raise err
 
+
+
+# Conexiunile HTTP(S) prin aceeaşi poartă (mutate din email_alerts în 3.13): le folosesc şi webhook-ul
+# de alerte, şi cel de integrare (inthook), iar email_alerts îl cheamă acum pe inthook — clasele stau
+# aici, jos, ca niciunul să nu-l importe pe celălalt doar pentru ele.
+class CheckedHTTP(http.client.HTTPConnection):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = create_checked_connection
+
+
+class CheckedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = create_checked_connection
+
+
+class CheckedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(CheckedHTTP, req)
+
+
+class CheckedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(CheckedHTTPS, req, context=self._context)

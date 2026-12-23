@@ -143,13 +143,63 @@ async def main():
           pc.rstrip().endswith(b"_wt_ps1_b"), repr(pc[-40:]))
 
     transport = httpx.ASGITransport(app=app)
+
+    def shape(r):
+        """Tot ce vede un client: status, corp şi antete (fără `date`, care curge)."""
+        return (r.status_code, r.content, sorted((k, v) for k, v in r.headers.items() if k != "date"))
+
     async with httpx.AsyncClient(transport=transport, base_url="https://t", headers=_ORIGIN) as anon:
-        r = await anon.get("/agent/shell-integration.sh")
-        check("scriptul e public (host-ul îl ia fără cookie de browser)", r.status_code == 200)
-        check("scriptul servit e IDENTIC cu cel de pe disc",
-              hashlib.sha256(r.content).hexdigest() == digest)
+        unknown = shape(await anon.get("/agent/no-such-file-here"))
+        check("o cale necunoscută sub /agent/ răspunde 404", unknown[0] == 404, unknown[:2])
+        # 3.13 (decizie Stefan): nimic neautentificat nu dezvăluie produsul sau versiunea. Fără
+        # credenţial, fiecare descărcare răspunde OCTET CU OCTET ca o cale care nu există.
+        for path, hdr, what in (
+                ("/agent/ptyd.py", {}, "ptyd.py fără token"),
+                ("/agent/ptyd.py", {"Authorization": "Bearer wrong"}, "ptyd.py cu token greşit"),
+                ("/agent/ptyd.py", {"Authorization": "Basic x"}, "ptyd.py cu alt tip de antet"),
+                ("/agent/shell-integration.sh", {}, "shell-integration.sh fără token"),
+                ("/agent/shell-integration.sh", {"Authorization": "Bearer wrong"}, "shell-integration.sh cu token greşit"),
+                ("/agent/shell-integration/" + "A" * 32 + ".sh", {}, "capabilitate necunoscută"),
+                ("/agent/shell-integration/.sh", {}, "capabilitate goală"),
+                ("/agent/python/x86_64-gnu.tar.gz", {}, "python portabil fără token")):
+            got = shape(await anon.get(path, headers=hdr))
+            check("%s = acelaşi răspuns ca o cale necunoscută" % what, got == unknown, (got, unknown))
+        # linkurile de instalare invalide: ca o cale necunoscută (fără `enroll.invalid`, fără
+        # X-Webterm-Error); `/install` e prefix rezervat, deci nici pagina SPA cu 200
+        unknown_install = shape(await anon.get("/install/no/such/path"))
+        check("o cale necunoscută sub /install/ = acelaşi 404 ca sub /agent/", unknown_install == unknown,
+              (unknown_install, unknown))
+        for path in ("/install/" + "B" * 32, "/install/" + "B" * 32 + ".sh",
+                     "/install/group/" + "C" * 32, "/install/group/" + "C" * 32 + ".sh"):
+            got = shape(await anon.get(path))
+            check("%s (token invalid) = acelaşi răspuns ca o cale necunoscută" % path[:16], got == unknown,
+                  (got, unknown))
+        # POST /agent/uninstalled fără token valid = un POST pe o cale necunoscută (405 cu UI-ul
+        # construit, 404 fără), nu 401 „invalid agent token"
+        unknown_post = shape(await anon.post("/agent/no-such-file-here"))
+        for hdr, what in (({}, "fără token"), ({"Authorization": "Bearer wrong"}, "cu token greşit"),
+                          ({"Authorization": "Basic x"}, "cu alt tip de antet")):
+            got = shape(await anon.post("/agent/uninstalled", headers=hdr))
+            check("POST /agent/uninstalled %s = acelaşi răspuns ca un POST necunoscut" % what,
+                  got == unknown_post and got[0] in (404, 405), (got, unknown_post))
         r = await anon.get("/api/shell-integration/command")
         check("comanda de activare cere autentificare", r.status_code == 401)
+
+    # tokenul unui host: cu el, scriptul de instalare primeşte ambele fişiere
+    hid0 = await db.execute("INSERT INTO hosts(name, token_hash, token_encrypted, created) VALUES(?, ?, '', 0)",
+                            "tok-host", security.sha256_hex("host-token-xyz"))
+    async with httpx.AsyncClient(transport=transport, base_url="https://t", headers=_ORIGIN) as anon:
+        auth = {"Authorization": "Bearer host-token-xyz"}
+        r = await anon.get("/agent/shell-integration.sh", headers=auth)
+        check("cu tokenul hostului: scriptul se serveşte", r.status_code == 200)
+        check("scriptul servit e IDENTIC cu cel de pe disc",
+              hashlib.sha256(r.content).hexdigest() == digest)
+        r = await anon.get("/agent/ptyd.py", headers=auth)
+        check("cu tokenul hostului: sursa agentului se serveşte",
+              r.status_code == 200 and "AGENT_VERSION" in r.text, r.status_code)
+        r = await anon.get("/agent/ptyd.py", headers={"authorization": "bearer host-token-xyz"})
+        check("schema Bearer nu depinde de majuscule", r.status_code == 200, r.status_code)
+    await db.execute("DELETE FROM hosts WHERE id=?", hid0)
 
     async with httpx.AsyncClient(transport=transport, base_url="https://t", headers=_ORIGIN) as c:
         r = await c.post("/api/setup", json={"email": "a@b.co", "password": "parolabuna1",
@@ -160,7 +210,42 @@ async def main():
         check("comanda scrie fişierul cu 0600 (se sursează în fiecare shell)", "0o600" in cmd)
         check("comanda e idempotentă (nu dublează linia din rc)",
               "grep -q 'webterm/shell-integration'" in cmd)
+        m = re.search(r"https://wt\.example\.com/agent/shell-integration/([A-Za-z0-9_-]+)\.sh", cmd)
+        check("comanda poartă o capabilitate în cale (nu URL-ul public vechi)",
+              bool(m) and "/agent/shell-integration.sh" not in cmd, cmd[:200])
+        cap = m.group(1) if m else ""
+        check("capabilitatea are cel puţin 128 de biţi", len(cap) >= 22, len(cap))
+        check("în memorie stă doar hash-ul capabilităţii",
+              cap not in api._shellcaps and security.sha256_hex(cap) in api._shellcaps)
+        cap2 = re.search(r"/agent/shell-integration/([A-Za-z0-9_-]+)\.sh",
+                         (await c.get("/api/shell-integration/command")).json()["command"]).group(1)
+        check("fiecare comandă primeşte altă capabilitate", cap2 != cap)
+        # prea multe capabilităţi vii pentru un cont: cea mai veche cedează locul
+        for _ in range(api.SHELLCAP_PER_USER + 3):
+            await c.get("/api/shell-integration/command")
+        uid = (await db.fetchone("SELECT id FROM users WHERE email=?", "a@b.co"))["id"]
+        mine = [v for v in api._shellcaps.values() if v[2] == uid]
+        check("capabilităţi vii per cont plafonate", len(mine) == api.SHELLCAP_PER_USER, len(mine))
+        check("cea mai veche capabilitate a fost scoasă", security.sha256_hex(cap2) not in api._shellcaps)
+        cap, cap2 = [re.search(r"/agent/shell-integration/([A-Za-z0-9_-]+)\.sh",
+                               (await c.get("/api/shell-integration/command")).json()["command"]).group(1)
+                     for _ in range(2)]
 
+    async with httpx.AsyncClient(transport=transport, base_url="https://t", headers=_ORIGIN) as anon:
+        codes = [(await anon.get("/agent/shell-integration/%s.sh" % cap)).status_code
+                 for _ in range(api.SHELLCAP_USES)]
+        check("capabilitatea merge de câteva ori (reîncercări)", codes == [200] * api.SHELLCAP_USES, codes)
+        r = await anon.get("/agent/shell-integration/%s.sh" % cap)
+        check("după %d folosiri: răspunsul unei căi necunoscute" % api.SHELLCAP_USES, shape(r) == unknown,
+              r.status_code)
+        r = await anon.get("/agent/shell-integration/%s" % cap2)
+        check("fără sufixul .sh merge la fel (acelaşi token)", r.status_code == 200, r.status_code)
+        api._shellcaps[security.sha256_hex(cap2)][0] = 1.0          # expirată
+        r = await anon.get("/agent/shell-integration/%s.sh" % cap2)
+        check("capabilitate expirată: răspunsul unei căi necunoscute", shape(r) == unknown, r.status_code)
+
+    async with httpx.AsyncClient(transport=transport, base_url="https://t", headers=_ORIGIN) as c:
+        await c.post("/api/login", json={"email": "a@b.co", "password": "parolabuna1"})
         # ── instalarea automată la înrolarea unui host nou ──
         r = await c.post("/api/hosts", json={"name": "nou"})
         hid = r.json()["id"]
@@ -172,6 +257,8 @@ async def main():
         check("installer-ul se serveşte cu tokenul din one-liner", r.status_code == 200)
         inst = r.text
     check("installer-ul include integrarea de shell", "shell-integration.sh" in inst)
+    check("installer-ul trimite tokenul hostului la shell-integration.sh (antet, nu argv)",
+          "Authorization" in inst and "WT_TOKEN" in inst)
     check("installer-ul foloseşte ACELAŞI digest (fără drift)", digest in inst)
     check("installer-ul se poate refuza explicit",
           "WEBTERM_NO_SHELL_INTEGRATION" in inst)

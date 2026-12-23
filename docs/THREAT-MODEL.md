@@ -94,6 +94,11 @@ a reason):
   setup token.
 - **Install links** (`/install/…`) — the enroll token *is* the credential: 24 h, single-use
   (group tokens: opt-in, capped, revocable, audited + alerted).
+- **Agent downloads** (`/agent/ptyd.py`, `/agent/shell-integration.sh`, `/agent/python/…`) — since
+  3.13 only with the host's agent token (`Authorization: Bearer`, which the install script
+  carries); the shell-integration command typed in a session carries a random path capability
+  instead (in memory, hashed, 10 minutes, 5 uses). Without a credential each answers exactly like a
+  path that does not exist, so an anonymous visitor cannot tell the product or its version from them.
 - **Live share links** (`#/shared/<token>`, `/api/shared/…`, `/ws/shared/…`) — 256-bit token,
   stored hashed, expiry ≤ 24 h, revocable; die on logout and password change; refused while
   the 2FA idle-lock holds, and locked with the owner's terminal when its 60-minute step-up cap
@@ -296,6 +301,28 @@ See [design/ARCHITECTURE.md](design/ARCHITECTURE.md) for the agent's resilience
    a host to a name the map uses can make that entry ambiguous (skipped) or attach it to its own
    host at the next restart, the same as a person with `host.edit` can. It never exceeds what its creator holds on the host. Keep hosts that matter
    out of the root folder or mark them *Require 2FA*.
+   **The `remote` scope** (3.13; same integration and root folder, never with `read`/`run`)
+   **writes credentials**: it opens `POST /api/integration/hosts` (create an SSH or telnet host)
+   and `PUT /api/integration/hosts/{id}/credential`. What a stolen one allows, only under the root
+   folder: creating SSH/telnet hosts that point wherever the thief wants, with a host key and a
+   password the thief chose (at most 120 an hour; each one audited and alerted), which is the
+   same **rogue host** risk as `enroll`, except that no machine has to run the agent; and
+   overwriting the stored credential of an SSH or telnet host under the root (people then fail to
+   sign in, or sign in to that same pinned server with the thief's account). Credentials are
+   encrypted at rest like those typed in the browser and **write-only**: no route returns them,
+   the audit log records only the method and the host-key fingerprint. What it does not allow:
+   reading a credential, changing where a host points (address, port, type, jump host: INV-01),
+   changing or removing a pinned host key (a different key is refused; the dial still stops
+   before authenticating on a mismatch and raises the host-key alarm for a person, INV-03),
+   pinning a key on an existing host or clearing its host-key alarm (an SSH host without a pin,
+   such as one a person added, is refused until a person confirms its key), setting
+   `credential_policy: ask` (a password prompt on a target the thief chose), TOFU
+   for any host it created (the expected key is required and pinned at creation), creating,
+   flagging or touching a *Require 2FA* host or using one as a jump host (INV-04, INV-06), or a
+   jump target through anything but an agent host under the same root on which its creator holds
+   `forward.manage`. Residual risk: a person who opens a terminal on a rogue host and types a
+   secret there gives it to the thief; the mitigations are the same as for `enroll` (a root
+   folder kept apart from the folders people work in, the alert, the audit log, revocation).
 
    **The integration webhook secret** only signs outgoing
    events: with it someone can forge events to the receiver, not act on EverShell. There is no
@@ -415,8 +442,13 @@ its own, each with its schedule and its off switch:
   volume (so later hosts reuse it). Triggered by an install you initiate, not scheduled.
 - **Integration webhook** — **opt-in only**: with `WEBTERM_INTEGRATION_WEBHOOK_URL` and its
   secret set, a signed POST to that URL when a host that has an `external_id` is enrolled, comes
-  online, goes offline or is retired. It carries the host's id, external id, name and folder,
-  nothing else, and nothing about hosts without an `external_id`. Unset → never.
+  online, goes offline, is retired or refuses an agent update (host id, external id, name and
+  folder, plus agent versions and a fixed refusal code), and nothing about hosts without an
+  `external_id`. It also sends the security signals already alerted on (`security.*`: host key
+  changed, lockouts, new logins, account/role changes, automation tokens, launch links) and
+  `token.expiring` (token id, name, scopes, expiry), with the
+  account id and email and the client IP where the alert shows it; never a secret, token value,
+  hash, session id or raw User-Agent. Unset → never.
 - **Heartbeat (dead-man switch)** — **opt-in only**: with `WEBTERM_HEARTBEAT_URL` set, a periodic
   GET to that URL while the gateway is healthy, so an external monitor notices if it goes silent.
   Unset → never.

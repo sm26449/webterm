@@ -1481,6 +1481,27 @@ async def regex_search_budget(pattern: str, texts, flags: int = 0,
     return None
 
 
+# Politica de parolă, mutată din api.py `[errors]` (3.13) ca bootstrap-ul din mediu (bootstrap.py)
+# să aplice EXACT aceeaşi regulă ca pagina de setup — un modul de jos nu are voie să importe api.py.
+# Parola avea doar prag INFERIOR. Nimic nu oprea un body de câţiva MB să ajungă la argon2 —
+# şi la fiecare încercare de login, unde e gratuit de repetat. Impactul e mic (intrarea e
+# pre-hashuită, login-ul e plafonat), dar un plafon costă un `if`. Generos intenţionat: nu vrem
+# să tăiem passphrase-uri lungi, doar body-uri care nu sunt parole.
+PASSWORD_MIN = 8
+PASSWORD_MAX = 1024
+
+
+def check_password_policy(pw: str, what: str = "password") -> None:
+    if len(pw) < PASSWORD_MIN:
+        raise ApiError(400, "account.passwordTooShort",
+                       "the %s must be at least %d characters" % (what, PASSWORD_MIN),
+                       vars={"min": PASSWORD_MIN})
+    if len(pw) > PASSWORD_MAX:
+        raise ApiError(400, "account.passwordTooLong",
+                       "the %s must be at most %d characters" % (what, PASSWORD_MAX),
+                       vars={"max": PASSWORD_MAX})
+
+
 def valid_email(addr: str) -> bool:
     """Forma minimă a unei adrese pe care chiar putem trimite ceva (G-34): exact un `@`, parte
     locală şi domeniu nevide, domeniul cu cel puţin un punct şi fără puncte la capete/dublate,

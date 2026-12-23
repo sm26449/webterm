@@ -616,6 +616,8 @@ CREATE TABLE IF NOT EXISTS launch_jti (
     jti TEXT PRIMARY KEY,
     exp REAL NOT NULL
 );
+-- janitorul şterge `WHERE exp < ?` la fiecare trecere: fără index, scanare completă
+CREATE INDEX IF NOT EXISTS launch_jti_exp ON launch_jti(exp);
 -- Identitatea externă (iss + sub) legată O DATĂ, de mână, de un cont (D2 (b)): fără rând aici,
 -- o lansare nu deschide niciun cont. Ştergerea contului le şterge explicit (api.py, fără FK activ).
 CREATE TABLE IF NOT EXISTS launch_links (
@@ -870,6 +872,9 @@ MIGRATIONS = [
     "ALTER TABLE enroll_groups ADD COLUMN external_id TEXT",
     # numele hostului, ales de sistemul extern la emiterea unui token cu o singură utilizare
     "ALTER TABLE enroll_groups ADD COLUMN host_name TEXT",
+    # 3.13 (tokenexpiry.py): pragul de expirare deja anunţat pentru un token de automatizare —
+    # 0 = niciunul, 14 = avertizat la 14 zile, 3 = avertizat la 3 zile; fiecare prag pleacă o dată
+    "ALTER TABLE api_tokens ADD COLUMN expiry_warned INTEGER DEFAULT 0",
 ]
 
 # tabele adăugate ulterior (executeScript de mai sus le creează pe DB-uri noi;
@@ -1466,6 +1471,48 @@ async def execute_returning_all(sql: str, *args) -> list:
     async def step():
         return list(await _conn.execute_fetchall(sql, args))
     return await _write(step)          # ca la `execute`: nicio tranzacţie lăsată deschisă
+
+
+class NoChange(Exception):
+    """`execute_atomic`: a statement listed in `require` changed no row; nothing was written."""
+
+    def __init__(self, index: int):
+        super().__init__("statement %d changed nothing; the transaction was rolled back" % index)
+        self.index = index
+
+
+def _atomic_sync(statements, require) -> list:
+    con = sqlite3.connect(str(config.DB_PATH), isolation_level=None, timeout=5.0)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            counts = []
+            for i, (sql, args) in enumerate(statements):
+                n = con.execute(sql, tuple(args)).rowcount
+                if i in require and (n or 0) < 1:
+                    raise NoChange(i)
+                counts.append(n)
+            con.execute("COMMIT")
+            return counts
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
+    finally:
+        con.close()
+
+
+async def execute_atomic(statements, require=()) -> list:
+    """Several writes as ONE transaction (all or nothing): every (sql, args) of `statements` in a
+    BEGIN IMMEDIATE … COMMIT on a short-lived connection of its own. Each index in `require` must
+    change at least one row, else everything rolls back and `NoChange(index)` is raised.
+    Returns the row counts. For the rare gateway write whose parts must never exist apart (the first
+    account and its Owner binding)."""
+    # De ce o conexiune proprie: cea PARTAJATĂ nu poate ţine o tranzacţie peste mai multe await-uri
+    # (instrucţiunile altor corutine ar intra în ea, iar commit-ul lor ar comite jumătatea noastră;
+    # vezi `transaction`). Modelul e cel din erasure.py / mqtthold.py. busy timeout 5 s, ca `connect`.
+    for _, args in statements:
+        _check_ints(args)
+    return await asyncio.to_thread(_atomic_sync, list(statements), frozenset(require))
 
 
 # 3.6 (roluri): id-ul unui cont e cheia de proprietate pentru audit (`actor_id`), sesiuni,

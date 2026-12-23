@@ -29,6 +29,7 @@ The rules are ordered from "a mistake leaks a secret or grants access" to "a mis
 | [INV-14](#inv-14) | A protected volume never opens without its own key, and never falls back to the old one (3.8) |
 | [INV-15](#inv-15) | The published snapshot is current truth from this instance only (3.9) |
 | [INV-16](#inv-16) | A signed launch signs in only to an account linked to it by hand, never an Owner, and asks the account's own second factor |
+| [INV-17](#inv-17) | A folder binding never covers subfolders; only an explicit *subtree* binding does |
 
 ---
 
@@ -84,13 +85,23 @@ including SQL, and checks that backend and frontend lists match).
 - Switching a host from key to password drops a pin that was learnt by TOFU.
 - Certificate host keys are pinned as their plain key.
 - The backup SFTP probe pins only keys that it actually saw.
+- An SSH host created by an automation token (scope `remote`, 3.13) has **no** TOFU at all: the
+  request carries the expected host key, pinned at creation. That is the only pin a token ever
+  sets. With `hosts` + `remote` a token also reaches SSH hosts a *person* created, so replacing a
+  credential never pins a key and never clears a host-key alarm: an SSH host without a pin is
+  refused (`409 integration.hostKeyUnpinned`; a person confirms the key in the browser first), a
+  `host_key` sent must equal the pin (`409 integration.hostKeyConflict`), and a switch from key to
+  password must send it. A token never sets `credential_policy: ask` either: a prompt where people
+  type their password, on an address and pin a stolen token chose, is the phishing shape.
 
 **The misconception.** "TOFU is fine for SSH." It is not when the next thing sent is a password:
 whoever answers first receives it.
 
 **Enforced in**: `core.py` `[ssh]`: `_needs_first_contact`, `_hostkey_first_contact`,
-`peek_host_key`; `hosts_api.py` `[ssh]` `host_hostkey_accept`; `cloudbackup.py` `_PROBED`.
-**Tests**: `hostkey_alarm`, `host_test_connection`, `cloud_direct`, `ssh_jump`.
+`peek_host_key`; `hosts_api.py` `[ssh]` `host_hostkey_accept`, `[hosts]`
+`integration_create_remote_host`, `integration_set_credential`; `hostmodel.py` `norm_host_key`;
+`cloudbackup.py` `_PROBED`.
+**Tests**: `hostkey_alarm`, `host_test_connection`, `cloud_direct`, `ssh_jump`, `integration_remote_hosts`.
 
 <a id="inv-04"></a>
 ## INV-04: step-up is per user and host, short, and capped
@@ -188,11 +199,17 @@ same review.
   no oracle.
 - List routes filter. They never deny.
 - Forward tickets are re-checked against the issuer's **current** grants on every request.
-- Automation tokens never reach a `require_2fa` host and never exceed their creator.
+- Automation tokens never act on a `require_2fa` host and never exceed their creator. A token
+  may **read** such a host in its list (agent or SSH/telnet, with its online state), and nothing
+  more: it never creates one, changes, re-credentials or retires one, never sets or clears the
+  flag on an SSH/telnet host, and never pivots through one: a credential write re-checks the jump
+  host and refuses it once it has become *Require 2FA*, crown-jewel or left the token's root.
 
-**Enforced in**: `authz.py` (`perm`, `declared`, `not_found`); `forward_api.py` `_forward_authz_ok`.
+**Enforced in**: `authz.py` (`perm`, `declared`, `not_found`); `forward_api.py` `_forward_authz_ok`;
+`hosts_api.py` `[hosts]` `_refuse_2fa_host`, `integration_update_host`,
+`integration_create_remote_host`, `integration_set_credential`, `_integration_via`.
 **Tests**: `route_auth` (also checks Appendix A of `ROLES-AND-SSH.md`), `rbac_filter`,
-`rbac_escalation`, `rbac_crown`.
+`rbac_escalation`, `rbac_crown`, `integration_hosts`, `integration_remote_hosts`.
 
 <a id="inv-07"></a>
 ## INV-07: there is always an Owner who can sign in without SSO
@@ -633,3 +650,28 @@ phase 3 the event payloads and the queue).
 `new_link_nonce`, `take_link_nonce`, `new_factor_ticket`; `launch_api.py` `_account_ok`,
 `_other_account`, `_finish_link`, `launch_signin`, `launch_verify`, `launch_link_start`.
 **Tests**: `signed_launch`.
+
+<a id="inv-17"></a>
+## INV-17: a folder binding never covers subfolders; only an explicit subtree binding does
+
+**Rule** (3.13, folders as a tree). Folder names may nest with `/` (`kolokat/project-x/nodes`), and
+the sidebar shows them as a tree, but access follows the scope kind, never the display:
+- A `folder X` binding (role, SSO mapping or token scope) covers hosts whose folder is **exactly**
+  `X`. It never covers `X/Y`. Bindings made before 3.13 kept that meaning, and an upgrade must not
+  widen them silently.
+- Only a `subtree X` binding covers `X` and every folder under it, compared **segment-wise**: `X/Y`
+  is under `X`, `XY` is not. It also covers subfolders created later.
+- A `subtree` value must be canonical (no empty part, no leading/trailing `/`, no `.`/`..`, no
+  control characters, at most 120 characters); a non-canonical value read from the database covers
+  nothing. The host's folder is compared as stored, so an odd legacy name (`/X/Y`) can only fail to
+  match, never match more.
+- **Granting** (no escalation, also for SSO group mappings and token roles): you may grant over
+  `subtree X` only if you hold the role's permissions at `all` or through a `subtree` binding on `X`
+  or an ancestor of `X`. A `folder X` binding is not enough, because the grant would also reach
+  subfolders you do not hold. Holding `subtree X` lets you grant `folder X/Y` and `subtree X/Y`.
+- The root folder of an integration token uses the same helper, so "under the root" means the same
+  thing everywhere.
+
+**Enforced in**: `authz.folder_in_subtree`, `authz.Binding.matches`, `authz.normalize_scope`,
+`authz._scope_perms`, `hostmodel.norm_folder`, `hosts_api._integration_reachable`.
+**Tests**: `folder_tree`.

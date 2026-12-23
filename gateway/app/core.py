@@ -3383,6 +3383,12 @@ def _agent_text(v, limit: int = 200) -> str:
     return _CTRL_RE.sub("", _ANSI_CSI_RE.sub("", v))[:limit].strip()
 
 
+def _refusal_code(code: str) -> str:
+    """Codul de refuz pentru sistemul extern (webhook `agent.update_failed`): doar din lista albă;
+    un cod ales de un agent compromis devine `unknown`, nu text liber în payload."""
+    return code if code in _REFUSAL_HINTS else "unknown"
+
+
 def _refusal_hint(code: str) -> str:
     """Traduce codul de refuz în ce trebuie să facă omul — un cod fără remediu e zgomot.
     Doar coduri din lista albă; orice altceva primeşte sfatul generic."""
@@ -3418,6 +3424,7 @@ async def maybe_upgrade_agent(conn: AgentConnection) -> None:
                       conn.host_id)
             await record_agent_event(conn.host_id, "update_refused", reason="gateway_badversion",
                                      detail=_refusal_hint("gateway_badversion"))
+            await inthook.agent_update_failed(conn.host_id, conn.agent_version, None, "gateway_badversion")
         return
     if conn.agent_version >= expected["version"]:
         # agentul e la zi → orice motiv de blocare vechi e caduc; altfel rămâne lipicios în DB
@@ -3447,6 +3454,8 @@ async def maybe_upgrade_agent(conn: AgentConnection) -> None:
                 "the image has no agent/ptyd.py.sig — the gateway refuses (correctly) to push "
                 "unsigned code; use an official image or sign it with scripts/sign-agent.py",
                 host_name=await _update_host_name(conn.host_id))
+            await inthook.agent_update_failed(conn.host_id, conn.agent_version, expected["version"],
+                                              "signature_missing")
         return
     content_b64, sig_b64 = payload
     log.info("host %s: agent v%s < v%s, pushing signed update",
@@ -3467,6 +3476,8 @@ async def maybe_upgrade_agent(conn: AgentConnection) -> None:
             await record_agent_event(conn.host_id, "update_refused", reason=code, detail=hint)
             email_alerts.notify_update_refused(conn.host_id, code, hint,
                                                host_name=await _update_host_name(conn.host_id))
+            await inthook.agent_update_failed(conn.host_id, conn.agent_version, expected["version"],
+                                              _refusal_code(code))
             return
         # NECONDIŢIONAT, nu gardat de dict-ul din memorie: orice upgrade reporneşte
         # gateway-ul, deci dict-ul e garantat gol exact când fix-ul ajunge la agent. Gardat,
@@ -3520,6 +3531,8 @@ async def force_update_agent(host_id: int) -> dict:
         update_blocked[host_id] = code
         await db.execute("UPDATE hosts SET update_blocked=? WHERE id=?", code, host_id)
         await record_agent_event(host_id, "update_refused", reason=code, detail=hint)
+        await inthook.agent_update_failed(host_id, conn.agent_version, expected["version"],
+                                          _refusal_code(code))
         raise RuntimeError("the agent refused the update (%s)%s" % (code, " — " + hint if hint else ""))
     deferred = bool(resp.get("deferred"))
     if not deferred:

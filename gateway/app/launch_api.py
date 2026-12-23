@@ -276,10 +276,16 @@ async def launch_verify(request: Request, response: Response):
             launch.drop_factor_ticket(body.ticket)
             raise
         cur = await security.user_for_token(request.cookies.get(security.COOKIE_NAME))
-        _other_account(request, cur, user)
+        # Biletul e de unică folosinţă şi pe refuzuri (review Codex D3), nu doar la succes.
+        try:
+            _other_account(request, cur, user)
+        except ApiError:
+            launch.drop_factor_ticket(body.ticket)
+            raise
         claims = {"iss": e["iss"], "sub": e["sub"], "host": e["host"]}
         if e["mode"] == "continue":
             if not body.proceed:
+                launch.drop_factor_ticket(body.ticket)
                 raise _invalid()
         elif body.credential is not None:
             await security.apply_global_tarpit(retry)

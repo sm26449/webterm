@@ -1,6 +1,77 @@
 {
  "components": {
   "schemas": {
+   "AgentUpdateFailedEvent": {
+    "description": "An agent update was refused, by the agent or by the gateway before pushing it. Sent once per host and target version (a host that keeps reconnecting does not repeat it; a gateway restart may send it once more). Only for hosts with an external_id.",
+    "properties": {
+     "from_version": {
+      "description": "The agent version on the host.",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "host": {
+      "properties": {
+       "external_id": {
+        "type": "string"
+       },
+       "folder": {
+        "type": "string"
+       },
+       "id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
+     "id": {
+      "type": "string"
+     },
+     "reason": {
+      "description": "A fixed code; anything the agent reports outside the list is `unknown`.",
+      "enum": [
+       "gateway_badversion",
+       "signature_missing",
+       "update_badcode",
+       "update_badversion",
+       "update_downgrade",
+       "update_unsigned",
+       "unknown"
+      ],
+      "type": "string"
+     },
+     "to_version": {
+      "description": "The version the gateway serves; null when it cannot be read.",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "ts": {
+      "type": "integer"
+     },
+     "type": {
+      "enum": [
+       "agent.update_failed"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "type",
+     "ts",
+     "host",
+     "from_version",
+     "to_version",
+     "reason"
+    ],
+    "type": "object"
+   },
    "EnrollToken": {
     "properties": {
      "created": {
@@ -162,6 +233,40 @@
        "null"
       ]
      },
+     "auth_method": {
+      "description": "SSH/telnet only.",
+      "enum": [
+       "password",
+       "key",
+       null
+      ],
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "connection_type": {
+      "enum": [
+       "agent",
+       "ssh",
+       "ssh-jump",
+       "telnet",
+       "telnet-jump"
+      ],
+      "type": "string"
+     },
+     "credential_policy": {
+      "description": "SSH/telnet only.",
+      "enum": [
+       "stored",
+       "ask",
+       null
+      ],
+      "type": [
+       "string",
+       "null"
+      ]
+     },
      "external_id": {
       "type": [
        "string",
@@ -178,7 +283,23 @@
       "description": "Full folder name, root included.",
       "type": "string"
      },
+     "has_credential": {
+      "description": "SSH/telnet only. A credential is stored; it is never returned.",
+      "type": "boolean"
+     },
+     "host_key_alarm": {
+      "description": "SSH only: the server presented another key; a person must review it.",
+      "type": "boolean"
+     },
+     "host_key_fingerprint": {
+      "description": "SSH only: `SHA256:…` of the pinned host key.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
      "hostname": {
+      "description": "Agent: as reported. SSH/telnet: the target.",
       "type": [
        "string",
        "null"
@@ -207,11 +328,29 @@
      "require_2fa": {
       "type": "boolean"
      },
+     "ssh_port": {
+      "description": "SSH/telnet only.",
+      "type": "integer"
+     },
+     "ssh_username": {
+      "description": "SSH/telnet only (telnet: the login).",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
      "tags": {
       "items": {
        "type": "string"
       },
       "type": "array"
+     },
+     "via_host_id": {
+      "description": "Jump types only: the agent host the TCP leaves from.",
+      "type": [
+       "integer",
+       "null"
+      ]
      }
     },
     "type": "object"
@@ -258,6 +397,124 @@
      "type",
      "ts",
      "host"
+    ],
+    "type": "object"
+   },
+   "IntegrationCredentialIn": {
+    "properties": {
+     "auth_method": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Auth Method"
+     },
+     "credential": {
+      "default": "",
+      "title": "Credential",
+      "type": "string"
+     },
+     "credential_policy": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Credential Policy"
+     },
+     "host_key": {
+      "default": "",
+      "title": "Host Key",
+      "type": "string"
+     },
+     "passphrase": {
+      "default": "",
+      "title": "Passphrase",
+      "type": "string"
+     }
+    },
+    "title": "IntegrationCredentialIn",
+    "type": "object"
+   },
+   "IntegrationHealth": {
+    "properties": {
+     "agents_online": {
+      "description": "Agent hosts under the token's root that are connected now. `null` for a token without the `hosts` scope.",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "agents_total": {
+      "description": "Agent hosts under the token's root that the token's creator sees. `null` for a token without the `hosts` scope.",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "db": {
+      "description": "The database answered (else 503).",
+      "enum": [
+       "ok"
+      ],
+      "type": "string"
+     },
+     "started_at": {
+      "description": "Unix seconds when the gateway process started.",
+      "type": "number"
+     },
+     "token": {
+      "description": "The calling token only; renewal is manual (Settings).",
+      "properties": {
+       "days_left": {
+        "description": "Whole days until expiry (0 on the last day), or null.",
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "expires_at": {
+        "description": "RFC 3339 UTC, or null if the token has no expiry.",
+        "format": "date-time",
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "type": "object"
+     },
+     "version": {
+      "description": "The gateway version, e.g. `3.13.0`.",
+      "type": "string"
+     },
+     "webhook": {
+      "properties": {
+       "configured": {
+        "description": "WEBTERM_INTEGRATION_WEBHOOK_URL and its secret are set.",
+        "type": "boolean"
+       },
+       "queue": {
+        "description": "Events waiting for delivery (in memory).",
+        "type": "integer"
+       }
+      },
+      "type": "object"
+     }
+    },
+    "required": [
+     "version",
+     "db",
+     "webhook",
+     "token",
+     "started_at"
     ],
     "type": "object"
    },
@@ -342,6 +599,103 @@
      }
     },
     "title": "IntegrationHostPatch",
+    "type": "object"
+   },
+   "IntegrationRemoteHostIn": {
+    "properties": {
+     "auth_method": {
+      "default": "password",
+      "title": "Auth Method",
+      "type": "string"
+     },
+     "connection_type": {
+      "default": "",
+      "title": "Connection Type",
+      "type": "string"
+     },
+     "credential": {
+      "default": "",
+      "title": "Credential",
+      "type": "string"
+     },
+     "credential_policy": {
+      "default": "stored",
+      "title": "Credential Policy",
+      "type": "string"
+     },
+     "external_id": {
+      "default": "",
+      "title": "External Id",
+      "type": "string"
+     },
+     "external_url": {
+      "default": "",
+      "title": "External Url",
+      "type": "string"
+     },
+     "folder": {
+      "default": "",
+      "title": "Folder",
+      "type": "string"
+     },
+     "host_key": {
+      "default": "",
+      "title": "Host Key",
+      "type": "string"
+     },
+     "hostname": {
+      "default": "",
+      "title": "Hostname",
+      "type": "string"
+     },
+     "name": {
+      "default": "",
+      "title": "Name",
+      "type": "string"
+     },
+     "note": {
+      "default": "",
+      "title": "Note",
+      "type": "string"
+     },
+     "passphrase": {
+      "default": "",
+      "title": "Passphrase",
+      "type": "string"
+     },
+     "require_2fa": {
+      "default": false,
+      "title": "Require 2Fa",
+      "type": "boolean"
+     },
+     "ssh_port": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Ssh Port"
+     },
+     "ssh_username": {
+      "default": "",
+      "title": "Ssh Username",
+      "type": "string"
+     },
+     "tags": {
+      "default": "",
+      "title": "Tags",
+      "type": "string"
+     },
+     "via_host_id": {
+      "default": 0,
+      "title": "Via Host Id",
+      "type": "integer"
+     }
+    },
+    "title": "IntegrationRemoteHostIn",
     "type": "object"
    },
    "LaunchAssertion": {
@@ -491,6 +845,184 @@
     },
     "type": "object"
    },
+   "SecurityEvent": {
+    "description": "A security signal that EverShell already alerts on (email / in-app), as typed fields only: never a password, token value, hash, session id or raw User-Agent. `user` is the account the event is about (`token_*`: the account that acted). `ip` is the client address, present where the alert shows it. `security.host_key_changed` is sent only for hosts with an external_id; the others concern the whole instance.",
+    "properties": {
+     "browser": {
+      "description": "new_login: browser family, classified.",
+      "type": "string"
+     },
+     "change": {
+      "description": "account_changed / role_changed: what changed.",
+      "enum": [
+       "password_changed",
+       "email_changed",
+       "password_email_changed",
+       "totp_enabled",
+       "totp_disabled",
+       "passkey_added",
+       "passkey_deleted",
+       "local_password_removed",
+       "access_changed",
+       "access_expired",
+       "role_changed_you",
+       "sso_access_changed"
+      ],
+      "type": "string"
+     },
+     "fails": {
+      "description": "login_lockout (scope ip): failed attempts.",
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "fingerprint": {
+      "description": "host_key_changed: the SSH key offered (SHA256:…).",
+      "type": "string"
+     },
+     "host": {
+      "properties": {
+       "external_id": {
+        "type": "string"
+       },
+       "folder": {
+        "type": "string"
+       },
+       "id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
+     "id": {
+      "type": "string"
+     },
+     "ip": {
+      "type": "string"
+     },
+     "os": {
+      "description": "new_login: OS family, classified.",
+      "type": "string"
+     },
+     "scope": {
+      "description": "login_lockout: an IP was blocked, or an account's sign-in was locked.",
+      "enum": [
+       "ip",
+       "account"
+      ],
+      "type": "string"
+     },
+     "token": {
+      "description": "token_created / token_revoked: never the value.",
+      "properties": {
+       "id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       },
+       "scopes": {
+        "description": "token_created only.",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       }
+      },
+      "type": "object"
+     },
+     "ts": {
+      "type": "integer"
+     },
+     "type": {
+      "enum": [
+       "security.host_key_changed",
+       "security.login_lockout",
+       "security.new_login",
+       "security.account_changed",
+       "security.role_changed",
+       "security.token_created",
+       "security.token_revoked",
+       "security.launch_linked",
+       "security.launch_unlinked"
+      ],
+      "type": "string"
+     },
+     "user": {
+      "properties": {
+       "email": {
+        "description": "The sign-in name.",
+        "type": "string"
+       },
+       "id": {
+        "type": "integer"
+       }
+      },
+      "type": "object"
+     }
+    },
+    "required": [
+     "id",
+     "type",
+     "ts"
+    ],
+    "type": "object"
+   },
+   "TokenExpiringEvent": {
+    "description": "An automation token expires soon: sent once at 14 days or less, once more at 3 days or less (checked daily). Never the token value or its hash. Renewal is manual.",
+    "properties": {
+     "days_left": {
+      "description": "Whole days left, rounded up (at least 1).",
+      "type": "integer"
+     },
+     "expires_at": {
+      "description": "Unix seconds.",
+      "type": "integer"
+     },
+     "id": {
+      "type": "string"
+     },
+     "token": {
+      "properties": {
+       "id": {
+        "type": "integer"
+       },
+       "name": {
+        "type": "string"
+       },
+       "scopes": {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       }
+      },
+      "type": "object"
+     },
+     "ts": {
+      "type": "integer"
+     },
+     "type": {
+      "enum": [
+       "token.expiring"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "type",
+     "ts",
+     "token",
+     "expires_at",
+     "days_left"
+    ],
+    "type": "object"
+   },
    "ValidationError": {
     "properties": {
      "ctx": {
@@ -534,7 +1066,7 @@
   },
   "securitySchemes": {
    "automationToken": {
-    "description": "An automation token (`wt_…`) created in Settings → Access & automation with the `enroll` and/or `hosts` scope and a root folder.",
+    "description": "An automation token (`wt_…`) created in Settings → Access & automation with the `enroll`, `hosts` and/or `remote` scope and a root folder.",
     "scheme": "bearer",
     "type": "http"
    }
@@ -543,7 +1075,7 @@
  "info": {
   "description": "What an external control plane needs: enroll new machines, keep the hosts under a root folder in step, retire them, and receive host events. Every call carries an automation token (`Authorization: Bearer wt_…`) with the scope named on the operation; the token works only in the root folder fixed on it. Errors are `{detail, code, vars}`; branch on `code`. The signed launch (`POST /api/launch`, schema `LaunchAssertion`) is the exception: the browser calls it, with no token. Full prose: docs/INTEGRATION-KOLOKAT.md and docs/AUTOMATION-TOKENS.md.",
   "title": "EverShell integration API",
-  "version": "3.12.2"
+  "version": "3.13.0"
  },
  "openapi": "3.1.0",
  "paths": {
@@ -746,6 +1278,60 @@
     "summary": "Revoke an enrollment token (idempotent)"
    }
   },
+  "/api/integration/health": {
+   "get": {
+    "description": "Scope: `hosts` or `enroll`.",
+    "operationId": "get_integration_health",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/IntegrationHealth"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     },
+     "503": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`gateway.dbUnavailable`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "Readiness and version probe for the orchestrator"
+   }
+  },
   "/api/integration/hosts": {
    "get": {
     "description": "Scope: `hosts`.",
@@ -808,7 +1394,89 @@
       "automationToken": []
      }
     ],
-    "summary": "List the agent hosts under the token's root folder"
+    "summary": "List the hosts under the token's root folder (agent hosts; SSH/telnet too when the token also has `remote`)"
+   },
+   "post": {
+    "description": "Scope: `remote`.",
+    "operationId": "post_integration_hosts",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/IntegrationRemoteHostIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Host"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`integration.remoteType`, `integration.badName`, `enroll.badFolder`, `host.badExternalId`, `host.badExternalUrl`, `integration.hostKeyRequired`, `integration.badHostKey`, `integration.hostKeyNotSsh`, `integration.badVia`, `host.hostnameRequired`, `host.blockedTarget`, `ssh.userRequired`, `host.badAuthMethod`, `host.badPort`, `host.badCredentialPolicy`, `integration.badCredentialPolicy`, `integration.telnetNoKey`, `integration.credentialTooLong`, `integration.credentialRequired`, `integration.badKey`, `sshjump.needsAgent`"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`integration.cannotSet2fa`, `host.needs2faNoToken` (jump through a Require 2FA host), `authz.denied` (the creator lacks `forward.manage` on the jump host), `token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.externalIdTaken`"
+     },
+     "429": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`integration.rateLimited`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "Create an SSH or telnet host under the root folder (SSH: `host_key` is required and pinned; the credential is write-only)"
    }
   },
   "/api/integration/hosts/{host_id}": {
@@ -1023,7 +1691,7 @@
         }
        }
       },
-      "description": "`host.needs2faNoToken`, `integration.cannotClear2fa`, `authz.denied`, `token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+      "description": "`host.needs2faNoToken`, `integration.cannotClear2fa`, `integration.cannotSet2fa`, `authz.denied`, `token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
      },
      "404": {
       "content": {
@@ -1052,6 +1720,113 @@
      }
     ],
     "summary": "Change a host; only the fields sent are written"
+   }
+  },
+  "/api/integration/hosts/{host_id}/credential": {
+   "put": {
+    "description": "Scope: `remote`.",
+    "operationId": "put_integration_hosts_host_id_credential",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "host_id",
+      "required": true,
+      "schema": {
+       "title": "Host Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/IntegrationCredentialIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/Host"
+          },
+          {
+           "properties": {
+            "changed": {
+             "type": "boolean"
+            }
+           },
+           "type": "object"
+          }
+         ]
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`integration.notRemote`, `host.badAuthMethod`, `host.badCredentialPolicy`, `integration.badCredentialPolicy`, `integration.telnetNoKey`, `integration.credentialTooLong`, `integration.credentialRequired`, `integration.badKey`, `integration.hostKeyRequired`, `integration.badHostKey`, `integration.hostKeyNotSsh`, `integration.badVia` (the jump host is no longer usable by the token)"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.needs2faNoToken`, `authz.denied`, `token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.missing`"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`integration.hostKeyUnpinned`, `integration.hostKeyConflict`, `integration.changedMeanwhile`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "Replace the credential of an SSH or telnet host (write-only; never pins a host key: an SSH host must already have one, confirmed by a person)"
    }
   },
   "/api/launch": {
@@ -1170,7 +1945,7 @@
   },
   "/install/group/{group_token}": {
    "get": {
-    "description": "No token header: the enrollment token is in the path (append `.sh`). Run on the machine, as the OS user the agent should run as.",
+    "description": "No token header: the enrollment token is in the path (append `.sh`). Run on the machine, as the OS user the agent should run as.\n\nFor automation: `curl -fsS <url> | sudo sh -s -- --json` never asks anything and prints exactly one JSON object on stdout (`ok`, `exit_code`, `error`, `message`, `user`, `home`, `agent_version`, `steps`, `changed`); no JSON means the script did not run (truncated download). Options: `--user NAME`, `--current-user`, `--no-tmux`, `--portable-python`, `--gateway-ca FILE` (verify the gateway's TLS with this CA; the agent pins the key it saw), `--gateway-fingerprint HEX` (SHA-256 of the gateway's public key, SPKI). Exit codes: 0 ok, 1 other error, 2 usage, 3 unsupported system or missing tool, 4 download / TLS / checksum failed, 5 host token refused, 6 permission or user problem, 7 agent installed but not started, 8 cancelled, 130/143 interrupted.",
     "operationId": "install_group",
     "parameters": [
      {
@@ -1226,11 +2001,16 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/Error"
+         "properties": {
+          "detail": {
+           "type": "string"
+          }
+         },
+         "type": "object"
         }
        }
       },
-      "description": "`enroll.invalid`: unknown, expired, revoked or used up"
+      "description": "Unknown, expired, revoked or used up: the same answer as a path that does not exist (`{\"detail\": \"Not Found\"}`, no `code`, no `X-Webterm-Error`), so an invalid link reveals nothing"
      },
      "409": {
       "content": {
@@ -1255,9 +2035,64 @@
   }
  ],
  "webhooks": {
+  "agentUpdateFailed": {
+   "post": {
+    "description": "Only for hosts that have an external_id. Signed: `X-EverShell-Signature: sha256=<hex>` is HMAC-SHA256(secret, `<X-EverShell-Timestamp>.<raw body>`). Answer 2xx within 10 seconds; anything else (redirects included) is retried after 5 s, 30 s, 2 min and 10 min, then dropped. Delivery is best-effort (an in-memory queue, lost on restart): poll GET /api/integration/hosts as the source of truth.",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "X-EverShell-Event",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Delivery",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Timestamp",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Signature",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AgentUpdateFailedEvent"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "2XX": {
+      "description": "Received"
+     }
+    },
+    "summary": "Agent update refused (agent.update_failed)"
+   }
+  },
   "hostEvent": {
    "post": {
-    "description": "Only for hosts that have an external_id. Signed: `X-EverShell-Signature: sha256=<hex>` is HMAC-SHA256(secret, `<X-EverShell-Timestamp>.<raw body>`). Answer 2xx within 10 seconds; anything else (redirects included) is retried after 5 s, 30 s, 2 min and 10 min, then dropped.",
+    "description": "Only for hosts that have an external_id. Signed: `X-EverShell-Signature: sha256=<hex>` is HMAC-SHA256(secret, `<X-EverShell-Timestamp>.<raw body>`). Answer 2xx within 10 seconds; anything else (redirects included) is retried after 5 s, 30 s, 2 min and 10 min, then dropped. Delivery is best-effort (an in-memory queue, lost on restart): poll GET /api/integration/hosts as the source of truth.",
     "parameters": [
      {
       "in": "header",
@@ -1308,6 +2143,116 @@
      }
     },
     "summary": "Host event sent to WEBTERM_INTEGRATION_WEBHOOK_URL"
+   }
+  },
+  "securityEvent": {
+   "post": {
+    "description": "Account events concern the whole instance; host events only hosts with an external_id. Signed: `X-EverShell-Signature: sha256=<hex>` is HMAC-SHA256(secret, `<X-EverShell-Timestamp>.<raw body>`). Answer 2xx within 10 seconds; anything else (redirects included) is retried after 5 s, 30 s, 2 min and 10 min, then dropped. Delivery is best-effort (an in-memory queue, lost on restart): poll GET /api/integration/hosts as the source of truth.",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "X-EverShell-Event",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Delivery",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Timestamp",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Signature",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SecurityEvent"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "2XX": {
+      "description": "Received"
+     }
+    },
+    "summary": "Security event (security.*)"
+   }
+  },
+  "tokenExpiring": {
+   "post": {
+    "description": "Instance-wide. Signed: `X-EverShell-Signature: sha256=<hex>` is HMAC-SHA256(secret, `<X-EverShell-Timestamp>.<raw body>`). Answer 2xx within 10 seconds; anything else (redirects included) is retried after 5 s, 30 s, 2 min and 10 min, then dropped. Delivery is best-effort (an in-memory queue, lost on restart): poll GET /api/integration/hosts as the source of truth.",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "X-EverShell-Event",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Delivery",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Timestamp",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "header",
+      "name": "X-EverShell-Signature",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TokenExpiringEvent"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "2XX": {
+      "description": "Received"
+     }
+    },
+    "summary": "Automation token expiring (token.expiring)"
    }
   }
  }

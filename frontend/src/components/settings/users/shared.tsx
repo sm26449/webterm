@@ -7,6 +7,7 @@ import { EXPIRY_CHOICES, expiresIn, expiryFrom, type ExpiryChoice, type UserRow 
 import { field } from '../ui'
 import { Field } from '../../ui'
 import { byText } from '../../../lib/sortText'
+import { folderAncestors } from '../../../lib/folderTree'
 
 /* Piese comune sub-tab-urilor din Users & roles (3.6.6; mutate din UsersTab.tsx fără schimbări de
    comportament): alegerea scope-ului, opţiunile de rol şi regula „⚑ shell". */
@@ -23,6 +24,10 @@ export function ScopePicker(props: {
 }) {
   const { t } = useI18n()
   const folders = useMemo(() => [...new Set(props.hosts.map((h) => h.folder || '').filter(Boolean))].sort(byText), [props.hosts])
+  // „folder şi subfoldere": se poate alege şi un strămoş fără hosturi direct în el (`kolokat`)
+  const trees = useMemo(() => [...new Set(props.hosts.flatMap((h) => folderAncestors(h.folder)))].sort(byText), [props.hosts])
+  const textKind = props.kind === 'folder' || props.kind === 'subtree' || props.kind === 'tag'
+
   const tags = useMemo(() => [...new Set(props.hosts.flatMap((h) => h.tags || []))].sort(byText), [props.hosts])
   const listId = `${props.idPrefix}-scope-list`
   return (
@@ -43,17 +48,19 @@ export function ScopePicker(props: {
           </select>
         </Field>
       )}
-      {(props.kind === 'folder' || props.kind === 'tag') && (
-        <Field label={t('roles.scope.' + props.kind)} className="min-w-0 flex-1">
+      {textKind && (
+        <Field label={t(props.kind === 'subtree' ? 'roles.scope.folder' : 'roles.scope.' + props.kind)}
+          hint={props.kind === 'subtree' ? t('roles.scope.subtreeHint') : props.kind === 'folder' ? t('roles.scope.folderHint') : undefined}
+          className="min-w-0 flex-1">
           <input type="text" list={listId} value={props.value} autoComplete="off"
             onChange={(e) => props.onChange(props.kind, e.target.value)}
-            placeholder={t(props.kind === 'folder' ? 'roles.scope.folderPlaceholder' : 'roles.scope.tagPlaceholder')}
+            placeholder={t(props.kind === 'tag' ? 'roles.scope.tagPlaceholder' : 'roles.scope.folderPlaceholder')}
             className={field} />
         </Field>
       )}
-      {(props.kind === 'folder' || props.kind === 'tag') && (
+      {textKind && (
         <datalist id={listId}>
-          {(props.kind === 'folder' ? folders : tags).map((v) => <option key={v} value={v} />)}
+          {(props.kind === 'folder' ? folders : props.kind === 'subtree' ? trees : tags).map((v) => <option key={v} value={v} />)}
         </datalist>
       )}
     </div>

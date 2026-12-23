@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import shlex
 import sqlite3
 import time
@@ -19,6 +20,7 @@ from fastapi import (APIRouter, Depends, HTTPException, Query, Request, Response
                      WebSocket, WebSocketDisconnect)
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
+from starlette.routing import Match
 from typing import Optional
 
 
@@ -255,19 +257,16 @@ async def setup(creds: Credentials, request: Request, response: Response):
     # cereri concurente cu același token treceau ambele de verificarea de la linia 107
     # (await-ul de hash e ÎNTRE check și insert) și creau două conturi → încălcau
     # invariantul single-account (nu există autorizare pe obiect).
-    await db.execute(
-        "INSERT INTO users(id, email, password_hash, created) "
-        "SELECT " + db.NEXT_USER_ID_SQL + ",?,?,? WHERE NOT EXISTS (SELECT 1 FROM users)",
-        email, pw_hash, time.time())
-    row = await db.fetchone("SELECT id, email FROM users LIMIT 1")
-    if not row or row["email"] != email:
+    # Primul cont = Owner peste toată flota (3.6), contul şi legătura în ACEEAŞI tranzacţie
+    # (owners.create_first_owner, folosit şi de bootstrap.py): nu există nicio clipă, nici după o
+    # cădere între două scrieri, în care singurul cont al instalării să fie fără drepturi.
+    try:
+        uid = await owners.create_first_owner(email, pw_hash, time.time())
+    except owners.FirstOwnerFailed:
+        raise ApiError(500, "setup.ownerRole", "the Owner role could not be bound; nothing was created") from None
+    if uid is None:
         raise ApiError(409, "setup.alreadyConfigured", "already configured")   # altă cerere a câștigat cursa
-    # Primul cont = Owner peste toată flota (3.6). Legătura se scrie ÎNAINTE de cookie: nu
-    # există nicio clipă în care singurul cont al instalării să fie fără drepturi.
-    await db.execute(
-        "INSERT OR IGNORE INTO role_bindings(user_id, role_id, scope_kind, scope_value, source,"
-        " created) SELECT ?, id, 'all', '', 'manual', ? FROM roles WHERE key='owner'",
-        row["id"], time.time())
+    row = {"id": uid}
     authz.bump_epoch()
     _setup_token = None              # single-use; setup is now closed
     # Contul e creat → fişierul 0600 nu mai are rost. Îl ştergem (best-effort) ca tokenul de setup
@@ -280,21 +279,10 @@ async def setup(creds: Credentials, request: Request, response: Response):
 
 # ── [errors] Password policy + shared ApiError mappers (fs, runtime, signing, hostkey alarm) ─────────
 
-# Parola avea doar prag INFERIOR. Nimic nu oprea un body de câţiva MB să ajungă la argon2 —
-# şi la fiecare încercare de login, unde e gratuit de repetat. Impactul e mic (intrarea e
-# pre-hashuită, login-ul e plafonat), dar un plafon costă un `if`. Generos intenţionat: nu vrem
-# să tăiem passphrase-uri lungi, doar body-uri care nu sunt parole.
-PASSWORD_MAX = 1024
-
-
-def _check_password(pw: str, what: str = "password") -> None:
-    if len(pw) < 8:
-        raise ApiError(400, "account.passwordTooShort",
-                       "the %s must be at least 8 characters" % what, vars={"min": 8})
-    if len(pw) > PASSWORD_MAX:
-        raise ApiError(400, "account.passwordTooLong",
-                       "the %s must be at most %d characters" % (what, PASSWORD_MAX),
-                       vars={"max": PASSWORD_MAX})
+# Politica de parolă stă în security.py (o foloseşte şi bootstrap-ul din mediu, bootstrap.py);
+# aliasurile rămân ca restul fişierului (şi testele) să nu se schimbe.
+PASSWORD_MAX = security.PASSWORD_MAX
+_check_password = security.check_password_policy
 
 
 def _signing_value_error(e: Exception) -> ApiError:
@@ -1940,7 +1928,7 @@ async def me_permissions(user=Depends(security.require_user)):
 # Cerute de auditul extern pentru joburi de mentenanţă / monitorizare. Nu sunt conturi:
 # merg pe o listă albă mică (`security.require_scope`), au expirare obligatorie şi NU pot
 # atinge hosturile cu 2FA. Crearea/revocarea se fac doar din browser, cu re-auth.
-TOKEN_SCOPES = ("read", "run", "enroll", "hosts")
+TOKEN_SCOPES = ("read", "run", "enroll", "hosts", "remote")
 TOKEN_MAX_DAYS = 365
 
 
@@ -2138,7 +2126,7 @@ async def create_token(body: TokenIn, request: Request, user=Depends(authz.perm(
     scopes = [s for s in body.scopes if s in TOKEN_SCOPES]
     if not scopes:
         raise ApiError(400, "token.scopeRequired",
-                       "pick at least one scope (read / run / enroll / hosts)")
+                       "pick at least one scope (read / run / enroll / hosts / remote)")
     enroll_root = None
     integ = [sc for sc in scopes if sc in hostmodel.INTEGRATION_SCOPES]
     if integ:
@@ -2152,15 +2140,15 @@ async def create_token(body: TokenIn, request: Request, user=Depends(authz.perm(
         for sc in integ:
             authz.require_global(grants, hostmodel.INTEGRATION_SCOPES[sc])
         if len(integ) != len(scopes) or role is not None:
-            # `enroll` şi `hosts` pot sta împreună (aceeaşi rădăcină), dar nu cu read/run: un token
+            # `enroll`, `hosts` şi `remote` pot sta împreună (aceeaşi rădăcină), dar nu cu read/run: un token
             # furat ar vedea şi restul flotei; iar un plafon de rol fără permisiunile lor
             # (Operator, Viewer) l-ar goli în tăcere
             raise ApiError(400, "token.enrollAlone",
-                           "the enroll and hosts scopes cannot be combined with read/run or a "
+                           "the enroll, hosts and remote scopes cannot be combined with read/run or a "
                            "role cap; create a separate token for them")
         if tkind != "all":
             raise ApiError(400, "token.enrollNeedsAll",
-                           "a token with the enroll or hosts scope cannot be limited to a "
+                           "a token with the enroll, hosts or remote scope cannot be limited to a "
                            "folder, tag or host; its root folder is the limit")
         enroll_root = hostmodel.norm_enroll_root(body.enroll_root)
     days = min(max(int(body.days), 1), TOKEN_MAX_DAYS)   # expirarea NU e opțională
@@ -2188,6 +2176,9 @@ async def create_token(body: TokenIn, request: Request, user=Depends(authz.perm(
         "an automation token was created (%s, scopes: %s)" % (name, ",".join(scopes)),
         security.client_ip(request), user["email"], fleet=True, user_id=user["id"],
         what_key="api_token_created", what_params={"name": name, "scopes": ",".join(scopes)})
+    # webhook-ul de integrare: id-ul rândului, numele şi scopurile, NICIODATĂ valoarea sau hash-ul
+    inthook.token_event("security.token_created", user, inserted["id"], name, scopes,
+                        security.client_ip(request))
     # valoarea în clar se întoarce O SINGURĂ DATĂ; în DB stă doar hash-ul
     return {"token": raw, "tokens": await _tokens_json(user, grants)}
 
@@ -2203,6 +2194,7 @@ async def revoke_token(tid: int, request: Request, user=Depends(authz.perm('toke
     # tokenurile de înrolare emise de el mor odată cu el (maşinile deja înrolate rămân)
     await db.execute("UPDATE enroll_groups SET revoked=1 WHERE api_token_id=? AND revoked=0", tid)
     log.warning("automation token revoked: %s (by %s)", row["name"], user["email"])
+    inthook.token_event("security.token_revoked", user, tid, row["name"])
     return await _tokens_json(user, grants)
 
 
@@ -2225,6 +2217,7 @@ async def create_enroll_group(body: EnrollGroupIn, request: Request,
         raise ApiError(401, "auth.wrongPassword", "wrong password")
     # Un token reutilizabil care poate CREA hosturi e clasă de provisioning — ca enroll-ul unui
     # host cu 2FA. Trece prin acelaşi al doilea factor ca înrolarea unui passkey / crearea unui cont.
+    folder = hostmodel.norm_folder(body.folder)     # acelaşi nume canonic ca pentru un host
     await webauthn_api.second_gate(user, request, body, "create a group enrollment token")
     name = body.name.strip()[:60]
     if not name:
@@ -2239,7 +2232,7 @@ async def create_enroll_group(body: EnrollGroupIn, request: Request,
         " max_uses, folder, require_2fa, pass_hash) VALUES(?,?,?,?,?,?,?,?,?,?)",
         name, security.sha256_hex(raw), time.time(), user["email"], user["id"],
         time.time() + days * 86400,
-        max_uses, body.folder.strip(), int(body.require_2fa), pass_hash)
+        max_uses, folder, int(body.require_2fa), pass_hash)
     log.info("group enroll token created: %s (max_uses=%d, %dd, 2fa=%s, pass=%s) by %s",
              name, max_uses, days, bool(body.require_2fa), bool(pw), user["email"])
     # un token de grup = o cheie care poate înmatricula hosturi noi în flotă: eveniment de securitate
@@ -5756,6 +5749,9 @@ def _install_script_for(token: str) -> str:
 
 @router.get("/install/{enroll_token}", response_class=PlainTextResponse)
 async def install_script(enroll_token: str, request: Request):
+    # Un token necunoscut, expirat sau folosit răspunde EXACT ca o cale inexistentă (`_as_unknown_path`;
+    # `/install` e prefix rezervat în `main.spa_reserved`): fără cod de eroare, fără X-Webterm-Error,
+    # nimic care să spună unui anonim că aici e un EverShell (decizie Stefan 2026-12-16).
     enroll_token = enroll_token[:-3] if enroll_token.endswith(".sh") else enroll_token
     # Dacă hostul are o parolă de înrolare, o verificăm ÎNAINTE de revendicare (parola vine din
     # header, nu din URL — vezi hostmodel.install_command). Verificarea e SEPARATĂ de claim-ul single-use:
@@ -5764,7 +5760,7 @@ async def install_script(enroll_token: str, request: Request):
     probe = await db.fetchone(
         "SELECT * FROM hosts WHERE enroll_token=? AND enroll_expires>?", enroll_token, time.time())
     if not probe:
-        raise ApiError(404, "enroll.invalid", "invalid or expired enroll token")
+        raise _as_unknown_path()
     if probe["enroll_pass_hash"]:
         key = "enroll:%d" % probe["id"]
         allowed, retry = security.login_allowed(key)
@@ -5795,7 +5791,7 @@ async def install_script(enroll_token: str, request: Request):
         + hostmodel.MTLS_RESET + " WHERE enroll_token=? AND enroll_expires>? RETURNING *",
         security.sha256_hex(new_token), security.encrypt_secret(new_token), enroll_token, time.time())
     if not row:
-        raise ApiError(404, "enroll.invalid", "invalid or expired enroll token")
+        raise _as_unknown_path()
     if old and old["token_hash"]:
         agentgate.forget(old["token_hash"])
     agentgate.remember(row["token_hash"])
@@ -5823,7 +5819,7 @@ async def group_install_script(group_token: str, request: Request):
         " WHERE token_hash=? AND revoked=0 AND expires>?"
         " AND (max_uses=0 OR uses<max_uses)", th, time.time())
     if not probe:
-        raise ApiError(404, "enroll.invalid", "invalid, expired, revoked or exhausted enroll token")
+        raise _as_unknown_path()
     ext = host_name = None
     if probe["api_token_id"]:
         # Emis prin API: valabil doar cât tokenul de automatizare care l-a emis mai există, n-a
@@ -5833,7 +5829,7 @@ async def group_install_script(group_token: str, request: Request):
                                    probe["api_token_id"], time.time())
         if (not parent or not parent["created_by_id"] or not hostmodel.creator_may(
                 await authz.grants_for_user(parent["created_by_id"]), "hosts.enroll")):
-            raise ApiError(404, "enroll.invalid", "invalid, expired, revoked or exhausted enroll token")
+            raise _as_unknown_path()
         # id-ul maşinii în sistemul extern: fixat pe token (o singură utilizare) sau dat de fiecare
         # maşină în URL. Verificat ÎNAINTE de a consuma o utilizare.
         ext = probe["external_id"] or hostmodel.norm_external_id(
@@ -5865,7 +5861,7 @@ async def group_install_script(group_token: str, request: Request):
         "WHERE token_hash=? AND revoked=0 AND expires>? AND (max_uses=0 OR uses<max_uses) "
         "RETURNING *", th, time.time())
     if not grp:
-        raise ApiError(404, "enroll.invalid", "invalid, expired, revoked or exhausted enroll token")
+        raise _as_unknown_path()
     # host nou cu token PROPRIU; numele e placeholder până raportează agentul hostname-ul (name_auto)
     token = security.new_token()
     try:
@@ -5910,7 +5906,8 @@ async def agent_uninstalled(request: Request):
     row = await db.fetchone("SELECT id, name, uninstalled_at FROM hosts WHERE token_hash=?",
                             security.sha256_hex(token)) if token else None
     if not row:
-        raise HTTPException(401, "invalid agent token")
+        # fără token valid: răspunsul unui POST pe o cale necunoscută (nu 401, care ar confirma ruta)
+        raise _as_unknown_post(request)
     if row["uninstalled_at"]:
         # deja marcat: POST-urile repetate (retry-ul agentului, sau spam cu tokenul citit
         # de pe host) nu mai scriu NIMIC — nici timestamp (păstrat pentru curăţarea pe
@@ -5940,7 +5937,9 @@ async def agent_python_runtime(target: str, request: Request):
     row = await db.fetchone("SELECT id FROM hosts WHERE token_hash=?",
                             security.sha256_hex(token)) if token else None
     if not row:
-        raise HTTPException(401, "invalid agent token")
+        # ca la /agent/ptyd.py (3.13): fără token, răspunsul unei căi necunoscute, nu un 401
+        # care ar confirma că ruta (deci produsul) există
+        raise _as_unknown_path()
     key = target[:-7] if target.endswith(".tar.gz") else target
     if not pyruntime.target(key):
         raise ApiError(404, "pyruntime.unknownTarget", "no portable Python for that target")
@@ -5954,8 +5953,44 @@ async def agent_python_runtime(target: str, request: Request):
                         headers={"X-Checksum-Sha256": t["sha256"]})
 
 
+async def _agent_token_ok(request: Request) -> bool:
+    """Tokenul de agent al UNUI host, din `Authorization: Bearer` (ca la `/agent/python/{target}`)."""
+    auth = request.headers.get("authorization", "")
+    token = auth[7:] if auth.lower().startswith("bearer ") else ""
+    if not token:
+        return False
+    return bool(await db.fetchone("SELECT id FROM hosts WHERE token_hash=?", security.sha256_hex(token)))
+
+
+def _as_unknown_path() -> HTTPException:
+    """Exact răspunsul unei căi necunoscute (`main.spa` / routerul Starlette: 404 `Not Found`).
+    Decizie Stefan (2026-12-16): fără credenţial, nimic neautentificat nu trebuie să spună că aici
+    e un EverShell, nici ce versiune — un 401 ar confirma că ruta există. tests/shell_integration_test.py
+    (descărcările /agent/*, /install/*) compară octeţii, statusul şi antetele cu cele ale unei căi
+    inexistente. Pentru GET sub un prefix rezervat (`main.spa_reserved`); un POST: `_as_unknown_post`."""
+    return HTTPException(404, "Not Found")
+
+
+def _as_unknown_post(request: Request) -> HTTPException:
+    """Exact răspunsul unui POST pe o cale necunoscută. Cu interfaţa construită, ruta SPA
+    (`GET /{path:path}`) prinde orice cale, deci Starlette răspunde 405 cu `Allow` din metodele EI;
+    fără interfaţă, 404. Întrebăm routerul, nu ghicim: aceeaşi rută, acelaşi `Allow`, aceeaşi ordine."""
+    scope = dict(request.scope, path="/agent/.unknown/.path")
+    for route in request.app.router.routes:
+        match, _ = route.matches(scope)
+        if match == Match.PARTIAL:
+            return HTTPException(405, "Method Not Allowed", headers={"Allow": ", ".join(route.methods)})
+        if match == Match.FULL:
+            break
+    return HTTPException(404, "Not Found")
+
+
 @router.get("/agent/ptyd.py", response_class=PlainTextResponse)
-async def agent_source():
+async def agent_source(request: Request):
+    # Sursa agentului dezvăluie produsul şi versiunea (AGENT_VERSION): doar cu tokenul hostului,
+    # pe care scriptul de instalare îl are deja (îl trimite din fişierul curlrc, nu din argv).
+    if not await _agent_token_ok(request):
+        raise _as_unknown_path()
     if not config.AGENT_FILE.exists():
         raise HTTPException(500, "agent file missing on gateway")
     # cu o cheie de deployment, agentul primește sursa cu UPDATE_PUBKEY-ul acestui deployment
@@ -6003,15 +6038,71 @@ def _shell_integration_digest() -> str:
         raise HTTPException(500, "shell-integration.sh is missing on the gateway")
 
 
-@router.get("/agent/shell-integration.sh", response_class=PlainTextResponse)
-async def shell_integration_source():
-    """Scriptul de integrare shell (OSC 133). Public, ca și sursa agentului:
-    host-ul îl descarcă cu curl din sesiune (nu are cookie-ul browserului), iar
-    conținutul nu e secret — doar marcaje de prompt, fără date."""
+def _shell_integration_text() -> str:
     path = config.AGENT_FILE.parent / "shell-integration.sh"
     if not path.exists():
         raise HTTPException(500, "shell-integration.sh is missing on the gateway")
     return path.read_text()
+
+
+@router.get("/agent/shell-integration.sh", response_class=PlainTextResponse)
+async def shell_integration_source(request: Request):
+    """Scriptul de integrare shell (OSC 133), pentru scriptul de instalare: cu tokenul HOSTULUI
+    (`Authorization: Bearer`). Conţinutul nu e secret, dar e o amprentă a produsului — fără
+    credenţial, răspunsul unei căi necunoscute (decizie Stefan 2026-12-16)."""
+    if not await _agent_token_ok(request):
+        raise _as_unknown_path()
+    return _shell_integration_text()
+
+
+# Capabilitatea comenzii tastate în terminal (3.13). Comanda o rulează un shell de pe host, care nu
+# are nici cookie-ul browserului, nici (de regulă) tokenul agentului la îndemână — deci URL-ul poartă
+# un token aleator de scurtă durată, emis userului logat. În MEMORIE: gateway-ul rulează un singur
+# proces (Dockerfile, fără `--workers`), iar o capabilitate de 10 minute pierdută la restart costă doar
+# un clic. Păstrăm doar hash-ul; câteva folosiri (userul poate reîncerca), nu nelimitat.
+SHELLCAP_TTL = 600
+SHELLCAP_USES = 5
+SHELLCAP_PER_USER = 10           # capabilităţi vii per cont: un client grăbit nu umple memoria
+SHELLCAP_MAX = 2000
+_shellcaps: dict = {}            # sha256(token) -> [expiră_la, folosiri_rămase, user_id]
+
+
+def _shellcap_prune(now: float) -> None:
+    for k in [k for k, v in _shellcaps.items() if v[0] <= now or v[1] <= 0]:
+        _shellcaps.pop(k, None)
+
+
+def shellcap_mint(user_id: int) -> str:
+    now = time.time()
+    _shellcap_prune(now)
+    mine = sorted((v[0], k) for k, v in _shellcaps.items() if v[2] == user_id)
+    for _, k in mine[:max(0, len(mine) - SHELLCAP_PER_USER + 1)]:
+        _shellcaps.pop(k, None)              # cea mai veche cedează locul
+    if len(_shellcaps) >= SHELLCAP_MAX:
+        raise rate_limited(60)
+    tok = secrets.token_urlsafe(24)          # 192 de biţi
+    _shellcaps[security.sha256_hex(tok)] = [now + SHELLCAP_TTL, SHELLCAP_USES, user_id]
+    return tok
+
+
+def shellcap_use(tok: str) -> bool:
+    """Consumă o folosire. Fără `await` între verificare şi scădere: atomic pe bucla asyncio."""
+    now = time.time()
+    v = _shellcaps.get(security.sha256_hex(tok)) if tok else None
+    if not v or v[0] <= now or v[1] <= 0:
+        return False
+    v[1] -= 1
+    return True
+
+
+@router.get("/agent/shell-integration/{cap}", response_class=PlainTextResponse)
+async def shell_integration_by_cap(cap: str):
+    """Acelaşi script, pentru comanda tastată în sesiune: capabilitatea din cale ESTE credenţialul
+    (10 minute, câteva folosiri). Necunoscută / expirată / epuizată = răspunsul unei căi necunoscute."""
+    cap = cap[:-3] if cap.endswith(".sh") else cap
+    if not shellcap_use(cap):
+        raise _as_unknown_path()
+    return _shell_integration_text()
 
 
 @router.get("/api/shell-integration/command")
@@ -6019,7 +6110,7 @@ async def shell_integration_command(user=Depends(security.require_user)):
     """Comanda pe care o rulăm ÎN sesiune ca să activăm integrarea: descarcă
     scriptul în ~/.webterm/ și îl sursează din rc-ul shell-ului. Transparentă
     (o vezi tastată în terminal) și reversibilă — ștergi linia din ~/.bashrc."""
-    url = f"{config.PUBLIC_URL}/agent/shell-integration.sh"
+    url = f"{config.PUBLIC_URL}/agent/shell-integration/{shellcap_mint(user['id'])}.sh"
     # sha256 al scriptului, calculat AICI și trimis prin canalul autentificat+TLS
     # al browserului. Fetch-ul (care pe AGENT_INSECURE nu verifică TLS) validează
     # bytes-ii descărcați față de acest hash → un MITM nu poate substitui scriptul

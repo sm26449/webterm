@@ -46,7 +46,10 @@ import threading  # noqa: E402
 
 class H(http.server.BaseHTTPRequestHandler):
     """Server de test: /install/GOOD… răspunde cu un script mic, restul cu 404."""
+    last_auth = None
+
     def do_GET(self):
+        H.last_auth = self.headers.get("Authorization")
         ok_path = self.path.startswith("/install/GOOD")
         self.send_response(200 if ok_path else 404)
         self.end_headers()
@@ -112,12 +115,17 @@ def _fake_tools(d):
         # proprietarul home-ului: D/owner dacă e dat (cazul „altcineva"), altfel uid-ul userului
         # `stat -c %a` (modul unui dosar) = stat-ul real; `%u` (proprietarul home-ului) = fals:
         # D/owner dacă e dat (cazul „altcineva"), altfel uid-ul userului
+        # `%u %a` (proprietarul şi modul fişierului installerului însuşi) = tot stat-ul real
         "stat": 'for a in "$@"; do p=$a; done\n[ -f D/nostat ] && exit 1\n'
-                '[ "$2" = %a ] && exec ' + REAL_STAT + ' "$@"\n'
+                'case "$2" in %a|"%u %a") exec ' + REAL_STAT + ' "$@" ;; esac\n'
                 '[ -f D/owner ] && { cat D/owner; exit 0; }\ncat "D/users/${p##*/}"\n',
         "loginctl": 'echo "loginctl $*" >> D/log\nexit $(cat D/loginctl_rc 2>/dev/null || echo 0)\n',
+        # installerul dă paşilor 5-8 un PATH FIX (nu pe al lui root); runuser-ul fals pune uneltele
+        # false în faţa lui, ca stub-ul să vadă tot `id`-ul fals
         "runuser": 'echo "runuser $*" >> D/log\ncat "D/users/$2" > D/uid\n'
-                   'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n',
+                   'while [ "$1" != "--" ]; do shift; done\nshift\n'
+                   'n=$#; for a in "$@"; do case "$a" in PATH=*) a="PATH=D/bin:${a#PATH=}" ;; esac; '
+                   'set -- "$@" "$a"; done; shift $n\nexec "$@"\n',
         "sleep": 'exit 0\n',
         "tmux": 'exit 0\n',             # niciun manager de pachete real, oricare ar fi uid-ul fals
         "sudo": 'echo "sudo $*" >> D/log\nexec "$@"\n',
@@ -261,13 +269,13 @@ async def _installer_wrapper_checks(script):
           code == 0 and "ARGS=--portable-python\n" in out + "\n", out[-200:])
     for args in (["--bogus"], ["--no-tmux", "x"], ["-k"], [MARKER, "--no-tmux"], ["--user", "a", "--current-user"]):
         code, out, log, d = run_wrapper(st, args)
-        check("opţiune greşită %r → eroare clară, cod 1, nimic rulat" % args,
-              code == 1 and ("unknown option" in out or "only one of" in out) and "BODY" not in out and not log,
+        check("opţiune greşită %r → eroare clară, cod 2, nimic rulat" % args,
+              code == 2 and ("unknown option" in out or "only one of" in out) and "BODY" not in out and not log,
               out[-200:])
     nomark = st.rstrip("\n")[:-len(" " + MARKER)] + "\n"
     code, out, log, d = run_wrapper(nomark, [], uid="0")
     check("fără marcajul de final → refuz, cere o comandă NOUĂ (linkul e de unică folosinţă)",
-          code == 1 and "not received completely" in out and "new install command" in out and "BODY" not in out,
+          code == 4 and "not received completely" in out and "new install command" in out and "BODY" not in out,
           out[-200:])
 
     # ── root fără terminal (cloud-init, automatizare): userul dedicat webterm, implicit ──
@@ -283,6 +291,9 @@ async def _installer_wrapper_checks(script):
     check("planul e afişat înainte de orice efect, cu ce rulează ca root",
           out.index("As root this installer will:") < out.index("[2/8]") and "useradd -m -s /bin/bash webterm" in out,
           out[:600])
+    check("paşii 5-8 primesc un PATH fix, nu PATH-ul lui root",
+          "env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=" in log
+          and "%s/bin" % d not in lines[2], log)
     check("tokenul nu apare pe nicio linie de comandă (doar prin pipe)", "TOK" not in log.upper().replace("TOKOK", ""),
           log)
     code, out, log, d = run_wrapper(st, ["--current-user", "--yes"], uid="0", owner="0")
@@ -290,30 +301,30 @@ async def _installer_wrapper_checks(script):
           code == 0 and "BODY uid=0" in out and not log and "will run as ROOT" in out, (out[-300:], log))
     code, out, log, d = run_wrapper(st, ["--current-user", "--yes"], uid="0", owner="1000")
     check("--current-user ca root cu HOME-ul altcuiva (sudo -E) → refuz",
-          code == 1 and "owned by uid 1000" in out and "BODY" not in out, out[-300:])
+          code == 6 and "owned by uid 1000" in out and "BODY" not in out, out[-300:])
     for name in ("1000", "0"):
         code, out, log, d = run_wrapper(st, ["--user", name], uid="0", users={name: name})
         check("--user %s (doar cifre, s-ar citi ca uid) → refuz, nimic schimbat" % name,
-              code == 1 and "not a valid user name" in out and not log and "BODY" not in out, (out[-200:], log))
+              code == 2 and "not a valid user name" in out and not log and "BODY" not in out, (out[-200:], log))
     code, out, log, d = run_wrapper(st, [], uid="0", flags=("stub_exit",))
     check("paşii 5-8 eşuează ca webterm → root spune codul şi ce s-a schimbat deja",
-          code == 1 and "exit status 3" in out and "Also done: the user webterm was created" in out
+          code == 3 and "exit status 3" in out and "Also done: the user webterm was created" in out
           and "Steps 5-8 had started" in out and "Nothing was changed" not in out, out[-400:])
     code, out, log, d = run_wrapper(st, [], uid="0", no_setsid=True)
     check("fără setsid → refuz clar ÎNAINTE de orice efect (fail closed)",
-          code == 1 and "no setsid" in out and not log and "BODY" not in out, (out[-300:], log))
+          code == 3 and "no setsid" in out and not log and "BODY" not in out, (out[-300:], log))
 
     # ── --user: cere root, validează numele, uid 0, home-ul ──
     code, out, log, d = run_wrapper(st, ["--user", "webterm"], uid="1000")
     check("--user fără root → refuz clar (sudo), nimic creat",
-          code == 1 and "needs root" in out and "sudo sh -s -- --user webterm" in out and not log
+          code == 6 and "needs root" in out and "sudo sh -s -- --user webterm" in out and not log
           and "Nothing was changed" in out, (out[-200:], log))
     for name in ("", "Webterm", "1abc", "web term", "a;id", "../x", "x" * 33, "webă"):
         code, out, log, d = run_wrapper(st, ["--user", name], uid="0")
         check("--user %r (inexistent) ca root → nume invalid refuzat, nimic creat" % name,
-              code == 1 and "not a valid user name" in out and not log and "BODY" not in out, (out[-200:], log))
+              code == 2 and "not a valid user name" in out and not log and "BODY" not in out, (out[-200:], log))
     code, out, log, d = run_wrapper(st, ["--user"], uid="0")
-    check("--user fără nume → refuz", code == 1 and "needs a user name" in out and not log, out[-200:])
+    check("--user fără nume → refuz", code == 2 and "needs a user name" in out and not log, out[-200:])
     for name in ("x" * 32, "_svc-1"):
         code, out, log, d = run_wrapper(st, ["--user", name, "-y"], uid="0")
         check("nume nou valid %r acceptat" % name, code == 0 and "BODY uid=1001" in out, out[-200:])
@@ -327,17 +338,17 @@ async def _installer_wrapper_checks(script):
           and "PY=/opt/py3" in out and "WEBTERM_SECRET_X" not in log, (out[-300:], log))
     code, out, log, d = run_wrapper(st, ["--user", "root"], uid="0", users={"root": "0"})
     check("--user root (uid 0) → refuz, fără „already exists\" înainte, nimic schimbat",
-          code == 1 and "uid 0" in out and "already exists" not in out and not log and "BODY" not in out,
+          code == 2 and "uid 0" in out and "already exists" not in out and not log and "BODY" not in out,
           (out[-200:], log))
     code, out, log, d = run_wrapper(st, ["--user", "webterm"], uid="0", users={"webterm": "1001"}, owner="5")
     check("home-ul userului deţinut de altcineva → refuz înainte de orice efect",
-          code == 1 and "owned by uid 5" in out and not log and "BODY" not in out, (out[-200:], log))
+          code == 6 and "owned by uid 5" in out and not log and "BODY" not in out, (out[-200:], log))
     code, out, log, d = run_wrapper(st, ["--user", "webterm"], uid="0", users={"webterm": "1001"}, flags=("nostat",))
     check("proprietarul home-ului nu se poate verifica (fără stat -c) → refuz (fail closed)",
-          code == 1 and "cannot check who owns" in out and not log, (out[-200:], log))
+          code == 3 and "cannot check who owns" in out and not log, (out[-200:], log))
     code, out, log, d = run_wrapper(st, ["--user", "newbie"], uid="0", flags=("nostat",))
     check("după useradd, un eşec spune ce s-a schimbat deja (nu „Nothing was changed\")",
-          code == 1 and "useradd" in log and "the user newbie was created" in out
+          code == 3 and "useradd" in log and "the user newbie was created" in out
           and "Nothing was changed" not in out and "BODY" not in out, (out[-300:], log))
     code, out, log, d = run_wrapper(st, ["--user", "webterm"], uid="0", users={"webterm": "1001"}, linger_rc="1")
     check("linger eşuat → avertisment, instalarea continuă (cron)",
@@ -363,8 +374,8 @@ async def _installer_wrapper_checks(script):
     check("tty: 3 = alt user existent, cerut pe nume", code == 0 and "USER=bob" in out and "useradd" not in log,
           (code, out[-500:], log))
     code, out, log, d = run_tty(st, [], [("Choice [1]: ", ""), ("Continue? [Y/n] ", "n")])
-    check("tty: „n\" la confirmare → nimic făcut, cod 1",
-          code == 1 and "Cancelled" in out and not log and "BODY" not in out, (code, out[-300:], log))
+    check("tty: „n\" la confirmare → nimic făcut, cod 8",
+          code == 8 and "Cancelled" in out and not log and "BODY" not in out, (code, out[-300:], log))
     code, out, log, d = run_tty(st, ["--yes"], [])
     check("tty + --yes → fără întrebări, implicit webterm",
           code == 0 and "Choice" not in out and "Continue?" not in out and "BODY uid=1001" in out, (code, out[-300:]))
@@ -382,7 +393,14 @@ async def _installer_wrapper_checks(script):
     code, out, log, d = run_wrapper(st, [], uid="0",
                                     cmd='mkdir ww && chmod 777 ww && cp script ww/i.sh && sh ww/i.sh --yes')
     check("citit întâi dintr-un dosar în care scrie oricine (/tmp) → refuz, nimic schimbat",
-          code == 1 and "every user can write to" in out and "cd ~ &&" in out and not log, (out[-300:], log))
+          code == 6 and "every user can write to" in out and "cd ~ &&" in out and not log, (out[-300:], log))
+    code, out, log, d = run_wrapper(st, [], uid="0",
+                                    cmd='mkdir gw && chmod 775 gw && cp script gw/i.sh && sh gw/i.sh --yes')
+    check("citit întâi dintr-un dosar în care scrie grupul (0775) → refuz, nimic schimbat",
+          code == 6 and "its group can write to" in out and not log and "BODY" not in out, (out[-300:], log))
+    code, out, log, d = run_wrapper(st, [], uid="0", cmd='mkdir gw && chmod 775 gw && cp script gw/i.sh && sh gw/i.sh --help')
+    check("--help merge şi dintr-un dosar în care scrie grupul (nu schimbă nimic)",
+          code == 0 and "Usage:" in out and not log, (code, out[-300:]))
     code, out, log, d = run_wrapper(st, [], uid="0", cmd='sh script --yes')
     check("citit întâi (`sudo sh evershell-install.sh`): merge şi aminteşte să ştergi fişierul (are tokenul)",
           code == 0 and "BODY uid=1001" in out and "Delete it now:   rm -f '%s/script'" % d in out, (code, out[-300:]))
@@ -577,20 +595,27 @@ async def main():
         # ── scriptul adus: fără curl şi wget descarcă agentul cu python3 ──
         text3 = r3.text
         # funcţia choose_fetcher din paşii 5-8, apelată
-        pick = section(text3, "# ── Download tool ──", "# ── Step 5: Python ──") + "choose_fetcher\n"
+        pick = ('TOKEN="tok-SECRET-1"; GW_FP=""; CA_PEM=""; mkdir -p "$HOME/.webterm"\n'
+                + section(text3, "# ── Downloads ──", "# ── Step 5: Python ──") + "choose_fetcher\n")
         srv2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv2.serve_forever, daemon=True).start()
         outdir = tempfile.mkdtemp()
         try:
-            snippet = ("INSECURE=false\n" + pick + '$CURL "http://127.0.0.1:%d/install/GOOD" $FETCH_OUT "%s/got"\n'
-                       % (srv2.server_address[1], outdir))
-            code, text = run_with(("python3",), snippet)
+            snippet = ("INSECURE=false\n" + pick + 'prepare_downloads\necho "FETCHER=$FETCHER"\n'
+                       'fetch "http://127.0.0.1:%d/install/GOOD" "%s/got"\n'
+                       'fetch "http://127.0.0.1:%d/install/BAD" "%s/bad" || fetch_failed $? "the test file"\n'
+                       % (srv2.server_address[1], outdir, srv2.server_address[1], outdir))
+            code, text = run_with(("python3", "mktemp", "rm", "cat", "mkdir", "grep"), snippet)
             got = open(os.path.join(outdir, "got")).read() if os.path.exists(os.path.join(outdir, "got")) else ""
             check("scriptul de instalare aduce fişierele cu python3 când lipsesc curl şi wget",
-                  code == 0 and got == "echo RAN-OK\n", (code, text[-300:], got))
+                  "FETCHER=python" in text and got == "echo RAN-OK\n", (code, text[-300:], got))
+            check("python3 trimite tokenul hostului în antet (din mediu, nu din argv)",
+                  H.last_auth == "Bearer tok-SECRET-1", H.last_auth)
+            check("un 404 de la gateway = token refuzat → codul 5", code == 5 and "refused this host's token" in text,
+                  (code, text[-300:]))
             code, text = run_with((), "INSECURE=false\n" + pick)
-            check("scriptul spune ce lipseşte când nu există niciun mijloc de descărcare",
-                  code == 1 and "none of curl, wget or python3" in text, (code, text[-200:]))
+            check("scriptul spune ce lipseşte când nu există niciun mijloc de descărcare (codul 3)",
+                  code == 3 and "install curl" in text, (code, text[-200:]))
         finally:
             srv2.shutdown()
         r4 = await c.get(f"/install/{tok}.sh", headers={"X-Enroll-Pass": "instalare123"})
@@ -825,7 +850,7 @@ async def main():
                   code == 0 and "R sup=cron boot=ok" in text and log.count("agent start") == 1, (code, text[-300:]))
 
         # ── tmux instalat la cerere (3.10.2): doar ca root / sudo fără parolă, cu managerul hostului ──
-        tmux_block = ('step() { :; }\nCHANGED=""\nNO_TMUX=${WEBTERM_NO_TMUX_INSTALL:-0}\n'
+        tmux_block = ('step() { :; }\nchanged() { :; }\nCHANGED=""\nNO_TMUX=${WEBTERM_NO_TMUX_INSTALL:-0}\n'
                       + section(script, "# ── Step 4: tmux", "# ── Steps 5-8:") + "install_tmux\n")
         check("blocul tmux e în script şi poate fi refuzat", "WEBTERM_NO_TMUX_INSTALL" in tmux_block)
 
@@ -906,9 +931,10 @@ async def main():
         check("tmux: WEBTERM_NO_TMUX_INSTALL=1 → nu instalează nimic",
               code == 0 and not has and "apt-get" not in log and "not installed: WEBTERM_NO_TMUX_INSTALL=1" in text, (text[-300:], log))
         # ── HOME gol / relativ: refuz înainte de orice efect (review 3.10.2) ──
-        home_block = section(script, "# ── HOME ──", "# ── Download tool ──") + "check_home\n"
-        for label, env_home, want_rc in (("gol", {"HOME": ""}, 1), ("absent", {}, 1), ("relativ", {"HOME": "rel"}, 1),
-                                         ("inexistent", {"HOME": "/nonexistent-wt-home"}, 1), ("valid", {"HOME": tempfile.mkdtemp()}, 0)):
+        home_block = (section(script, "# ── HOME ──", "# ── Downloads ──") + section(script, "\npath_ok() {", "\n}\n")
+                      + "\n}\ncheck_home\n")
+        for label, env_home, want_rc in (("gol", {"HOME": ""}, 6), ("absent", {}, 6), ("relativ", {"HOME": "rel"}, 6),
+                                         ("inexistent", {"HOME": "/nonexistent-wt-home"}, 6), ("valid", {"HOME": tempfile.mkdtemp()}, 0)):
             pr = subprocess.run(["sh"], input=("set -eu\n" + home_block + "\necho PASSED\n").encode(),
                                 env=dict({"PATH": os.environ["PATH"]}, **env_home), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             check("HOME %s → %s" % (label, "merge" if want_rc == 0 else "refuzat cu mesaj, nimic instalat"),

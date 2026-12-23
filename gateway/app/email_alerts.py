@@ -7,7 +7,6 @@ blocat, sau un login reușit de pe un IP nevăzut până acum.
 """
 
 import asyncio
-import http.client
 import logging
 import smtplib
 import ssl
@@ -17,7 +16,7 @@ import urllib.parse
 import urllib.request
 from email.message import EmailMessage
 
-from . import alert_history, config, db, mqttqueue, netnames
+from . import alert_history, config, db, inthook, mqttqueue, netnames
 
 log = logging.getLogger("webterm")
 
@@ -86,26 +85,10 @@ class _CheckedSMTPS(smtplib.SMTP_SSL, _CheckedSMTP):
     împachetează TLS cu numele serverului."""
 
 
-class _CheckedHTTP(http.client.HTTPConnection):
-    def __init__(self, *a, **kw):
-        super().__init__(*a, **kw)
-        self._create_connection = netnames.create_checked_connection
-
-
-class _CheckedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, *a, **kw):
-        super().__init__(*a, **kw)
-        self._create_connection = netnames.create_checked_connection
-
-
-class _CheckedHTTPHandler(urllib.request.HTTPHandler):
-    def http_open(self, req):
-        return self.do_open(_CheckedHTTP, req)
-
-
-class _CheckedHTTPSHandler(urllib.request.HTTPSHandler):
-    def https_open(self, req):
-        return self.do_open(_CheckedHTTPS, req, context=self._context)
+# 3.13: conexiunile HTTP(S) verificate stau în netnames (le foloseşte şi inthook, pe care îl
+# chemăm din `_fire`); numele vechi rămân pentru codul de aici.
+_CheckedHTTPHandler = netnames.CheckedHTTPHandler
+_CheckedHTTPSHandler = netnames.CheckedHTTPSHandler
 
 
 class _HttpOnlyRedirect(urllib.request.HTTPRedirectHandler):
@@ -270,6 +253,12 @@ def _fire(subject: str, body: str, kind: str = "system", severity: str = "info",
     try:
         mqttqueue.capture(kind, key, severity, mqtt)
     except Exception:                       # noqa: BLE001 — captura nu rupe alerta
+        pass
+    # 3.13: webhook-ul de integrare (`security.*`) din aceleaşi argumente tipate, pe aceeaşi listă
+    # albă de principiu: inthook alege ce alerte pleacă şi ce câmpuri; textul emailului nu pleacă.
+    try:
+        inthook.from_alert(kind, host_id, mqtt)
+    except Exception:                       # noqa: BLE001 — webhook-ul nu rupe alerta
         pass
 
     async def _run():
@@ -444,7 +433,7 @@ def notify_session_attach(title: str, ip: str, user_agent: str, email: str, user
 
 def notify_security_change(what: str, ip: str, email: str, fleet: bool = False,
                            severity: str = "warning", user_id=None, host_id=None,
-                           what_key=None, what_params=None) -> None:
+                           what_key=None, what_params=None, advice=None) -> None:
     """A sensitive account change (password, 2FA, new passkey, new account, new API token).
 
     `fleet=True`: schimbarea priveşte TOATĂ instanţa (cont nou, token de automatizare, token de
@@ -463,6 +452,9 @@ def notify_security_change(what: str, ip: str, email: str, fleet: bool = False,
     frame = f"On this instance: {what}." if no_account else f"On account {email}: {what}."
     tail = ("If this was not expected, rotate the token and check who holds the old one."
             if no_account else "If this was not you, the account is probably compromised.")
+    # 3.13: o schimbare care nu e un incident (un token care expiră) îşi spune propriul sfat
+    if advice:
+        tail = advice
     _fire(f"Security change: {what}",
           f"{frame}\nIP: {ip}\n\n{tail}",
           kind="admin_change" if fleet else "account_change", severity=severity,

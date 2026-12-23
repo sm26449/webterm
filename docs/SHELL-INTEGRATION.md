@@ -23,7 +23,9 @@ integration"**. The application **types the command into the terminal** (you see
 so you know exactly what runs on your server). The command:
 
 1. downloads `~/.webterm/shell-integration.sh` (~9 KB) using `python3` (the only
-   dependency the agent requires anyway);
+   dependency the agent requires anyway), from a one-time link: the URL carries a random
+   capability valid for 10 minutes and 5 downloads (since 3.13 the script is not public), and the
+   file is written only if its SHA-256 matches the one in the command;
 2. appends to `~/.bashrc` / `~/.zshrc` (idempotent — running it repeatedly doesn't
    duplicate):
    ```sh

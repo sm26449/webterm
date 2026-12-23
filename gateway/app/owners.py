@@ -27,6 +27,40 @@ from . import audit, db, email_alerts
 log = logging.getLogger("webterm")
 
 
+# ── the first account ──
+
+
+class FirstOwnerFailed(RuntimeError):
+    """The Owner role could not be bound to the first account; nothing was written."""
+
+
+async def create_first_owner(email: str, pw_hash: str, now: float, extra=()) -> Optional[int]:
+    """The first account of the instance (setup page or bootstrap from the environment) WITH its
+    Owner @ all binding, in one transaction, plus any `extra` (sql, args) writes. Returns the new
+    account's id, or None when an account already exists (nothing written). `FirstOwnerFailed`
+    when the Owner role is missing (nothing written either)."""
+    # INV-07 (docs/design/INVARIANTS.md): primul cont are parolă locală şi e Owner @ all. Contul şi
+    # legătura se scriu în ACEEAŞI tranzacţie: un cont fără drepturi ar fi singurul al instalării,
+    # ar închide pagina de setup şi n-ar putea administra nimic (înainte: două scrieri separate).
+    # INSERT-ul condiţionat de „niciun cont" rămâne revendicarea atomică a setup-ului.
+    stmts = [
+        ("INSERT INTO users(id, email, password_hash, created) "
+         "SELECT " + db.NEXT_USER_ID_SQL + ",?,?,? WHERE NOT EXISTS (SELECT 1 FROM users)",
+         (email, pw_hash, now)),
+        ("INSERT INTO role_bindings(user_id, role_id, scope_kind, scope_value, source, created)"
+         " SELECT u.id, r.id, 'all', '', 'manual', ? FROM users u JOIN roles r ON r.key='owner'"
+         " WHERE u.email=?", (now, email)),
+    ] + list(extra)
+    try:
+        await db.execute_atomic(stmts, require=(0, 1))
+    except db.NoChange as e:
+        if e.index == 0:
+            return None                    # altă cerere / alt proces a creat deja un cont
+        raise FirstOwnerFailed("the Owner role could not be bound to the first account") from None
+    row = await db.fetchone("SELECT id FROM users WHERE email=?", email)
+    return row["id"] if row else None
+
+
 # ── counting ──
 
 

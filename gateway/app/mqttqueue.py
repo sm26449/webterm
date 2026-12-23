@@ -130,6 +130,7 @@ ADMIN_WHAT = {
     "account_created": ("An account was created", _W),
     "account_reenabled": ("An account was re-enabled", _W),
     "api_token_created": ("An automation token was created", _W),
+    "api_token_expiring": ("An automation token expires soon", _W),
     "backup_deleted": ("A stored backup was deleted", _W),
     "backup_destination_changed": ("The off-host backup destination was set or changed", _W),
     "backup_destination_removed": ("The off-host backup destination was removed", _W),

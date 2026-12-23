@@ -23,8 +23,9 @@ os.environ.setdefault("WEBTERM_PUBLIC_URL", "https://webterm.example")
 sys.path.insert(0, os.path.join(ROOT, "gateway"))
 
 PATHS = ("/api/enroll-tokens", "/api/enroll-tokens/{gid}", "/api/integration/hosts",
-         "/api/integration/hosts/{host_id}", "/install/group/{group_token}", "/healthz",
-         "/api/launch")
+         "/api/integration/hosts/{host_id}", "/api/integration/hosts/{host_id}/credential",
+         "/install/group/{group_token}", "/healthz",
+         "/api/launch", "/api/integration/health")
 
 ERROR = {"type": "object", "required": ["detail", "code"], "properties": {
     "detail": {"type": "string", "description": "English text for a person; do not parse it."},
@@ -40,7 +41,18 @@ HOST = {"type": "object", "properties": {
     "require_2fa": {"type": "boolean"},
     "online": {"type": "boolean", "description": "A heartbeat arrived in the last 90 seconds."},
     "last_heartbeat": {"type": ["number", "null"], "description": "Unix seconds."},
-    "hostname": {"type": ["string", "null"]}, "agent_version": {"type": ["integer", "null"]}}}
+    "hostname": {"type": ["string", "null"], "description": "Agent: as reported. SSH/telnet: the target."},
+    "agent_version": {"type": ["integer", "null"]},
+    "connection_type": {"type": "string", "description": "Filled from `conntypes.ALL` in build()."},
+    # câmpurile de mai jos apar doar pe hosturile SSH/telnet (scope `remote`); credenţialul NU apare niciodată
+    "ssh_port": {"type": "integer", "description": "SSH/telnet only."},
+    "ssh_username": {"type": ["string", "null"], "description": "SSH/telnet only (telnet: the login)."},
+    "auth_method": {"type": ["string", "null"], "enum": ["password", "key", None], "description": "SSH/telnet only."},
+    "credential_policy": {"type": ["string", "null"], "enum": ["stored", "ask", None], "description": "SSH/telnet only."},
+    "via_host_id": {"type": ["integer", "null"], "description": "Jump types only: the agent host the TCP leaves from."},
+    "has_credential": {"type": "boolean", "description": "SSH/telnet only. A credential is stored; it is never returned."},
+    "host_key_fingerprint": {"type": ["string", "null"], "description": "SSH only: `SHA256:…` of the pinned host key."},
+    "host_key_alarm": {"type": "boolean", "description": "SSH only: the server presented another key; a person must review it."}}}
 
 ENROLL_ROW = {"type": "object", "properties": {
     "id": {"type": "integer"}, "name": {"type": "string"}, "created": {"type": "number"},
@@ -71,6 +83,67 @@ EVENT = {"type": "object", "required": ["id", "type", "ts", "host"], "properties
     "host": {"type": "object", "properties": {
         "id": {"type": "integer"}, "external_id": {"type": "string"},
         "name": {"type": "string"}, "folder": {"type": "string"}}}}}
+
+# 3.13: aceleaşi câmpuri de host; tipurile vin din inthook la generare (în `build`), ca lista din
+# document să nu rămână în urma codului.
+_EV_HOST = {"type": "object", "properties": {
+    "id": {"type": "integer"}, "external_id": {"type": "string"},
+    "name": {"type": "string"}, "folder": {"type": "string"}}}
+
+UPDATE_FAILED_EVENT = {
+    "type": "object", "required": ["id", "type", "ts", "host", "from_version", "to_version", "reason"],
+    "description": "An agent update was refused, by the agent or by the gateway before pushing it. "
+                   "Sent once per host and target version (a host that keeps reconnecting does not "
+                   "repeat it; a gateway restart may send it once more). Only for hosts with an external_id.",
+    "properties": {
+        "id": {"type": "string"}, "type": {"type": "string", "enum": ["agent.update_failed"]},
+        "ts": {"type": "integer"}, "host": _EV_HOST,
+        "from_version": {"type": ["integer", "null"], "description": "The agent version on the host."},
+        "to_version": {"type": ["integer", "null"],
+                       "description": "The version the gateway serves; null when it cannot be read."},
+        "reason": {"type": "string", "enum": None,     # completat în build() din core._REFUSAL_HINTS
+                   "description": "A fixed code; anything the agent reports outside the list is `unknown`."}}}
+
+TOKEN_EXPIRING_EVENT = {
+    "type": "object", "required": ["id", "type", "ts", "token", "expires_at", "days_left"],
+    "description": "An automation token expires soon: sent once at 14 days or less, once more at 3 days "
+                   "or less (checked daily). Never the token value or its hash. Renewal is manual.",
+    "properties": {
+        "id": {"type": "string"}, "type": {"type": "string", "enum": ["token.expiring"]},
+        "ts": {"type": "integer"},
+        "token": {"type": "object", "properties": {
+            "id": {"type": "integer"}, "name": {"type": "string"},
+            "scopes": {"type": "array", "items": {"type": "string"}}}},
+        "expires_at": {"type": "integer", "description": "Unix seconds."},
+        "days_left": {"type": "integer", "description": "Whole days left, rounded up (at least 1)."}}}
+
+SECURITY_EVENT = {
+    "type": "object", "required": ["id", "type", "ts"],
+    "description": (
+        "A security signal that EverShell already alerts on (email / in-app), as typed fields only: "
+        "never a password, token value, hash, session id or raw User-Agent. `user` is the account "
+        "the event is about (`token_*`: the account that acted). `ip` is the client address, present "
+        "where the alert shows it. `security.host_key_changed` is sent only for hosts with an "
+        "external_id; the others concern the whole instance."),
+    "properties": {
+        "id": {"type": "string"}, "type": {"type": "string", "enum": None},   # din inthook.SECURITY_KINDS
+        "ts": {"type": "integer"},
+        "user": {"type": "object", "properties": {"id": {"type": "integer"},
+                                                  "email": {"type": "string", "description": "The sign-in name."}}},
+        "ip": {"type": "string"},
+        "host": _EV_HOST,
+        "fingerprint": {"type": "string", "description": "host_key_changed: the SSH key offered (SHA256:…)."},
+        "scope": {"type": "string", "enum": ["ip", "account"],
+                  "description": "login_lockout: an IP was blocked, or an account's sign-in was locked."},
+        "fails": {"type": ["integer", "null"], "description": "login_lockout (scope ip): failed attempts."},
+        "browser": {"type": "string", "description": "new_login: browser family, classified."},
+        "os": {"type": "string", "description": "new_login: OS family, classified."},
+        "change": {"type": "string", "enum": None,     # din inthook.ACCOUNT_CHANGES + ROLE_CHANGES
+                   "description": "account_changed / role_changed: what changed."},
+        "token": {"type": "object", "description": "token_created / token_revoked: never the value.",
+                  "properties": {"id": {"type": "integer"}, "name": {"type": "string"},
+                                 "scopes": {"type": "array", "items": {"type": "string"},
+                                            "description": "token_created only."}}}}}
 
 # Lansarea semnată (docs/design/SIGNED-LAUNCH.md): ce semnează lansatorul. Nu e un corp HTTP trimis de
 # el — browserul îl postează — dar formatul e contractul lansatorului, deci stă aici, scris de mână.
@@ -133,7 +206,8 @@ OPS = {
         "Revoke an enrollment token (idempotent)", "enroll",
         {"type": "object", "properties": {"ok": {"type": "boolean"}}}, {"404": "`enrollgroup.missing`"}),
     ("get", "/api/integration/hosts"): (
-        "List the agent hosts under the token's root folder", "hosts",
+        "List the hosts under the token's root folder (agent hosts; SSH/telnet too when the token "
+        "also has `remote`)", "hosts",
         {"type": "array", "items": {"$ref": "#/components/schemas/Host"}}, {}),
     ("get", "/api/integration/hosts/{host_id}"): (
         "Read one host", "hosts", {"$ref": "#/components/schemas/Host"}, {"404": "`host.missing`"}),
@@ -142,7 +216,7 @@ OPS = {
         {"allOf": [{"$ref": "#/components/schemas/Host"},
                    {"type": "object", "properties": {"changed": {"type": "boolean"}}}]},
         {"400": "`integration.badName`, `enroll.badFolder`, `host.badExternalId`, `host.badExternalUrl`",
-         "403": "`host.needs2faNoToken`, `integration.cannotClear2fa`, `authz.denied`, "
+         "403": "`host.needs2faNoToken`, `integration.cannotClear2fa`, `integration.cannotSet2fa`, `authz.denied`, "
                 "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`",
          "404": "`host.missing`",
          "409": "`host.externalIdTaken`, `host.hasJumpChildren`, `integration.changedMeanwhile`"}),
@@ -152,13 +226,74 @@ OPS = {
         {"403": "`host.needs2faNoToken`, `authz.denied`, `token.missingScope`, `enroll.notAllowed`, "
                 "`enroll.tokenOnly`",
          "409": "`host.hasLiveSessions`, `host.hasJumpChildren`, `integration.changedMeanwhile`"}),
+    ("get", "/api/integration/health"): (
+        "Readiness and version probe for the orchestrator", "hosts` or `enroll",
+        {"$ref": "#/components/schemas/IntegrationHealth"}, {"503": "`gateway.dbUnavailable`"}),
+    ("post", "/api/integration/hosts"): (
+        "Create an SSH or telnet host under the root folder (SSH: `host_key` is required and "
+        "pinned; the credential is write-only)", "remote", {"$ref": "#/components/schemas/Host"},
+        {"400": "`integration.remoteType`, `integration.badName`, `enroll.badFolder`, "
+                "`host.badExternalId`, `host.badExternalUrl`, `integration.hostKeyRequired`, "
+                "`integration.badHostKey`, `integration.hostKeyNotSsh`, `integration.badVia`, "
+                "`host.hostnameRequired`, `host.blockedTarget`, `ssh.userRequired`, "
+                "`host.badAuthMethod`, `host.badPort`, `host.badCredentialPolicy`, "
+                "`integration.badCredentialPolicy`, `integration.telnetNoKey`, "
+                "`integration.credentialTooLong`, "
+                "`integration.credentialRequired`, `integration.badKey`, `sshjump.needsAgent`",
+         "403": "`integration.cannotSet2fa`, `host.needs2faNoToken` (jump through a Require 2FA "
+                "host), `authz.denied` (the creator lacks `forward.manage` on the jump host), "
+                "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`",
+         "409": "`host.externalIdTaken`", "429": "`integration.rateLimited`"}),
+    ("put", "/api/integration/hosts/{host_id}/credential"): (
+        "Replace the credential of an SSH or telnet host (write-only; never pins a host key: an "
+        "SSH host must already have one, confirmed by a person)",
+        "remote",
+        {"allOf": [{"$ref": "#/components/schemas/Host"},
+                   {"type": "object", "properties": {"changed": {"type": "boolean"}}}]},
+        {"400": "`integration.notRemote`, `host.badAuthMethod`, `host.badCredentialPolicy`, "
+                "`integration.badCredentialPolicy`, `integration.telnetNoKey`, "
+                "`integration.credentialTooLong`, "
+                "`integration.credentialRequired`, `integration.badKey`, "
+                "`integration.hostKeyRequired`, `integration.badHostKey`, `integration.hostKeyNotSsh`, "
+                "`integration.badVia` (the jump host is no longer usable by the token)",
+         "403": "`host.needs2faNoToken`, `authz.denied`, `token.missingScope`, `enroll.notAllowed`, "
+                "`enroll.tokenOnly`",
+         "404": "`host.missing`",
+         "409": "`integration.hostKeyUnpinned`, `integration.hostKeyConflict`, "
+                "`integration.changedMeanwhile`"}),
 }
+
+# Sonda de sănătate a orchestratorului (3.13). `/healthz` rămâne anonimă şi fără versiune.
+HEALTH = {"type": "object", "required": ["version", "db", "webhook", "token", "started_at"], "properties": {
+    "version": {"type": "string", "description": "The gateway version, e.g. `3.13.0`."},
+    "db": {"type": "string", "enum": ["ok"], "description": "The database answered (else 503)."},
+    "agents_online": {"type": ["integer", "null"],
+                      "description": "Agent hosts under the token's root that are connected now. "
+                                     "`null` for a token without the `hosts` scope."},
+    "agents_total": {"type": ["integer", "null"],
+                     "description": "Agent hosts under the token's root that the token's creator sees. "
+                                    "`null` for a token without the `hosts` scope."},
+    "webhook": {"type": "object", "properties": {
+        "configured": {"type": "boolean", "description": "WEBTERM_INTEGRATION_WEBHOOK_URL and its secret are set."},
+        "queue": {"type": "integer", "description": "Events waiting for delivery (in memory)."}}},
+    "token": {"type": "object", "description": "The calling token only; renewal is manual (Settings).",
+              "properties": {
+                  "expires_at": {"type": ["string", "null"], "format": "date-time",
+                                 "description": "RFC 3339 UTC, or null if the token has no expiry."},
+                  "days_left": {"type": ["integer", "null"],
+                                "description": "Whole days until expiry (0 on the last day), or null."}}},
+    "started_at": {"type": "number", "description": "Unix seconds when the gateway process started."}}}
 
 
 def build() -> dict:
     from fastapi.openapi.utils import get_openapi
     from app import config
-    from app import api, hosts_api, launch_api
+    from app import api, conntypes, core, hosts_api, inthook, launch_api
+    # INV-02: tipurile de conexiune vin din singurul loc care le enumeră
+    HOST["properties"]["connection_type"] = {"type": "string", "enum": list(conntypes.ALL)}
+    UPDATE_FAILED_EVENT["properties"]["reason"]["enum"] = sorted(core._REFUSAL_HINTS) + ["unknown"]
+    SECURITY_EVENT["properties"]["type"]["enum"] = list(inthook.SECURITY_KINDS)
+    SECURITY_EVENT["properties"]["change"]["enum"] = list(inthook.ACCOUNT_CHANGES + inthook.ROLE_CHANGES)
     # rutele stau pe routerele modulelor (aplicaţia le montează, nu le copiază în `app.routes`)
     routes = [r for rt in (api.router, hosts_api.router, launch_api.router) for r in rt.routes
               if getattr(r, "path", None) in PATHS]
@@ -176,12 +311,13 @@ def build() -> dict:
     comp = doc.setdefault("components", {})
     comp.setdefault("schemas", {}).update({
         "Error": ERROR, "Host": HOST, "EnrollToken": ENROLL_ROW, "EnrollTokenIssued": ENROLL_NEW,
-        "RetireResult": RETIRE, "HostEvent": EVENT, "LaunchAssertion": LAUNCH_ASSERTION,
-        "LaunchResult": LAUNCH_RESULT})
+        "RetireResult": RETIRE, "HostEvent": EVENT, "AgentUpdateFailedEvent": UPDATE_FAILED_EVENT,
+        "SecurityEvent": SECURITY_EVENT, "TokenExpiringEvent": TOKEN_EXPIRING_EVENT,
+        "LaunchAssertion": LAUNCH_ASSERTION, "LaunchResult": LAUNCH_RESULT, "IntegrationHealth": HEALTH})
     comp["securitySchemes"] = {"automationToken": {
         "type": "http", "scheme": "bearer",
         "description": "An automation token (`wt_…`) created in Settings → Access & automation "
-                       "with the `enroll` and/or `hosts` scope and a root folder."}}
+                       "with the `enroll`, `hosts` and/or `remote` scope and a root folder."}}
     err = {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
     for (method, path), (summary, scope, ok, errors) in OPS.items():
         op = doc["paths"][path][method]
@@ -198,7 +334,18 @@ def build() -> dict:
         "summary": "Download the install script; each successful GET creates one host",
         "operationId": "install_group",
         "description": "No token header: the enrollment token is in the path (append `.sh`). "
-                       "Run on the machine, as the OS user the agent should run as.",
+                       "Run on the machine, as the OS user the agent should run as.\n\n"
+                       "For automation: `curl -fsS <url> | sudo sh -s -- --json` never asks anything "
+                       "and prints exactly one JSON object on stdout (`ok`, `exit_code`, `error`, "
+                       "`message`, `user`, `home`, `agent_version`, `steps`, `changed`); no JSON "
+                       "means the script did not run (truncated download). Options: `--user NAME`, "
+                       "`--current-user`, `--no-tmux`, `--portable-python`, `--gateway-ca FILE` "
+                       "(verify the gateway's TLS with this CA; the agent pins the key it saw), "
+                       "`--gateway-fingerprint HEX` (SHA-256 of the gateway's public key, SPKI). "
+                       "Exit codes: 0 ok, 1 other error, 2 usage, 3 unsupported system or missing "
+                       "tool, 4 download / TLS / checksum failed, 5 host token refused, 6 permission "
+                       "or user problem, 7 agent installed but not started, 8 cancelled, "
+                       "130/143 interrupted.",
         "security": [],
         "parameters": inst.get("parameters", []) + [
             {"name": "external_id", "in": "query", "required": False, "schema": {"type": "string"},
@@ -208,7 +355,11 @@ def build() -> dict:
         "responses": {
             "200": {"description": "The install script", "content": {"text/plain": {"schema": {"type": "string"}}}},
             "400": {"description": "`host.badExternalId`, `integration.badName`", "content": err},
-            "404": {"description": "`enroll.invalid`: unknown, expired, revoked or used up", "content": err},
+            "404": {"description": "Unknown, expired, revoked or used up: the same answer as a path that "
+                                   "does not exist (`{\"detail\": \"Not Found\"}`, no `code`, no "
+                                   "`X-Webterm-Error`), so an invalid link reveals nothing",
+                    "content": {"application/json": {"schema": {"type": "object", "properties": {
+                        "detail": {"type": "string"}}}}}},
             "409": {"description": "`host.externalIdTaken` (no use is spent)", "content": err}}})
     hz = doc["paths"]["/healthz"]["get"]
     hz.update({"summary": "Liveness probe: the process answers and the database is reachable",
@@ -239,18 +390,31 @@ def build() -> dict:
                     "content": err},
             "413": {"description": "`req.tooLarge`", "content": err},
             "429": {"description": "`auth.rateLimited`", "content": err}}})
-    doc["webhooks"] = {"hostEvent": {"post": {
-        "summary": "Host event sent to WEBTERM_INTEGRATION_WEBHOOK_URL",
-        "description": "Only for hosts that have an external_id. Signed: `X-EverShell-Signature: "
-                       "sha256=<hex>` is HMAC-SHA256(secret, `<X-EverShell-Timestamp>.<raw body>`). "
-                       "Answer 2xx within 10 seconds; anything else (redirects included) is "
-                       "retried after 5 s, 30 s, 2 min and 10 min, then dropped.",
-        "parameters": [{"name": n, "in": "header", "required": True, "schema": {"type": "string"}}
-                       for n in ("X-EverShell-Event", "X-EverShell-Delivery",
-                                 "X-EverShell-Timestamp", "X-EverShell-Signature")],
-        "requestBody": {"required": True, "content": {"application/json": {
-            "schema": {"$ref": "#/components/schemas/HostEvent"}}}},
-        "responses": {"2XX": {"description": "Received"}}}}}
+    sig_desc = ("Signed: `X-EverShell-Signature: sha256=<hex>` is HMAC-SHA256(secret, "
+                "`<X-EverShell-Timestamp>.<raw body>`). Answer 2xx within 10 seconds; anything else "
+                "(redirects included) is retried after 5 s, 30 s, 2 min and 10 min, then dropped. "
+                "Delivery is best-effort (an in-memory queue, lost on restart): poll "
+                "GET /api/integration/hosts as the source of truth.")
+
+    def hook(summary, first, schema):
+        return {"post": {
+            "summary": summary, "description": first + " " + sig_desc,
+            "parameters": [{"name": n, "in": "header", "required": True, "schema": {"type": "string"}}
+                           for n in ("X-EverShell-Event", "X-EverShell-Delivery",
+                                     "X-EverShell-Timestamp", "X-EverShell-Signature")],
+            "requestBody": {"required": True, "content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/" + schema}}}},
+            "responses": {"2XX": {"description": "Received"}}}}
+    doc["webhooks"] = {
+        "hostEvent": hook("Host event sent to WEBTERM_INTEGRATION_WEBHOOK_URL",
+                          "Only for hosts that have an external_id.", "HostEvent"),
+        "agentUpdateFailed": hook("Agent update refused (agent.update_failed)",
+                                  "Only for hosts that have an external_id.", "AgentUpdateFailedEvent"),
+        "tokenExpiring": hook("Automation token expiring (token.expiring)",
+                              "Instance-wide.", "TokenExpiringEvent"),
+        "securityEvent": hook("Security event (security.*)",
+                              "Account events concern the whole instance; host events only hosts with an "
+                              "external_id.", "SecurityEvent")}
     return doc
 
 

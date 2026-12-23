@@ -147,8 +147,11 @@ async def main():
             check("install script served", r.status_code == 200 and "ptyd.py" in r.text)
             token = re.search(r'TOKEN="([^"]+)"', r.text).group(1)
 
+            r = await http.get("/agent/ptyd.py", headers={"Authorization": "Bearer " + token})
+            check("agent source served with the host token", r.status_code == 200 and "AGENT_VERSION" in r.text)
             r = await http.get("/agent/ptyd.py")
-            check("agent source served", r.status_code == 200 and "AGENT_VERSION" in r.text)
+            check("agent source without a token = the unknown-path 404",
+                  r.status_code == 404 and r.json() == {"detail": "Not Found"} and "AGENT_VERSION" not in r.text)
 
             # emulate the installer: write config, start agent
             webterm_dir = os.path.join(agent_home, ".webterm")

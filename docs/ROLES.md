@@ -1,7 +1,7 @@
 # Roles and access
 
 From WebTerm 3.6.0, every account has **role bindings**. A binding gives one account one role over
-one *scope*: all hosts, a folder, a tag or a single host. Several people can then share one
+one *scope*: all hosts, a folder, a folder with all its subfolders, a tag or a single host. Several people can then share one
 instance, each limited to the hosts they look after.
 
 A single-user install sees no change: when you upgrade, every existing account becomes
@@ -81,7 +81,13 @@ Notes:
 A binding's scope decides **where** its role applies:
 
 - **All hosts** — the whole fleet, including hosts added later.
-- **Folder** — every host whose folder is exactly that name.
+- **Folder** — every host whose folder is exactly that name. Not its subfolders: a binding on
+  `prod` does not cover `prod/web`.
+- **Folder and all subfolders** (3.13) — every host in that folder or any folder under it,
+  including subfolders created later. Folders nest with `/` and match by whole parts: `prod/web`
+  is under `prod`, `prod2` is not. To grant this scope you must hold the role's permissions over
+  the whole subtree yourself (over all hosts, or through *Folder and all subfolders* on that folder
+  or one above it); a plain *Folder* binding on it is not enough.
 - **Tag** — every host carrying that tag.
 - **Host** — one host.
 

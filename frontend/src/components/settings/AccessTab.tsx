@@ -31,12 +31,12 @@ export default function AccessTab(props: { onAccountChanged: () => void }) {
   // ── Token-uri de automatizare (cron/CI/monitorizare) ──
   // 3.6.10: plafon de rol + scope. Implicit cel mai mic: Viewer peste toate hosturile (fără `run`).
   // Rolurile custom apar doar dacă le poţi citi (/api/roles cere users.manage sau roles.manage).
-  const emptyTok = { name: '', read: true, run: false, enroll: false, hosts: false, enroll_root: '', days: 90,
+  const emptyTok = { name: '', read: true, run: false, enroll: false, hosts: false, remote: false, enroll_root: '', days: 90,
     current_password: '', role: 'viewer', scope_kind: 'all' as ScopeKind, scope_value: '' }
   const [tokens, setTokens] = useState<TokenRow[]>([])
   const [newTok, setNewTok] = useState(emptyTok)
-  // domeniile de integrare (enroll / hosts) stau doar între ele: fără read/run, fără plafon de rol
-  const integ = newTok.enroll || newTok.hosts
+  // domeniile de integrare (enroll / hosts / remote) stau doar între ele: fără read/run, fără plafon de rol
+  const integ = newTok.enroll || newTok.hosts || newTok.remote
   const [tokHosts, setTokHosts] = useState<Host[]>([])
   const [tokRoles, setTokRoles] = useState<RolesCatalogue | null>(null)
   const tokHostName = (id: number) => tokHosts.find((h) => h.id === id)?.name
@@ -69,7 +69,7 @@ export default function AccessTab(props: { onAccountChanged: () => void }) {
     setTokErr(''); setTokPlain(''); setBusy(true)
     try {
       // `enroll` stă singur pe token (serverul refuză amestecul): fără read/run, fără plafon de rol
-      const scopes = (integ ? [newTok.enroll && 'enroll', newTok.hosts && 'hosts']
+      const scopes = (integ ? [newTok.enroll && 'enroll', newTok.hosts && 'hosts', newTok.remote && 'remote']
         : [newTok.read && 'read', newTok.run && 'run']).filter(Boolean) as string[]
       // second_gate: un token e o credenţială persistentă → dacă serverul cere al doilea factor,
       // withSecondFactor cere codul şi reîncearcă (ca la înrolarea unui passkey).
@@ -468,6 +468,11 @@ export default function AccessTab(props: { onAccountChanged: () => void }) {
                 <input type="checkbox" checked={newTok.hosts} data-token-hosts
                   onChange={(e) => setNewTok({ ...newTok, hosts: e.target.checked })} />
                 {t('settings.tokens.scopeHosts')}
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={newTok.remote} data-token-remote
+                  onChange={(e) => setNewTok({ ...newTok, remote: e.target.checked })} />
+                {t('settings.tokens.scopeRemote')}
               </label>
             </div>
           </fieldset>

@@ -84,7 +84,7 @@ def claim_groups(groups) -> set:
 
 
 def _label(role_name: str, kind: str, value: str) -> str:
-    return "%s @ %s" % (role_name, "all hosts" if kind == "all" else "%s %s" % (kind, value))
+    return "%s @ %s" % (role_name, authz.scope_label(kind, value))
 
 
 async def _desired(groups: set, exclude_mid: Optional[int] = None) -> tuple[set, set]:
@@ -390,7 +390,7 @@ def parse_role_map(raw: str) -> tuple[list, list]:
             role_tok, scope = role_tok.strip(), scope.strip()
             if not at or not role_tok or not scope:
                 bad.append((shown, "expected group=role@scope (scope: all, folder:<name>, "
-                                   "tag:<name> or host:<name>)"))
+                                   "subtree:<name>, tag:<name> or host:<name>)"))
                 continue
             if grp == WILDCARD:
                 bad.append((shown, "'*' (every SSO user) cannot be mapped from the configuration "
@@ -405,9 +405,9 @@ def parse_role_map(raw: str) -> tuple[list, list]:
             else:
                 kind, colon, value = scope.partition(":")
                 kind, value = kind.strip().lower(), value.strip()
-                if not colon or kind not in ("folder", "tag", "host") or not value:
-                    bad.append((shown, "the scope must be all, folder:<name>, tag:<name> or "
-                                       "host:<name>"))
+                if not colon or kind not in ("folder", "subtree", "tag", "host") or not value:
+                    bad.append((shown, "the scope must be all, folder:<name>, subtree:<name>, "
+                                       "tag:<name> or host:<name>"))
                     continue
             ok.append((shown, grp, role_tok, kind, value))
     return ok, bad
@@ -458,7 +458,7 @@ async def _resolve_entries(raw: str):
                 continue
             value = str(rows[0]["id"])
         else:
-            limit = {"tag": 32, "folder": 120}.get(kind)
+            limit = {"tag": 32, "folder": 120, "subtree": authz.FOLDER_MAX}.get(kind)
             if limit and len(value) > limit:
                 errors.append((entry, "the %s name is longer than %d characters" % (kind, limit)))
                 continue

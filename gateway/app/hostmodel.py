@@ -189,15 +189,58 @@ def enroll_folder(root: str, sub) -> str:
     if not val:
         return root
     segs = [seg.strip() for seg in val.split("/")]
-    if len(segs) > ENROLL_SUB_DEPTH or not all(_ENROLL_SEG_RE.match(seg) for seg in segs):
+    out = root + "/" + "/".join(segs)
+    # Rezultatul trece şi prin regula oricărui folder de host (authz.folder_parts: canonic, cel mult
+    # FOLDER_MAX): rădăcina (60) + 4 segmente de 40 depăşesc 120. Crearea refuza prin `norm_folder`,
+    # dar PATCH-ul de integrare şi înrolarea îl scriau direct — un nume pe care UI-ul nu-l mai acceptă
+    # la editare. Acelaşi cod pe toate rutele, cel documentat deja.
+    if (len(segs) > ENROLL_SUB_DEPTH or not all(_ENROLL_SEG_RE.match(seg) for seg in segs)
+            or authz.folder_parts(out) is None):
         raise ApiError(400, "enroll.badFolder",
                        "folder: up to %d parts separated by /, each 1-40 characters from letters, "
-                       "digits, . _ - and spaces, starting with a letter or digit" % ENROLL_SUB_DEPTH)
-    return root + "/" + "/".join(segs)
+                       "digits, . _ - and spaces, starting with a letter or digit; the whole folder "
+                       "(root included) at most %d characters" % (ENROLL_SUB_DEPTH, authz.FOLDER_MAX),
+                       vars={"max": authz.FOLDER_MAX})
+    return out
 
 
 # scope-urile de integrare ale tokenurilor de automatizare → permisiunea pe care o cere fiecare
-INTEGRATION_SCOPES = {"enroll": "hosts.enroll", "hosts": "hosts.sync"}
+INTEGRATION_SCOPES = {"enroll": "hosts.enroll", "hosts": "hosts.sync", "remote": "hosts.remote"}
+
+
+HOST_KEY_MAX = 8192
+
+
+def norm_host_key(raw) -> str:
+    """Cheia de host AŞTEPTATĂ, trimisă de o integrare la crearea unui host SSH: o linie de cheie
+    publică OpenSSH (`ssh-ed25519 AAAA… [comentariu]`), normalizată exact cum o scrie dial-ul în
+    `known_hosts` (tip + blob, fără comentariu). Amprenta singură nu ajunge: pinul stocat e cheia,
+    iar asyncssh o compară pe ea. Certificatele de host sunt refuzate (INV-03 le pinează ca cheie
+    simplă: trimiteţi cheia simplă). Orice altceva = 400, niciodată TOFU în locul ei."""
+    val = (raw or "").strip()
+    if not val:
+        raise ApiError(400, "integration.hostKeyRequired",
+                       "an SSH host needs host_key: the server's OpenSSH public key line "
+                       "(ssh-keyscan or /etc/ssh/ssh_host_*_key.pub); it is pinned at creation")
+    parts = val.split()
+    if (len(val) > HOST_KEY_MAX or len(parts) < 2 or "-cert-" in parts[0]
+            or re.search(r"[\x00-\x1f\x7f]", val)):
+        raise ApiError(400, "integration.badHostKey",
+                       "host_key must be one OpenSSH public key line (type and base64 key), not a "
+                       "fingerprint or a certificate")
+    try:
+        key = asyncssh.import_public_key(parts[0] + " " + parts[1])
+        line = key.export_public_key().decode().strip()
+    except Exception:       # noqa: BLE001 — orice cheie nedecodabilă e acelaşi refuz
+        raise ApiError(400, "integration.badHostKey",
+                       "host_key must be one OpenSSH public key line (type and base64 key), not a "
+                       "fingerprint or a certificate")
+    if not same_hostkey(line, val):
+        # export-ul a schimbat tipul (ex. alt format de intrare): nu pinăm altceva decât s-a trimis
+        raise ApiError(400, "integration.badHostKey",
+                       "host_key must be one OpenSSH public key line (type and base64 key), not a "
+                       "fingerprint or a certificate")
+    return line
 
 
 def creator_may(creator, perm: str) -> bool:
@@ -225,11 +268,23 @@ async def integration_token(request, user, scope: str) -> dict:
     return dict(tok)
 
 
-def under_root(folder, root: str) -> bool:
-    """Hostul stă în folderul-rădăcină sau într-un subfolder al lui. Folderele sunt nume plate:
-    `kolokat2` NU e sub `kolokat`."""
-    folder = folder or ""
-    return bool(root) and (folder == root or folder.startswith(root + "/"))
+def norm_folder(raw, current=None) -> str:
+    """Folderul unui host, la salvare: segmente fără spaţii la margini, fără `/` la capete şi fără
+    `//` (rescrise), refuz pentru `.`/`..`, caractere de control şi peste authz.FOLDER_MAX. Arborele
+    din sidebar şi scope-ul `subtree` citesc folderul pe segmente: un nume canonic arată exact
+    unde stă. `current` = folderul de acum al hostului: retrimis neschimbat (formularul de editare
+    îl trimite mereu) rămâne cum e, ca un host vechi cu un nume ciudat să poată fi editat."""
+    val = (raw or "").strip()
+    if current is not None and val == (current or ""):
+        return val
+    if not val:
+        return ""
+    val = "/".join(seg.strip() for seg in val.split("/") if seg.strip())
+    if val and authz.folder_parts(val) is None:
+        raise ApiError(400, "host.badFolder",
+                       "folder: parts separated by /, no . or .. part, no control characters, "
+                       "at most %d characters" % authz.FOLDER_MAX, vars={"max": authz.FOLDER_MAX})
+    return val
 
 
 # Politicile de credenţiale cunoscute. Serverul accepta ORICE text: un `credential_policy` scris
@@ -518,6 +573,7 @@ async def validate_host(host: HostIn, user, grants=None) -> dict:
     # nume e un rând pe care nu-l mai găseşti în sidebar.
     if not host.name.strip():
         raise ApiError(400, "host.nameRequired", "a host name is required")
+    folder = norm_folder(host.folder)
     check_cred_policy(host.credential_policy)
     if ctype in conntypes.NETWORK and not host.hostname.strip():
         raise ApiError(400, "host.hostnameRequired", "hostname required for a direct connection")
@@ -558,7 +614,7 @@ async def validate_host(host: HostIn, user, grants=None) -> dict:
         known = verified_pin(user["id"], ctype, host.hostname, port, host.via_host_id, host.pin_hostkey)
     if host.pending_key_id and ctype not in conntypes.SSH_FAMILY:
         raise ApiError(400, "sshkey.notSsh", "SSH key generation is only for SSH hosts")
-    return {"ctype": ctype, "port": port, "known": known}
+    return {"ctype": ctype, "port": port, "known": known, "folder": folder}
 
 
 async def insert_host(host: HostIn, user, v: dict):
@@ -583,7 +639,7 @@ async def insert_host(host: HostIn, user, v: dict):
         " ssh_port, auth_method, credential_encrypted, require_2fa, credential_policy, tags,"
         " via_host_id, ephemeral, known_hosts)"
         " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        host.name.strip(), host.note, host.folder.strip(), security.sha256_hex(token),
+        host.name.strip(), host.note, v["folder"], security.sha256_hex(token),
         security.encrypt_secret(token), enroll,
         time.time() + ttl, pass_hash, time.time(),
         ctype, host.hostname.strip() or None, host.ssh_username.strip() or None,

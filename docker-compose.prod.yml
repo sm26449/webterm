@@ -139,7 +139,7 @@ services:
     networks: [webterm, internal]
 
   edge-renderer:
-    image: ${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.12.2}
+    image: ${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.13.0}
     restart: unless-stopped
     logging: *default-logging
     entrypoint: [python, -m, app.edge_renderer]
@@ -170,7 +170,7 @@ services:
       - edge-rendered:/edge-rendered
 
   app:
-    image: ${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.12.2}
+    image: ${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.13.0}
     restart: unless-stopped
     logging: *default-logging
     # Resolve external names (the IdP for SSO, the SMTP relay, GitHub for the update check) through
@@ -223,6 +223,20 @@ services:
       # `config.py` preferă variabila ne-goală, altfel citeşte `*_FILE` — vezi `_secret()`.
       WEBTERM_SETUP_TOKEN: ${WEBTERM_SETUP_TOKEN:-}
       WEBTERM_SETUP_TOKEN_FILE: /run/secrets/webterm_setup_token
+      # 3.13 — first Owner without the setup page (docs/INSTALL.md → Starting without the setup
+      # page). Applied once, only while the instance has no account, before anything is served.
+      # The password comes from a FILE only; WEBTERM_BOOTSTRAP_OWNER_PASSWORD is deliberately not
+      # passed (the gateway refuses it: the environment is readable through dockerproxy). Example:
+      #   .env:  WEBTERM_BOOTSTRAP_OWNER_EMAIL=admin@example.com
+      #          WEBTERM_BOOTSTRAP_OWNER_PASSWORD_FILE=/run/secrets/webterm_bootstrap_owner_password
+      #   plus, under `volumes:` below (0644 file in the 0700 secrets/ dir, like the others):
+      #          - ./secrets/webterm_bootstrap_owner_password:/run/secrets/webterm_bootstrap_owner_password:ro
+      #   Remove the file and the mount after the first start: they are ignored from then on.
+      WEBTERM_BOOTSTRAP_OWNER_EMAIL: ${WEBTERM_BOOTSTRAP_OWNER_EMAIL:-}
+      WEBTERM_BOOTSTRAP_OWNER_PASSWORD_FILE: ${WEBTERM_BOOTSTRAP_OWNER_PASSWORD_FILE:-}
+      # 3.13 — `json` = one JSON object per log line + a structured access line (no query strings,
+      # no tokens); empty/`text` = the usual format. Any other value refuses to start.
+      WEBTERM_LOG_FORMAT: ${WEBTERM_LOG_FORMAT:-}
       # SSO / OIDC (opţional, ex. Authentik). Gol = SSO oprit, login local ca înainte.
       WEBTERM_OIDC_ISSUER: ${WEBTERM_OIDC_ISSUER:-}
       WEBTERM_OIDC_CLIENT_ID: ${WEBTERM_OIDC_CLIENT_ID:-}
@@ -238,7 +252,7 @@ services:
       # so the app knows, and shows in the UI, which image it is running. `WEBTERM_IMAGE` e
       # pinuit pe DIGEST de upgrade.sh (imuabil); eticheta lizibilă (vX.Y.Z) stă în
       # WEBTERM_IMAGE_TAG şi e cea afişată, când există.
-      WEBTERM_IMAGE_REF: ${WEBTERM_IMAGE_TAG:-${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.12.2}}
+      WEBTERM_IMAGE_REF: ${WEBTERM_IMAGE_TAG:-${WEBTERM_IMAGE:-ghcr.io/sm26449/webterm:v3.13.0}}
       # the "is there a new version?" check: 0 disables it entirely (overrides the UI switch)
       WEBTERM_UPDATE_CHECK: ${WEBTERM_UPDATE_CHECK:-1}
       # optional read-only token, only while the repo is private (empty = works on a public repo)

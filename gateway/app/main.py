@@ -14,14 +14,18 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from .errors import ApiError
-from . import (api, audit, authz, backup_api, bootkeys, certmon, config, conntypes, core, ctlsock, db, edgeguard, edgelists, edgemtls,
+# Formatul jurnalului (text | json) ÎNAINTEA oricărui modul al aplicaţiei: `config` şi celelalte
+# scriu avertismente chiar la import, iar într-un boot JSON şi acelea trebuie să iasă în JSON.
+# O valoare invalidă opreşte aici procesul (SystemExit 2), înainte să servească ceva.
+from . import logfmt
+logfmt.configure()
+
+from .errors import ApiError  # noqa: E402  (după logfmt.configure, intenţionat)
+from . import (api, audit, authz, backup_api, bootkeys, bootstrap, certmon, config, conntypes, core, ctlsock, db, edgeguard, edgelists, edgemtls,
                deploy_keys_api, docker_api, email_alerts, files_api, forward_api, fwddomain, health,
                hosts_api, idlesess, launch, launch_api, mqtt_api, mqttevents, mqtthold, mqttlink, oidc_api, scim, security, services_api, share_api,
-               shares, signing, ssomap, syshealth, txhub, webauthn_api)
+               shares, signing, ssomap, syshealth, tokenexpiry, txhub, webauthn_api)
 
-logging.basicConfig(level=logging.INFO,
-                    format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("webterm")
 
 _JANITOR_INTERVAL = 24 * 3600      # curățare arhivă o dată pe zi
@@ -107,6 +111,7 @@ async def _janitor_once() -> list:
     await step("forwards", _warn_if_insecure_forwards)
     await step("sso", _warn_if_sso_ungated)
     await step("launch", launch.sweep_jti)       # jti-urile lansării semnate, după expirare
+    await step("tokens", tokenexpiry.check)       # 3.13: tokenuri de automatizare care expiră (14 / 3 zile)
     if archived:
         log.info("janitor: archived %d transcripts of sessions closed >%d days ago",
                  archived, config.CLOSED_ARCHIVE_DAYS)
@@ -307,8 +312,16 @@ async def lifespan(app: FastAPI):
     elif signing.key_exists():
         log.warning("the fleet signing key is ENCRYPTED and locked — agent auto-update "
                     "is paused until you unlock it in Settings → Access & automation")
+    # 3.13: primul Owner din mediu, ÎNAINTEA tokenului de setup şi înainte să servim ceva —
+    # cu bootstrap-ul configurat, pagina de setup nu se deschide niciodată pentru altcineva.
+    try:
+        await bootstrap.apply()
+    except bootstrap.Refused as e:
+        log.critical("boot refused: bootstrap: %s", e)
+        await db.close()
+        raise RuntimeError("boot refused (see the line above)") from None
     await api.init_setup_token()
-    await fwddomain.load_forward_domain()            # domeniul de forward configurabil din Settings
+    await fwddomain.load_forward_domain()           # domeniul de forward configurabil din Settings
     await api.seed_default_snippets()          # snippet-uri de transfer gata făcute (o singură dată)
     await core.reconcile_telnet_on_start()     # sesiunile telnet nu supraviețuiesc restartului → lost
     # 3.6.5: mapările SSO din WEBTERM_OIDC_ROLE_MAP (source='config') = exact ce scrie în .env,
@@ -752,6 +765,25 @@ app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 app.add_middleware(WsRefusalMiddleware)
 app.add_middleware(ForwardWSMiddleware)
 
+
+def _access_client_ip(scope) -> str:
+    return security.client_ip(Request(scope))
+
+
+def _access_is_forward(scope) -> bool:
+    for k, v in scope.get("headers") or ():
+        if k == b"host":
+            host = v.decode("latin-1").split(":")[0].lower()
+            return fwddomain.is_forward_host(host, edgemtls.agent_host())
+    return False
+
+
+# 3.13: jurnalul de acces structurat există DOAR în modul JSON (în text rămâne `--no-access-log`,
+# exact ca înainte). Cel mai din afară, ca durata şi statusul să fie ale răspunsului întreg.
+if logfmt.json_mode():
+    app.add_middleware(logfmt.AccessLogMiddleware, client_ip=_access_client_ip,
+                       is_forward=_access_is_forward)
+
 app.include_router(api.router)
 app.include_router(hosts_api.router)
 app.include_router(forward_api.router)
@@ -768,11 +800,13 @@ app.include_router(launch_api.router)
 app.include_router(scim.router)
 
 def spa_reserved(path: str) -> bool:
-    """Prefixes that belong to the API and the agent endpoints: an unknown path under them is a 404,
-    never the SPA page with 200 (clients, install scripts and tests would mistake HTML for an
-    answer — e.g. `/agent/python/../../etc/passwd` used to get index.html when the UI was built)."""
+    """Prefixes that belong to the API, the agent and the installer endpoints: an unknown path under
+    them is a 404, never the SPA page with 200 (clients, install scripts and tests would mistake HTML
+    for an answer — e.g. `/agent/python/../../etc/passwd` used to get index.html when the UI was
+    built). `install`: an invalid install link answers exactly like an unknown path (api.py
+    `_as_unknown_path`), and `curl … | sh` must never receive the HTML page as a script."""
     p = path.lstrip("/")
-    return any(p == pre or p.startswith(pre + "/") for pre in ("api", "agent", "scim"))
+    return any(p == pre or p.startswith(pre + "/") for pre in ("api", "agent", "scim", "install"))
 
 
 if FRONTEND_DIST.exists():

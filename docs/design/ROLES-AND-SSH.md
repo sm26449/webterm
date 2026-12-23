@@ -24,8 +24,8 @@ the function names won't.
    convenience or guardrail once a user has a shell on the host. In the catalogue, each
    permission that amounts to a shell carries a **⚑ shell-equivalent** flag.
 2. **Model: roles plus scoped bindings.** A *role* is a named set of permissions (the "what").
-   A *binding* attaches one role to one user over one *scope*: all hosts, a folder, a tag, or a
-   single host (the "where"). On a given host, a user's effective permissions are the union of
+   A *binding* attaches one role to one user over one *scope*: all hosts, a folder, a folder with
+   all its subfolders (3.13), a tag, or a single host (the "where"). On a given host, a user's effective permissions are the union of
    every binding whose scope matches that host. There are no deny rules in 3.6, because a union
    is easier to reason about and explain. The `require_2fa` step-up stays as the one implicit
    "deny unless".
@@ -149,7 +149,7 @@ Docs to update in 3.6.0: `ARCHITECTURE.md` "Why there is no RBAC", `FUTURE-DIREC
 | **Principal** | Who is acting: a `user` (cookie), a `token` (Bearer `wt_…`), an `ssh` connection (3.7, which resolves to a user), or a `guest` (share or replay token, never a role holder). |
 | **Permission** | A string id from the catalogue (§A.4). Either **global** (instance-level) or **host-scoped**. |
 | **Role** | A named set of permissions. Built-in roles are immutable; custom roles can be edited. |
-| **Scope** | `all` \| `folder:<name>` \| `tag:<name>` \| `host:<id>`. |
+| **Scope** | `all` \| `folder:<name>` \| `subtree:<name>` (3.13) \| `tag:<name>` \| `host:<id>`. |
 | **Binding** | (user, role, scope [, expires]). A user may have several. |
 | **Effective permissions on host H** | The union of `role.perms` over bindings whose scope matches H. |
 | **Global permissions** | Taken **only from bindings with scope `all`**. A global permission in a role bound to `folder:prod` is ignored, and the UI shows a warning. Otherwise "Admin on folder lab" would mean "admin of the whole instance". |
@@ -239,8 +239,16 @@ query, which both the UI and the alerts fan-out need.
 
 **Matching rules:**
 
-- `folder` is a flat string column today (`hosts.folder`), so matching is exact. If folders later
-  gain hierarchy, `folder:prod/*` can become a prefix match.
+- `folder` matches **exactly** (`hosts.folder` = the value). Folder names may nest with `/`
+  (`kolokat/project-x/nodes`) and the sidebar shows a tree, but a `folder:kolokat` binding never
+  covers `kolokat/project-x` (INV-17): bindings made before 3.13 must not widen on upgrade.
+- `subtree` (3.13) matches the folder and every folder under it, **segment-wise**
+  (`authz.folder_in_subtree`): `prod/web` is under `prod`, `prod2` is not. The value must be
+  canonical (no empty part, no leading/trailing `/`, no `.`/`..`, at most 120 characters; 400
+  `authz.badSubtree` otherwise). The host's folder is compared as stored, so an odd legacy name
+  (`/prod/web`) can only fail to match. New host folders are normalised on save
+  (`hostmodel.norm_folder`: parts trimmed, empty parts dropped, `.`/`..` refused). The root folder
+  of an integration token uses the same helper.
 - `tags` is a comma-separated lowercase column. Matching tokenises it, using the same parser as
   `hostmodel.tag_list`.
 - `host:<id>` is an exact match.
@@ -299,7 +307,8 @@ Derived capabilities, which deliberately have **no bit of their own**:
 |---|---|
 | `hosts.create` | Add host, import CSV, test connection, pending SSH key, enroll groups (create, list, revoke). Also needed to move a host between folders or tags. |
 | `hosts.enroll` | Issue short enrollment tokens through the API (`/api/enroll-tokens`). Only an automation token with the `enroll` scope uses it, and only under the root folder fixed on that token; it does not see, move or edit existing hosts. Narrower than `hosts.create` so that a token can hold it while `hosts.create` stays in `TOKEN_NEVER`. |
-| `hosts.sync` | Keep hosts in step and retire them through the API (`/api/integration/hosts`). Only an automation token with the `hosts` scope uses it, only on agent hosts in the root folder fixed on that token or below it, and never beyond what its creator can do on that host (`host.view` / `host.edit` / `host.admin`). A crown-jewel host is invisible to it; a *Require 2FA* host can only be read. |
+| `hosts.sync` | Keep hosts in step and retire them through the API (`/api/integration/hosts`). Only an automation token with the `hosts` scope uses it, only on agent hosts in the root folder fixed on that token or below it, and never beyond what its creator can do on that host (`host.view` / `host.edit` / `host.admin`). A crown-jewel host is invisible to it; a *Require 2FA* host can only be read. With the `remote` scope on the same token, SSH and telnet hosts under the root are in its reach too. |
+| `hosts.remote` | Create SSH and telnet hosts and replace their credentials through the API (`POST /api/integration/hosts`, `PUT /api/integration/hosts/{id}/credential`, 3.13). Only an automation token with the `remote` scope uses it, only under the root folder fixed on that token. An SSH host must come with its expected host key, pinned at creation (no TOFU, INV-03); credentials are write-only; it never creates, flags or touches a *Require 2FA* host (INV-06); a jump target only through an agent host under the same root on which the creator holds `forward.manage`. The creator must also hold `hosts.create`. |
 | `hosts.export` | CSV export. Filtered to visible hosts in any case. |
 | `settings.manage` | Command guard, watermark, SMTP/webhook (+ tests), alert thresholds, forward domain, deploy-key policy, update-check toggle and refresh. |
 | `users.manage` | Create and delete accounts; add and remove role bindings (subject to the no-escalation rule, §A.6.6). |
@@ -340,7 +349,7 @@ shell-integration command, own SSH keys (3.7), and `/api/me/permissions`.
 | Host: host.wake | ✓ | ✓ | ✓ | — |
 | Host: host.edit, host.admin | ✓ | ✓ | — | — |
 | Host: ssh.login (3.7) | ✓ | ✓ | ✓ | — |
-| Global: hosts.create, hosts.enroll, hosts.sync, hosts.export | ✓ | ✓ | — | — |
+| Global: hosts.create, hosts.enroll, hosts.sync, hosts.remote, hosts.export | ✓ | ✓ | — | — |
 | Global: settings.manage | ✓ | ✓ | — | — |
 | Global: users.manage | ✓ | ✓ (cannot touch Owners) | — | — |
 | Global: roles.manage | ✓ | ✓ (no-escalation) | — | — |
@@ -494,6 +503,19 @@ These routes return data about more than one host. Each one filters with
   then limits every call to agent hosts under the token's root folder and to what the creator
   holds on that host. `host.edit` and `host.admin` stay in `TOKEN_NEVER`: the token never
   reaches the browser's host routes (credentials, connection, step-up, uninstall).
+- Both integration scopes also open `GET /api/integration/health` (3.13), the readiness and
+  version probe for the orchestrator. It reveals the version only to a token holder; agent counts
+  need scope `hosts` (an `enroll`-only token sees no existing hosts, so it gets `null`).
+- Scope `remote` (3.13, same integration and root folder, may share a token with `enroll` and
+  `hosts`): opens `POST /api/integration/hosts` (create an SSH or telnet host under the root) and
+  `PUT /api/integration/hosts/{id}/credential` (replace its credential, write-only). Ceiling: the
+  single permission `hosts.remote`; the creator must also still hold `hosts.create`. On a token
+  that also has `hosts`, the SSH and telnet hosts under the root join the reach of the `hosts`
+  routes (list, rename, move, retire); a `hosts` token without `remote` sees agent hosts only, as
+  before. An SSH host needs its expected host key, pinned at creation (INV-03, no TOFU); the
+  token never changes an existing pin, never sets or clears *Require 2FA* on these hosts and never
+  touches a *Require 2FA* host (INV-06). A jump target goes only through an agent host under the
+  same root, not *Require 2FA*, on which the creator holds `forward.manage`.
 - `security.require_scope` currently returns `{"id": None, …}`. With `authz.Principal`, the token
   finally has an `actor_id` (its creator) and `via=token:<id>` in the audit log.
 
@@ -503,7 +525,10 @@ These rules are enforced server-side in the binding and role endpoints:
 
 1. You can bind role R at scope S only if **R.perms ⊆ your effective perms at every host in S**
    (global perms: ⊆ your global perms) **and S ⊆ your scope**. An Admin over `folder:lab` cannot
-   make anyone Operator over `all`.
+   make anyone Operator over `all`. For folders (3.13, INV-17): `subtree:X` needs your perms at
+   `all` or through a `subtree` binding on X or an ancestor of X; a `folder:X` binding is not
+   enough (the grant would reach subfolders created later). Holding `subtree:X` lets you grant
+   `folder:X/Y` and `subtree:X/Y`. The same check runs for SSO group mappings and token roles.
 2. Only Owners can create, remove or edit Owner bindings.
 3. You can **never** add a binding to yourself.
 4. The last Owner cannot be removed, demoted or deleted. This extends today's "cannot delete the
@@ -554,7 +579,7 @@ which hosts exist and are 2FA.
 ### A.7 SSO / OIDC
 
 - **Mapping:** the `oidc_group_roles` table, edited in Settings → People & roles → SSO mapping.
-  Optional bootstrap: `WEBTERM_OIDC_ROLE_MAP="ops=operator@folder:prod;admins=admin@all"`, read
+  Optional bootstrap: `WEBTERM_OIDC_ROLE_MAP="ops=operator@folder:prod;admins=admin@all"` (scopes: `all`, `folder:<name>`, `subtree:<name>`, `tag:<name>`, `host:<name>`), read
   only when the table is empty, so the UI stays the source of truth afterwards. `oidc.py`
   already extracts `groups` (`_claims_groups`).
 - **At every SSO login** (`oidc_api.callback`, login branch): compute the desired set from
@@ -1681,9 +1706,10 @@ describe the pre-3.6 state this design started from.
 | `/install/{enroll_token}` | GET | — | P | |
 | `/install/group/{group_token}` | GET | — | P | auto-created host lands in the group's folder → in scope for that folder's bindings |
 | `/agent/uninstalled` | POST | — | P | host token |
-| `/agent/ptyd.py` | GET | — | P | |
-| `/agent/python/{target}` (3.6.9) | GET | — | P | host token (portable Python; pinned + SHA-256-verified tarballs only) |
-| `/agent/shell-integration.sh` | GET | — | P | |
+| `/agent/ptyd.py` | GET | — | P | host token (3.13); without it the unknown-path 404 |
+| `/agent/python/{target}` (3.6.9) | GET | — | P | host token (portable Python; pinned + SHA-256-verified tarballs only); without it the unknown-path 404 (3.13) |
+| `/agent/shell-integration.sh` | GET | — | P | host token (3.13); without it the unknown-path 404 |
+| `/agent/shell-integration/{cap}` (3.13) | GET | — | P | the path capability from `/api/shell-integration/command` (10 min, 5 uses); else the unknown-path 404 |
 | `/__wtfwd/auth` | GET | — (handler checks `forward.use`) | P + H(slug→host) | PUBLIC route (the session cookie is validated in the handler); 3.6.0 checks `forward.use` on the forward's host before issuing the ticket: invisible host → the same 404 as a missing forward |
 | `/api/webauthn/login/options` | POST | — | P | |
 | `/api/webauthn/login/verify` | POST | — | P | |
@@ -1774,6 +1800,9 @@ describe the pre-3.6 state this design started from.
 | `/api/integration/hosts/{host_id}` | GET | `hosts.sync` | G | 404 outside the root, identical to a missing host |
 | `/api/integration/hosts/{host_id}` | PATCH | `hosts.sync` | G | creator needs `host.edit` on the host (`host.admin` to turn Require 2FA on, never off); folder stays under the root; a Require 2FA host is refused (INV-06), a crown-jewel one is a 404 |
 | `/api/integration/hosts/{host_id}` | DELETE | `hosts.sync` | G | creator needs `host.admin`; refused for Require 2FA hosts and while sessions are live; `?dry_run=true`; idempotent |
+| `/api/integration/health` | GET | `hosts.sync` ∪ `hosts.enroll` | G | readiness/version probe for an orchestrator (3.13); automation token with scope `hosts` or `enroll` only (a cookie gets 403 `enroll.tokenOnly`); version, DB, webhook queue, the calling token's own expiry; agent counts only with scope `hosts`, under the token's root and limited to hosts its creator sees (`null` for an `enroll`-only token). `/healthz` stays anonymous and says nothing about the product |
+| `/api/integration/hosts` | POST | `hosts.remote` | G | automation token with scope `remote` only (3.13); creates an SSH/telnet host under the token's root with the browser's validation; SSH needs `host_key`, pinned at creation (INV-03); never Require 2FA (INV-06); jump only via an agent host under the root (creator needs `forward.manage`); 120 per token per hour |
+| `/api/integration/hosts/{host_id}/credential` | PUT | `hosts.remote` | G | creator needs `host.edit`; SSH/telnet hosts under the root only; write-only; no re-pin of an existing host key; refused on Require 2FA hosts; conditional on the target read (INV-01) |
 
 ### A.4 Instance settings, backups, signing (G)
 
