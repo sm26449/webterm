@@ -401,7 +401,9 @@ async def _installer_wrapper_checks(script):
     code, out, log, d = run_wrapper(st, [], uid="0", cmd='mkdir gw && chmod 775 gw && cp script gw/i.sh && sh gw/i.sh --help')
     check("--help merge şi dintr-un dosar în care scrie grupul (nu schimbă nimic)",
           code == 0 and "Usage:" in out and not log, (code, out[-300:]))
-    code, out, log, d = run_wrapper(st, [], uid="0", cmd='sh script --yes')
+    # `sudo sh fişier` pune SUDO_UID = cel care a descărcat fişierul (aici utilizatorul real al testului:
+    # root local, runner pe CI) — fără el, pe CI fişierul ar fi „al altui utilizator"
+    code, out, log, d = run_wrapper(st, [], uid="0", cmd='sh script --yes', env={"SUDO_UID": str(os.getuid())})
     check("citit întâi (`sudo sh evershell-install.sh`): merge şi aminteşte să ştergi fişierul (are tokenul)",
           code == 0 and "BODY uid=1001" in out and "Delete it now:   rm -f '%s/script'" % d in out, (code, out[-300:]))
 

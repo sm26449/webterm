@@ -83,6 +83,10 @@ def one_json(stdout):
 
 
 SHELLS = [("dash", ["dash"]), ("bash", ["bash"])]
+# CI rulează ca utilizator obişnuit (runner, uid 1001), local ca root: fişierele create de test sunt ale
+# utilizatorului real, deci `id`-ul fals trebuie să-l raporteze pe el, nu un 1000 inventat
+REAL_UID = os.getuid()
+REAL_USER = __import__("pwd").getpwuid(REAL_UID).pw_name
 if shutil.which("busybox"):
     SHELLS.append(("busybox sh", ["busybox", "sh"]))
 
@@ -139,7 +143,7 @@ def root_part_checks(script):
                   # busybox sh rulează applet-ul ei `id` înaintea celui fals din PATH (FEATURE_PREFER_APPLETS):
                   # acolo userul real e root — inofensiv aici (--current-user, --no-tmux, paşii 5-8 ecou)
                   j["ok"] is True and j["exit_code"] == 0 and j["error"] is None
-                  and j["user"] in (("tester",) if label != "busybox sh" else ("tester", "root"))
+                  and j["user"] in (("tester",) if label != "busybox sh" else ("tester", REAL_USER))
                   and j["home"].endswith("/home") and isinstance(j["changed"], list)
                   and j["steps"] == ["preflight", "user", "linger", "tmux", "python", "agent", "shell", "service"],
                   j)
@@ -470,10 +474,12 @@ def script_file_checks(script):
                  ("a file of the sudo caller, as root (SUDO_UID=4242)", 0o600, 4242, "4242", False, 2),
                  ("a symlink to a private file", 0o600, None, None, True, 6)]
         for case, mode, owner, sudo_uid, link, want in cases:
+            if owner is not None and REAL_UID != 0:
+                continue    # un fişier al altui utilizator se poate crea (chown) doar ca root
             d = new_dir()
             b = os.path.join(d, "bin")
             os.makedirs(b)
-            uid = "0" if sudo_uid else "1000"
+            uid = "0" if sudo_uid else str(REAL_UID)
             write_new(os.path.join(b, "id"), '#!/bin/sh\ncase "$1" in -u) echo %s ;; -un|-nu) echo tester ;; esac\n' % uid)
             sd = os.path.join(d, "dl")
             os.makedirs(sd, 0o700)
