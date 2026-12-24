@@ -359,8 +359,9 @@ async def gw():
     sid = uuid.uuid4().hex
     c = HConn(58, reply(b"one\ntwo\n", panes=2, zoomed=False))
     raw = await core.fetch_tmux_history(c, sid, 500)
-    check("gateway: cere history cu pane=\"active\"", c.sent == [{"sid": sid, "lines": 500, "pane": "active",
-                                                                  "op": "history"}], c.sent)
+    # 3.13.1: alături pleacă şi sonda de ecran alternativ (op `run`, vezi agent_v57_test)
+    check("gateway: cere history cu pane=\"active\"", [m for m in c.sent if m["op"] != "run"] == [
+        {"sid": sid, "lines": 500, "pane": "active", "op": "history"}], c.sent)
     check("gateway: captura e bytes (apelanţii neschimbaţi) cu panes=2", raw == b"one\ntwo\n" and raw.panes == 2,
           (raw, getattr(raw, "panes", None)))
     blk = core.build_history_block(raw, 100, 10)

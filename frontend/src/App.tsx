@@ -33,7 +33,7 @@ import TransfersWidget from './components/TransfersWidget'
 import Toasts, { ToastItem } from './components/Toasts'
 import CopyToast from './components/CopyToast'
 import { initialFleet, settleFleet, type FleetState, type FleetStatus } from './lib/fleetLoad'
-import { errText, api, ApiError, AppState, Host, isSessionLive, SETTINGS_RETURN_KEY, Session, Snippet, SplitView, setStepupCredentialProvider, setStepupHandler, withStepup } from './lib/api'
+import { errText, api, ApiError, AppState, Host, SETTINGS_RETURN_KEY, Session, Snippet, SplitView, setStepupCredentialProvider, setStepupHandler, withStepup } from './lib/api'
 import { hostAt, hostColor } from './lib/host'
 import { resolveSettingsTarget, type SettingsTarget } from './lib/settingsIndex'
 import { stepupPrompt, stepupSucceeded, totpCred, type StepupCred, type StepupResult } from './lib/stepup'
@@ -68,6 +68,7 @@ import { acceptDrop, beginDrag, endDrag, ownDragKind } from './lib/dragState'
 import type { PeerState } from './lib/broadcastGuard'
 import { byText } from './lib/sortText'
 import { type AuthSnap, authResetNeeded, markAlive, markConnectFailed, markGone, newTabRetention, retainOpenTabs } from './lib/tabRetention'
+import { IDLE_DEADLINE_EVENT, IDLE_WARN_SECS, nearestRemaining, warnSeconds, type IdleDeadlineDetail } from './lib/idleDeadline'
 
 /* localStorage „sigur": Safari cu „Block all cookies" / iframe sandbox aruncă SecurityError chiar la
    getItem (= cădere înainte de primul render), iar QuotaExceededError într-un useEffect ajungea în
@@ -828,32 +829,47 @@ function MainApp() {
   }, [selectedSid])
 
   // ── Avertizare ÎNAINTE de idle-lock (WCAG 2.2.1 „timing adjustable") ───────────────────
-  // Serverul blochează terminalele hosturilor cu 2FA după `idle_lock_seconds` fără INPUT şi nu
-  // trimite niciun preaviz: blocarea venea din senin, în mijlocul unei comenzi (audit 6.c1).
-  // Ţinem local ceasul activităţii (taste/pointer, throttled) şi cu 60 s înainte arătăm un
-  // banner non-modal cu numărătoare inversă + „Sunt încă aici", care împrospătează şi ceasul
-  // serverului (SessionView ascultă `wt-idle-ping`). Doar cât există un tab deschis cu o
-  // sesiune vie pe un host cu 2FA — altfel n-are de ce să apară.
-  const idleSecs = (appState as (AppState & { idle_lock_seconds?: number }) | null)?.idle_lock_seconds ?? 0
-  const lastActRef = useRef(Date.now())
+  // Serverul blochează terminalele hosturilor cu 2FA după `idle_lock_seconds` fără INPUT în ACEL
+  // terminal. Cu 60 s înainte arătăm un banner non-modal cu numărătoare inversă + „Sunt încă aici",
+  // care trimite `touch` pe fiecare terminal montat (SessionView ascultă `wt-idle-ping`).
+  // 3.13.1: numărătoarea urmează termenul REAL al fiecărui terminal 2FA montat şi deblocat
+  // (lib/idleDeadline.ts), nu un ceas global al ferestrei: înainte, o tastă în alt terminal oprea
+  // bannerul deşi cel cu 2FA se bloca oricum, iar un terminal deja blocat îl declanşa la nesfârşit.
+  const idleDeadlinesRef = useRef<Map<string, number>>(new Map())
   const [idleWarn, setIdleWarn] = useState<number | null>(null)
   const idleWarnRef = useRef<number | null>(null)
   idleWarnRef.current = idleWarn
   const [idleDismissed, setIdleDismissed] = useState(false)   // ✕ pe banner: tăcere până la următorul ciclu
+  const idleTick = useCallback(() => {
+    const remaining = nearestRemaining(idleDeadlinesRef.current, Date.now())
+    setIdleWarn(warnSeconds(remaining))
+    if (remaining === null || remaining > IDLE_WARN_SECS) setIdleDismissed(false)
+  }, [])
   const stillHere = useCallback(() => {
-    lastActRef.current = Date.now()
     setIdleWarn(null)
+    // fiecare terminal răspunde cu `lock_at` nou → îşi mută singur termenul
     window.dispatchEvent(new Event('wt-idle-ping'))
     api('/api/state').catch(() => {})      // ieftin; ţine şi cookie-ul de sesiune „cald"
   }, [])
+  useEffect(() => {
+    const onDeadline = (e: Event) => {
+      const d = (e as CustomEvent<IdleDeadlineDetail>).detail
+      if (!d || typeof d.sid !== 'string') return
+      if (d.at === null) idleDeadlinesRef.current.delete(d.sid)
+      else idleDeadlinesRef.current.set(d.sid, d.at)
+      idleTick()
+    }
+    window.addEventListener(IDLE_DEADLINE_EVENT, onDeadline)
+    const iv = setInterval(idleTick, 1000)
+    return () => { window.removeEventListener(IDLE_DEADLINE_EVENT, onDeadline); clearInterval(iv) }
+  }, [idleTick])
   useEffect(() => {
     let lastSeen = 0
     const onAct = () => {
       const now = Date.now()
       if (now - lastSeen < 1000) return     // throttle: evenimentele de pointer vin în rafală
       lastSeen = now
-      lastActRef.current = now
-      // cât bannerul e vizibil, orice activitate contează şi pe server: pointerul singur nu
+      // cât bannerul e vizibil, orice click / tastă contează şi pe server: pointerul singur nu
       // ajunge în PTY, deci fără ping serverul ar bloca oricum
       if (idleWarnRef.current != null) stillHere()
     }
@@ -864,22 +880,6 @@ function MainApp() {
       window.removeEventListener('pointerdown', onAct, true)
     }
   }, [stillHere])
-  const idleApplies = idleSecs > 0 && openTabs.some((sid) => {
-    const s = sessions.find((x) => x.id === sid)
-    const h = s && hosts.find((x) => x.id === s.host_id)
-    return !!s && !!h?.require_2fa && isSessionLive(s, hosts)
-  })
-  useEffect(() => {
-    if (!idleApplies) { setIdleWarn(null); return }
-    const tick = () => {
-      const remaining = Math.ceil(idleSecs - (Date.now() - lastActRef.current) / 1000)
-      if (remaining <= 60 && remaining > 0) setIdleWarn(remaining)
-      else { setIdleWarn(null); if (remaining > 60) setIdleDismissed(false) }
-    }
-    tick()
-    const iv = setInterval(tick, 1000)
-    return () => clearInterval(iv)
-  }, [idleApplies, idleSecs])
 
   // ── Alarma de host-key schimbat (SSH direct / jump) ───────────────────────────────────
   // Card persistent (`alertdialog`) cu amprenta fixată vs. cea primită, explicaţie şi două

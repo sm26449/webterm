@@ -1075,7 +1075,7 @@
  "info": {
   "description": "What an external control plane needs: enroll new machines, keep the hosts under a root folder in step, retire them, and receive host events. Every call carries an automation token (`Authorization: Bearer wt_…`) with the scope named on the operation; the token works only in the root folder fixed on it. Errors are `{detail, code, vars}`; branch on `code`. The signed launch (`POST /api/launch`, schema `LaunchAssertion`) is the exception: the browser calls it, with no token. Full prose: docs/INTEGRATION-KOLOKAT.md and docs/AUTOMATION-TOKENS.md.",
   "title": "EverShell integration API",
-  "version": "3.13.0"
+  "version": "3.13.1"
  },
  "openapi": "3.1.0",
  "paths": {

@@ -76,6 +76,28 @@ tmux session** puts the pane's real history above the tail:
   Then it pushes the screen into scrollback with `rows - 1` line feeds and homes the cursor, so
   that the tail, which often starts with absolute cursor positioning, cannot overwrite the last
   screen of history. The **unchanged** tail follows in the same frame.
+- **A full-screen app changes the seam** (since 3.13.1). While the pane is on the alternate screen
+  (Claude Code, vim, less, htop), tmux still returns the normal screen's history: the shell output
+  from before the app started. The app's own history is not in the terminal at all; it scrolls
+  inside the app. In parallel with the capture, the gateway asks tmux for
+  `#{alternate_on} #{mouse}` of the session's active pane through the agent's existing `run` op: a
+  fixed command, the session id checked as 32 hex characters, run under plain `/bin/sh` (with
+  `umask`). Only agents 65 and later are probed: older agents ignore `umask` and run `run` through
+  the login shell, so the user's profile would run on every attach. When `alternate_on` is `1`, the
+  seam says the app below is full-screen and the lines above are from before it started. Any other
+  answer, a failure or a timeout leaves the usual seam. A failed capture cancels the probe, and
+  after a successful capture the attach waits at most 0.5 s more for it.
+- **The replay restores tmux's mouse modes** (since 3.13.1). The tmux client sends
+  `?1006h ?1000h ?1002h` to its terminal only when it starts or resizes; `refresh-client` does not
+  resend them. A fresh browser therefore rarely finds them in the tail, and without them xterm kept
+  the wheel for its own scrollback, so the wheel never reached the app or tmux's copy mode. When
+  the probe reports `mouse` = `1`, the replay starts with exactly those modes (even when the
+  history is empty), on a fresh attach and on a full resync (tab back from the background,
+  unlock), since both make the browser reset the terminal. Later toggles in the tail still win.
+  Read-only clients (watchers, read-only share guests) do not get them: with mouse tracking on,
+  xterm hands the wheel to the app, and a client that cannot send input could no longer scroll. A
+  reconnect in the same page also uses the browser's own `modeRestoreSeq`
+  (`frontend/src/lib/termmodes.ts`).
 - **The commands panel still works** because the tail is unchanged: OSC 133 markers come from the
   tail, exactly as before. `capture-pane` drops OSC sequences, so the history above has none.
 - **The seam is not deduplicated, on purpose.** Lines the tail scrolls into xterm's scrollback can

@@ -810,6 +810,21 @@ class HConn(FakeConn):
         return self.reply
 
 
+class AltConn(HConn):
+    """HConn care răspunde separat la op-ul `run` (sonda de ecran alternativ, 3.13.1)."""
+    def __init__(self, version, backend, reply=None, run_reply=None, run_delay=0.0):
+        super().__init__(version, backend, reply=reply)
+        self.run_reply, self.run_delay = run_reply, run_delay
+
+    async def request(self, op, timeout=20.0, **fields):
+        if op != "run":
+            return await super().request(op, timeout, **fields)
+        self.sent.append(dict(fields, op=op))
+        if self.run_delay:
+            await asyncio.sleep(self.run_delay)
+        return self.run_reply
+
+
 class HHub:
     def __init__(self, src, rows=24):
         self.src, self.rows, self.locked = src, rows, False
@@ -851,7 +866,8 @@ async def gw_history():
     got = await core.attach_replay(sid, HHub(c), 10000, 30)
     # `pane: "active"` (gateway 3.6): un agent 57 ignoră câmpul — vezi agent_v58_test
     check("tmux v57: op history cerut cu sid + lines = sb",
-          c.sent == [{"sid": sid, "lines": 10000, "pane": "active", "op": "history"}], c.sent)
+          [m for m in c.sent if m["op"] != "run"] == [{"sid": sid, "lines": 10000, "pane": "active", "op": "history"}],
+          c.sent)
     check("tmux v57: istoric (cu culori) + îmbinare DEASUPRA cozii neschimbate",
           got.startswith(b"\x1b[0m\x1b[32mold 1\x1b[0m\r\nold 2") and got.endswith(plain_tail)
           and core.HISTORY_SEAM in got and got.index(core.HISTORY_SEAM) < len(got) - len(plain_tail))
@@ -868,6 +884,68 @@ async def gw_history():
     check("stream_is_plain: pty / telnet / serial / închisă → da",
           all(core.stream_is_plain(HHub(HConn(57, b))) for b in ("pty", "telnet", "telnet-fwd", "serial-fwd"))
           and core.stream_is_plain(None))
+
+    # ── 3.13.1: aplicaţie pe ecranul alternativ → îmbinarea spune că deasupra e shell-ul de dinainte;
+    #    opţiunea `mouse` a tmux → replay-ul repune modurile de mouse ale clientului tmux ──
+    probe = "tmux -L webterm display-message -p -t 'wt-%s:' '#{alternate_on} #{mouse}'" % sid
+    for label, run_reply, want_alt, want_mouse in (
+            ("alt=1 mouse=1", {"ok": True, "exit_code": 0, "stdout": "1 1\n"}, True, True),
+            ("alt=0 mouse=1", {"ok": True, "exit_code": 0, "stdout": "0 1\n"}, False, True),
+            ("alt=1 mouse=0", {"ok": True, "exit_code": 0, "stdout": "1 0\n"}, True, False),
+            ("tmux vechi, mouse gol", {"ok": True, "exit_code": 0, "stdout": "1 \n"}, True, False),
+            ("tmux a eşuat (exit 1)", {"ok": True, "exit_code": 1, "stdout": ""}, False, False),
+            ("ieşire ciudată", {"ok": True, "exit_code": 0, "stdout": "1 1 1"}, False, False),
+            ("ieşire ciudată 2", {"ok": True, "exit_code": 0, "stdout": "x 1"}, False, False),
+            ("run_limit", {"ok": False, "code": "run_limit"}, False, False)):
+        c = AltConn(65, "tmux", reply=good, run_reply=run_reply)
+        got = await core.attach_replay(sid, HHub(c), 10000, 30)
+        runs = [m for m in c.sent if m["op"] == "run"]
+        check("sonda %s: comanda FIXĂ, sub /bin/sh (umask)" % label,
+              runs == [{"op": "run", "cmd": probe, "cmd_timeout": core.ALT_PROBE_TIMEOUT, "umask": 0o077}], runs)
+        if want_alt:
+            check("sonda %s: îmbinarea de ecran complet, nu „history above\"" % label,
+                  core.HISTORY_SEAM_ALT in got and core.HISTORY_SEAM not in got and got.endswith(plain_tail))
+        else:
+            check("sonda %s: îmbinarea obişnuită, neschimbată" % label,
+                  core.HISTORY_SEAM in got and core.HISTORY_SEAM_ALT not in got and got.endswith(plain_tail))
+        if want_mouse:
+            check("sonda %s: modurile de mouse tmux la ÎNCEPUTUL replay-ului, o dată" % label,
+                  got.startswith(core.TMUX_MOUSE_MODES + b"\x1b[0m\x1b[32mold 1")
+                  and got.count(core.TMUX_MOUSE_MODES) == 1)
+        else:
+            check("sonda %s: fără moduri de mouse adăugate" % label,
+                  got.startswith(b"\x1b[0m\x1b[32mold 1") and core.TMUX_MOUSE_MODES not in got)
+    c = AltConn(65, "tmux", reply=enc(b""), run_reply={"ok": True, "exit_code": 0, "stdout": "1 1\n"})
+    got = await core.attach_replay(sid, HHub(c), 10000, 30)
+    check("istoric gol + mouse=1: doar modurile de mouse + coada, fără îmbinare",
+          got == core.TMUX_MOUSE_MODES + plain_tail, got[:80])
+    check("TMUX_MOUSE_MODES: doar comutări DECSET de mouse (nimic de ecran / alt-screen)",
+          not core.ALT_SCREEN_RE.search(core.TMUX_MOUSE_MODES)
+          and core.TMUX_MOUSE_MODES == b"\x1b[?1006h\x1b[?1000h\x1b[?1002h")
+    check("alt: un sid care nu e hex strict nu ajunge niciodată într-o comandă",
+          await core.fetch_pane_state(AltConn(65, "tmux"), "x'; rm -rf / #") is None
+          and await core.fetch_pane_state(AltConn(65, "tmux"), sid.upper()) is None)
+    c64 = AltConn(64, "tmux", run_reply={"ok": True, "exit_code": 0, "stdout": "1 1"})
+    check("alt: agent pty / vechi / < 65 (run prin shell de login) → necunoscut, fără rulare",
+          await core.fetch_pane_state(AltConn(65, "pty"), sid) is None
+          and await core.fetch_pane_state(AltConn(56, "tmux"), sid) is None
+          and await core.fetch_pane_state(c64, sid) is None and c64.sent == [])
+    c = AltConn(65, "tmux", reply=good, run_reply={"ok": True, "exit_code": 0, "stdout": "1 1\n"})
+    got = await core.attach_replay(sid, HHub(c), 10000, 30, writable=False)
+    check("client read-only: îmbinarea de ecran complet, dar FĂRĂ modurile de mouse (rotiţa i-ar muri)",
+          core.HISTORY_SEAM_ALT in got and core.TMUX_MOUSE_MODES not in got)
+    c = AltConn(65, "tmux", reply=good, run_reply={"ok": True, "exit_code": 0, "stdout": "1 1"}, run_delay=30)
+    t0 = time.time()
+    got = await core.attach_replay(sid, HHub(c), 10000, 30)
+    check("alt: sonda lentă costă ataşarea cel mult PANE_PROBE_GRACE după captură; îmbinarea obişnuită, fără mouse",
+          core.HISTORY_SEAM in got and core.TMUX_MOUSE_MODES not in got
+          and time.time() - t0 < core.PANE_PROBE_GRACE + 0.5, time.time() - t0)
+    c = AltConn(65, "tmux", reply={"ok": False, "code": "multi_pane"},
+                run_reply={"ok": True, "exit_code": 0, "stdout": "1 1"}, run_delay=30)
+    t0 = time.time()
+    got = await core.attach_replay(sid, HHub(c), 10000, 30)
+    check("alt: captura eşuată → replay-ul de azi imediat (sonda anulată, nu aşteptată)",
+          got == plain_tail and time.time() - t0 < 2, time.time() - t0)
     out_path.unlink()
 
 

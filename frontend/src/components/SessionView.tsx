@@ -61,6 +61,7 @@ import { baseName, looksLikePath, resolveTermPath } from '../lib/termpath'
 import CoachTip from './CoachTip'
 import { TIP_TERMINAL_PASTE, TIP_TOOLBAR, isTipDismissed } from '../lib/coachtips'
 import { isWalkthroughDone } from '../lib/walkthrough'
+import { deadlineFromLockIn, publishIdleDeadline } from '../lib/idleDeadline'
 import { lockTextKeys, ssoStepupRedirect, stepupPrompt, unlockLabelKey, wsUnlockMessage, type StepupCred, type StepupMethod } from '../lib/stepup'
 
 // FileEditor (Monaco) e greu → lazy, exact ca-n FilePanel: intră în bundle doar când deschizi
@@ -907,6 +908,30 @@ export default function SessionView(props: {
     return () => window.removeEventListener('wt-idle-ping', onPing)
   }, [isLive, locked])
 
+  // Termenul de idle-lock AL ACESTUI terminal (lib/idleDeadline.ts), pentru bannerul din App.
+  // Vine de la server (`lock_at.lock_in`: la ataşare şi la fiecare `touch`) şi îl împingem noi la
+  // fiecare octet trimis — serverul numără orice input al owner-ului (taste, dar şi rotiţa trimisă
+  // ca raport de mouse). Blocat / demontat / sesiune încheiată → null: bannerul nu mai apare pentru
+  // un terminal pe care nu-l mai poate salva.
+  const lockIdleRef = useRef(0)
+  const lockDeadlineRef = useRef<number | null>(null)
+  const publishedDeadlineRef = useRef<number | null>(null)
+  const sidRef = useRef(session.id)
+  sidRef.current = session.id
+  const setLockDeadline = useCallback((at0: number | null) => {
+    // un watcher read-only nu poate amâna blocarea (serverul îi ignoră input-ul): n-are termen al lui
+    const at = readOnlyRef.current ? null : at0
+    lockDeadlineRef.current = at
+    // la tastare termenul se mută la fiecare octet: anunţăm doar mutările de peste o secundă faţă
+    // de ce am ANUNŢAT (nu faţă de ultima valoare — altfel o rafală de taste nu pleca niciodată, M4)
+    const pub = publishedDeadlineRef.current
+    if (pub === at || (pub !== null && at !== null && Math.abs(at - pub) < 1000)) return
+    publishedDeadlineRef.current = at
+    publishIdleDeadline(sidRef.current, at)
+  }, [])
+  useEffect(() => { if (!isLive || locked || readOnly) setLockDeadline(null) }, [isLive, locked, readOnly, setLockDeadline])
+  useEffect(() => () => publishIdleDeadline(sidRef.current, null), [])
+
   /** starea liniei pentru ecoul strâns (lib/echo.ts): ecran, cursor absolut, linia tastată (OSC 133).
       null = nicio linie de shell citibilă (fără shell integration, comandă în curs, TUI) → ecou grosier,
       ca înainte: acolo guardrail-ul nu aşteaptă oricum ecoul (judgePeers: doar `atPrompt && !echoed`). */
@@ -944,6 +969,7 @@ export default function SessionView(props: {
     const ws = wsRef.current
     if (ws?.readyState === WebSocket.OPEN) {
       ws.send(typeof data === 'string' ? new TextEncoder().encode(data) : data)
+      if (lockDeadlineRef.current !== null && lockIdleRef.current > 0) setLockDeadline(Date.now() + lockIdleRef.current * 1000)
       // rapoartele terminalului (mouse, focus, CPR, DA…) nu sunt taste: nu aşteaptă ecou (review 3.6.13, M2)
       if (sendIsReport(kind, data, pastingRef.current, cprRef.current > 0)) { prevKeyRef.current = null; return }
       const prev = prevKeyRef.current
@@ -972,7 +998,7 @@ export default function SessionView(props: {
     setInputFlash(true)
     clearTimeout(flashTimerRef.current)
     flashTimerRef.current = setTimeout(() => setInputFlash(false), 250)
-  }, [])
+  }, [setLockDeadline])
   // onUserData / peerCommands prin ref: handlerele terminalului sunt capturate la montare, iar un
   // panou trece din stiva keep-alive în split (şi înapoi) FĂRĂ remontare (3.6.12)
   const onUserDataRef = useRef(props.onUserData)
@@ -2264,7 +2290,11 @@ export default function SessionView(props: {
           setTimeout(() => {
             if (termRef.current) connect()
           }, 300)
+        } else if (msg.type === 'lock_at') {
+          if (typeof msg.lock_idle === 'number') lockIdleRef.current = msg.lock_idle
+          setLockDeadline(deadlineFromLockIn(msg.lock_in, Date.now()))
         } else if (msg.type === 'locked') {
+          setLockDeadline(null)
           setLocked(true); setLockErr(''); unlockCodeRef.current = ''; setUnlockCode('')
           setLockReason(typeof msg.reason === 'string' ? msg.reason : '')
           // idle-lock: history-ul de clipboard (posibile parole/tokenuri) nu supravieţuieşte blocării
@@ -2272,6 +2302,8 @@ export default function SessionView(props: {
         } else if (msg.type === 'unscrolled') {
           unscrollWaitRef.current?.(msg.was === true)
         } else if (msg.type === 'unlocked') {
+          // deblocarea a pus ceasul serverului la zi (hub.unlock → last_interaction = acum)
+          if (lockIdleRef.current > 0) setLockDeadline(Date.now() + lockIdleRef.current * 1000)
           setLocked(false); setUnlocking(false); setLockErr(''); unlockCodeRef.current = ''; setUnlockCode('')
         } else if (msg.type === 'unlock_failed') {
           setUnlocking(false)
@@ -2406,6 +2438,7 @@ export default function SessionView(props: {
     }
     ws.onclose = (ev) => {
       wsRef.current = null
+      setLockDeadline(null)      // fără socket nu mai putem amâna nimic; reataşarea aduce termenul nou
       clearTimeout(watchdogRef.current)
       if (!termRef.current) return // component unmounted
       // sesiune moartă: fetch-ul de istoric e one-shot — nu reprograma reconnect (gardă

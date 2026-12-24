@@ -234,6 +234,13 @@ async def main():
         await settle(lambda: not hub.locked)
         check("unlock cu TOTP proaspăt → deblocat (owner + invitat)",
               hub.locked is False and not any(x.locked for x in hub.clients))
+        # 3.13.1 (review M1): după deblocare clientul primeşte termenul NOU de idle-lock — o ataşare
+        # pornită blocată nu primise niciunul, iar bannerul de preaviz n-ar fi apărut deloc
+        await settle(lambda: bool(owner.json_msgs("lock_at")))
+        la = owner.json_msgs("lock_at")
+        check("după unlock: `lock_at` cu lock_in ≈ lock_idle (ceasul repornit la deblocare)",
+              la and isinstance(la[-1].get("lock_in"), (int, float))
+              and la[-1]["lock_in"] > hub.lock_idle - 5 and la[-1].get("lock_idle") == hub.lock_idle, str(la))
         check("authorized_at reporneşte la momentul factorului de deblocare",
               hub.authorized_at is not None and hub.authorized_at >= t0 - 1, str(hub.authorized_at))
         await core.sweep_stepup_caps()

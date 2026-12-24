@@ -9,6 +9,34 @@ back.
 
 ## [Unreleased]
 
+## [3.13.1] — 2026-12-24 · agent (65)
+
+### Fixed
+
+- **Scrolling up in a full-screen app no longer looks like lost history.** On reconnect, a terminal
+  running Claude Code, vim, less or htop showed only one screen, then the line "history above",
+  and above it very old lines (for example `dmesg` from boot). A full-screen app draws on the
+  terminal's alternate screen, so its history is never in the terminal, while tmux still hands
+  over the shell output from before the app started. The separator line now says so: the app below
+  is full-screen, scroll inside it, and the lines above are from before it started. Gateway only;
+  the agent is unchanged.
+- **The mouse wheel scrolls inside Claude Code and vim again after opening a terminal.** A terminal
+  opened in a new tab or on another device often could not scroll inside a full-screen app: the
+  wheel moved the browser's own copy of old lines instead. tmux announces mouse support only when
+  its client starts or resizes, and that moment had long left the replayed output. On attach the
+  gateway now asks tmux whether the mouse is on and, if so, replays tmux's mouse modes first. The
+  wheel then reaches the app, or tmux's own scrollback at a shell prompt, as it already did after a
+  resize. Gateway only; the agent is unchanged.
+- **The "Locking soon for inactivity" warning now matches what actually locks.** It counted down
+  from one clock for the whole window, so typing in any terminal reset it, while the server locks
+  each terminal on a 2FA host by the input in that terminal. "I'm still here" could not save a 2FA
+  terminal in a tab that was not open, and a terminal that was already locked kept bringing the
+  warning back after every pause. Each open, unlocked 2FA terminal now reports its own lock time,
+  taken from the server, and the warning follows the nearest one. A locked or closed terminal no
+  longer counts, and a tab that is not open locks as before and asks for the passkey when you
+  return to it. The absolute 60-minute limit since the last sign-in factor is not an inactivity
+  lock, so the button cannot extend it.
+
 ## [3.13.0] — 2026-12-23 · agent (65)
 
 ### Added

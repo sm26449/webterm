@@ -2,6 +2,7 @@
 (output suprimat + input refuzat server-side); reluarea cere un step-up passkey.
 Testăm mașina de stări a hub-ului + sweep-ul + refuzul de input, fără WS real."""
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -110,6 +111,23 @@ async def main():
     hub2.last_interaction = time.time() - 999
     await core.sweep_idle_locks()
     check("sweep: lock_idle=0 (fără 2FA) → nu se blochează", hub2.locked is False)
+
+    # ---- 3.13.1: `lock_at` pentru bannerul de preaviz: secundele rămase calculate pe server ----
+    hub3 = core.get_or_create_hub(row)
+    hub3.locked = False
+    hub3.lock_idle = 300
+    hub3.last_interaction = time.time() - 100
+    m = json.loads(hub3.lock_at_json())
+    check("lock_at: lock_in = lock_idle - inactivitate (~200 s), lock_idle trimis",
+          m["type"] == "lock_at" and 198 <= m["lock_in"] <= 200 and m["lock_idle"] == 300, m)
+    hub3.last_interaction = time.time() - 999
+    check("lock_at: termen depăşit → lock_in 0, nu negativ", json.loads(hub3.lock_at_json())["lock_in"] == 0)
+    hub3.locked = True
+    m = json.loads(hub3.lock_at_json())
+    check("lock_at: hub blocat → fără termen (bannerul nu mai numără)", m["lock_in"] is None and m["lock_at"] is None)
+    hub3.locked = False
+    hub3.lock_idle = 0
+    check("lock_at: fără idle-lock → fără termen", json.loads(hub3.lock_at_json())["lock_in"] is None)
 
     for h in list(core.hubs.values()):
         try:

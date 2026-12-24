@@ -419,6 +419,44 @@ async def t10_full_resync_brings_tmux_history():
     hub.out_f.close(); hub.cast_f.close()
 
 
+async def t10b_full_resync_restores_mouse_modes():
+    # 3.13.1 (review M2): resync-ul FULL face term.reset() în browser ca o ataşare proaspătă, deci
+    # modurile de mouse ale clientului tmux se repun şi aici — dar doar unui client care scrie.
+    orig = core.fetch_tmux_history
+
+    async def fake_history(src, sid, lines, timeout=core.HISTORY_TIMEOUT):
+        out = core.PaneHistory(b"vechi 1\n")
+        out.mouse = True
+        return out
+    core.fetch_tmux_history = fake_history
+    try:
+        for writable in (True, False):
+            sid = ("b1" if writable else "b2") + "0" * 30
+            hub = make_hub(sid)
+            ws = FakeWs()
+            client = core.BrowserClient(ws, hub)
+            client.writable = writable
+            client.replay_sb = 10000
+            hub.clients.add(client)
+            hub._source = lambda: HistSource()
+            hub.out_f.write(b"inainte\n")
+            client.pause()
+            client.push(b"inainte\n")
+            client.resume()
+            await run_sender_briefly(client, secs=0.5)
+            frames = binary_frames(ws)
+            data = frames[0] if frames else b""
+            if writable:
+                check("full + mouse=1: modurile de mouse tmux la începutul frame-ului de resync",
+                      data.startswith(core.TMUX_MOUSE_MODES + b"\x1b[0mvechi 1"), repr(data[:40]))
+            else:
+                check("full + mouse=1, client read-only: fără modurile de mouse",
+                      data.startswith(b"\x1b[0mvechi 1") and core.TMUX_MOUSE_MODES not in data, repr(data[:40]))
+            hub.out_f.close(); hub.cast_f.close()
+    finally:
+        core.fetch_tmux_history = orig
+
+
 async def t11_lossy_and_fallback_unchanged():
     sid = "a2" + "0" * 30
     hub = make_hub(sid)
@@ -515,6 +553,7 @@ def main():
     asyncio.run(t8_unlock_pause_resume_keeps_intent())
     asyncio.run(t9_locked_client_gets_no_resync())
     asyncio.run(t10_full_resync_brings_tmux_history())
+    asyncio.run(t10b_full_resync_restores_mouse_modes())
     asyncio.run(t11_lossy_and_fallback_unchanged())
     asyncio.run(t12_lock_during_history_wait_sends_nothing())
     asyncio.run(t13_resync_requested_during_wait_is_absorbed())

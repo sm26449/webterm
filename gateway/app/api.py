@@ -6528,7 +6528,7 @@ async def shared_ws(ws: WebSocket, token: str):
         grant = core.ws_grant(row["id"], "guest:" + client.id, "ws-attach",
                               client.tx_decide if client else None)
         replay_bytes = await core.attach_replay(row["id"], hub, sb, sb_rows, span=osc_span,
-                                                grant=grant)
+                                                grant=grant, writable=bool(client and client.writable))
         # 3.8 (§12.11.10): decizia invitatului (tokenul de share) re-verificată chiar înainte de
         # trimitere; refuzat → nimic din istoric (nici blocul tmux, aceeaşi decizie).
         # M2 (audit 3.9.1): fără înregistrări criptate nu există decizie de emisie, deci istoricul
@@ -6885,7 +6885,8 @@ async def browser_ws(ws: WebSocket, sid: str):
         decide = client.tx_decide if client else _ws_user_decider(
             ws.cookies.get(security.COOKIE_NAME), user["id"], sid, live=False)
         grant = core.ws_grant(sid, "user:%s" % user["id"], "ws-attach", decide)
-        replay = await core.attach_replay(sid, hub, sb, sb_rows, span=osc_span, grant=grant)
+        replay = await core.attach_replay(sid, hub, sb, sb_rows, span=osc_span, grant=grant,
+                                          writable=bool(client and client.writable))
         # 3.8 (§12.11.10): decizia WS-ului re-verificată chiar înainte de trimitere (contoarele
         # capturate înaintea ei); refuzat → nimic din istoric
         granted = not txhub.active() or await grant.before_emit()
@@ -6922,6 +6923,10 @@ async def browser_ws(ws: WebSocket, sid: str):
             hub.note_presence()       # igiena sesiunilor (3.7.1)
             await _send_osc133(client, hub, osc_span if replay_sent else None)
             client.sender_task = asyncio.create_task(client.sender())
+            if not start_locked and hub.lock_idle:
+                # 3.13.1: termenul de idle-lock DUPĂ decizia 2FA de mai sus (`init` pleacă înainte ca
+                # `hub.lock_idle` să fie pus pe un hub nou) — bannerul de preaviz numără după el
+                await client.send_text(hub.lock_at_json())
             if not start_locked:
                 # F5 / al doilea dispozitiv cu aceeași mărime: tail-ul redă doar diff-urile
                 # transmise, deci chenarele statice ale unui TUI pot lipsi, iar resize-ul
@@ -7119,6 +7124,10 @@ async def browser_ws(ws: WebSocket, sid: str):
                             # fereastră): factorul lui îi deblochează propria vedere
                             client.unlock()
                             await client.send_text(json.dumps({"type": "unlocked"}))
+                        # 3.13.1 (review M1): termenul nou de idle-lock după deblocare — o ataşare
+                        # pornită blocată n-a primit niciun `lock_at`, deci bannerul n-ar fi apărut
+                        if hub.lock_idle and not hub.locked and not client.locked:
+                            await client.send_text(hub.lock_at_json())
                         await hub.sync_guests()
                 elif ctl.get("type") == "kick":
                     # DOAR owner-ul (client autentificat) scoate un INVITAT (nu owner).
@@ -7145,9 +7154,7 @@ async def browser_ws(ws: WebSocket, sid: str):
                     # pe HTTP: un POST la 30 s ar umple jurnalul de audit cu zgomot. Un hub
                     # deja blocat NU se deblochează aşa (doar step-up-ul o face).
                     hub.touch(client)
-                    await client.send_text(json.dumps({
-                        "type": "lock_at",
-                        "lock_at": (hub.last_interaction + hub.lock_idle) if hub.lock_idle else None}))
+                    await client.send_text(hub.lock_at_json())
                 elif ctl.get("type") == "unscroll":
                     # „întoarce-mă la prompt" (agent 59): scoate sesiunea din istoricul tmux fără
                     # nicio tastă. Porţile (writable, blocare, ritm) sunt în hub; răspundem MEREU,

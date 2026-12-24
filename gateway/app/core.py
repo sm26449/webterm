@@ -628,6 +628,11 @@ HISTORY_SEAM = (b"\x1b[0m\x1b[2m\xe2\x94\x80\xe2\x94\x80 webterm: history above 
 HISTORY_SEAM_PANE = (b"\x1b[0m\x1b[2m\xe2\x94\x80\xe2\x94\x80 webterm: history of the active pane above "
                      b"(%d panes) \xc2\xb7 recent output below (the first lines may repeat) "
                      b"\xe2\x94\x80\xe2\x94\x80\x1b[0m")
+# Pane pe ecranul alternativ (vezi `fetch_pane_state`): deasupra e shell-ul de DINAINTE de aplicaţie,
+# iar istoricul aplicaţiei se derulează în ea, nu în terminal.
+HISTORY_SEAM_ALT = (b"\x1b[0m\x1b[2m\xe2\x94\x80\xe2\x94\x80 webterm: the app below is full-screen, "
+                    b"so its history is not in the terminal: scroll inside the app \xc2\xb7 "
+                    b"the lines above are from before it started \xe2\x94\x80\xe2\x94\x80\x1b[0m")
 
 
 # ── [history] tmux pane history + replay on attach ────────────────────────────────────────────────
@@ -637,11 +642,67 @@ class PaneHistory(bytes):
     pane zoom-at). Subclasă de bytes ca apelanţii existenţi (`if raw:`, build_history_block) să
     rămână neschimbaţi."""
     panes = 1
+    alt = False
+    mouse = False
 
 
 def history_seam(raw) -> bytes:
+    if getattr(raw, "alt", False) is True:
+        return HISTORY_SEAM_ALT
     panes = getattr(raw, "panes", 1)
     return HISTORY_SEAM_PANE % panes if panes > 1 else HISTORY_SEAM
+
+
+# 3.13.1: aplicaţia din pane e pe ecranul alternativ (Claude Code, vim, less, htop). Atunci tmux dă
+# tot istoricul ecranului NORMAL, adică ce era în shell ÎNAINTE de pornirea aplicaţiei (verificat pe
+# tmux 3.4: `alternate_on=1`, `history_size` = rândurile de dinainte, capture-pane le întoarce), iar
+# istoricul aplicaţiei nu e în terminal deloc. Îmbinarea obişnuită („history above") minţea: omul
+# căuta deasupra conversaţia şi găsea dmesg de la boot.
+#
+# Tot 3.13.1, mouse-ul: clientul tmux anunţă modurile de mouse (`?1000h ?1002h ?1006h`) DOAR la attach
+# şi la resize (refresh-client nu le retrimite). Coada de transcript (256 KiB) le pierde repede, mai ales
+# sub o aplicaţie care desenează mult. Un browser proaspăt rămânea atunci fără mouse-tracking: rotiţa
+# derula scrollback-ul LOCAL al xterm (istoricul vechi + îmbinarea) în loc să ajungă la tmux, deci în
+# Claude Code / vim nu se putea derula deloc, iar la shell nu intra în copy-mode-ul tmux. Sonda întreabă
+# şi opţiunea `mouse`, iar replay-ul repune exact modurile pe care tmux le-a dat clientului lui.
+_PANE_SID_RE = re.compile(r"[0-9a-f]{32}\Z")
+ALT_PROBE_TIMEOUT = 3
+# Sub agent 65 op-ul `run` ignoră `umask` şi rulează comanda prin shell-ul de LOGIN (`-lc`): profilul
+# omului (nvm, conda…) ar rula la fiecare ataşare, fără nicio acţiune a lui. Sonda doar de la 65.
+PANE_PROBE_MIN_AGENT = 65
+# după captură, cât mai aşteptăm sonda: ataşarea nu trebuie să plătească o sondă lentă (review 3.13.1, L1)
+PANE_PROBE_GRACE = 0.5
+# ce trimite tmux (3.4, verificat cu `script`) clientului la attach când `mouse on`; frontend-ul face
+# reset() înainte de replay, deci le scriem la începutul lui — comutările mai noi din coadă câştigă
+TMUX_MOUSE_MODES = b"\x1b[?1006h\x1b[?1000h\x1b[?1002h"
+
+
+def _flag(tok: str) -> Optional[bool]:
+    return True if tok == "1" else False if tok == "0" else None
+
+
+async def fetch_pane_state(src, sid: str, timeout: int = ALT_PROBE_TIMEOUT) -> Optional[tuple]:
+    """(alt, mouse) pentru pane-ul activ al sesiunii: True/False/None fiecare (None = nu ştim; un
+    tmux vechi care nu dă opţiuni în format lasă `mouse` gol). None de tot = sonda n-a mers (agent
+    fără tmux, eşec, timeout, limita de rulări). Fără modificare de agent: op-ul `run` existent, cu o
+    comandă FIXĂ (sid validat strict, hex), sub `/bin/sh` simplu (umask → agent ≥ 65 nu încarcă
+    profilul de login). Nu aruncă; necunoscut → replay-ul de azi, neschimbat."""
+    if (not history_capable(src) or (src.agent_version or 0) < PANE_PROBE_MIN_AGENT
+            or not isinstance(sid, str) or not _PANE_SID_RE.match(sid)):
+        return None
+    cmd = "tmux -L webterm display-message -p -t 'wt-%s:' '#{alternate_on} #{mouse}'" % sid
+    try:
+        resp = await asyncio.wait_for(src.run_command(cmd, timeout, umask=0o077), timeout + 1.0)
+    except Exception as e:            # noqa: BLE001 — AgentGone, timeout: necunoscut
+        log.debug("pane probe %s: %r", sid[:8], e)
+        return None
+    if not (isinstance(resp, dict) and resp.get("ok") and resp.get("exit_code") == 0):
+        return None
+    out = resp.get("stdout")
+    toks = out.split() if isinstance(out, str) else []
+    if not 1 <= len(toks) <= 2 or _flag(toks[0]) is None:
+        return None
+    return _flag(toks[0]), (_flag(toks[1]) if len(toks) == 2 else None)
 
 # secvenţe escape într-un rând de captură (str, deja decodat): CSI, şiruri OSC/DCS/SOS/PM/APC
 # (până la terminator sau final de rând), ESC + intermediari + final, ESC orfan
@@ -736,6 +797,17 @@ async def fetch_tmux_history(src, sid: str, lines: int,
     """Istoricul pane-ului tmux al sesiunii, sau None (agent vechi/pty, eşec, timeout). Nu aruncă."""
     if lines <= 0 or not history_capable(src):
         return None
+    # sonda de ecran alternativ în PARALEL cu captura: ataşarea nu aşteaptă mai mult decât azi;
+    # anulată la orice ieşire timpurie (captură eşuată = nimic de etichetat)
+    alt_task = asyncio.ensure_future(fetch_pane_state(src, sid))
+    try:
+        return await _fetch_history(src, sid, lines, timeout, alt_task)
+    finally:
+        if not alt_task.done():
+            alt_task.cancel()
+
+
+async def _fetch_history(src, sid: str, lines: int, timeout: float, alt_task) -> Optional[bytes]:
     try:
         # `pane="active"`: agentul ≥ 58 dă şi istoricul pane-ului activ când fereastra are mai multe
         # pane-uri; agentul 57 ignoră câmpul (răspunde `multi_pane`, fallback tăcut ca înainte)
@@ -756,6 +828,17 @@ async def fetch_tmux_history(src, sid: str, lines: int,
     if (isinstance(panes, int) and not isinstance(panes, bool) and 1 < panes <= 64
             and resp.get("zoomed") is not True):
         out.panes = panes
+    state = None
+    # sonda a pornit odată cu captura; peste PANE_PROBE_GRACE o lăsăm (anulată în `finally`)
+    done, _ = await asyncio.wait({alt_task}, timeout=PANE_PROBE_GRACE)
+    if done:
+        try:
+            state = alt_task.result()
+        except Exception:             # noqa: BLE001 — sonda nu strică ataşarea
+            state = None
+    if state:
+        out.alt = bool(raw) and state[0] is True     # fără istoric nu e nicio îmbinare de etichetat
+        out.mouse = state[1] is True
     return out
 
 
@@ -803,7 +886,7 @@ def _flushed_size(hub) -> Optional[int]:
 
 
 async def attach_replay(sid: str, hub, scrollback: int = 0, rows: int = 0,
-                        span: Optional[dict] = None, grant=None) -> bytes:
+                        span: Optional[dict] = None, grant=None, writable: bool = True) -> bytes:
     """Replay-ul unei ataşări PROASPETE: [istoric tmux + îmbinare] + coada de transcript.
 
     Istoricul se cere ÎNAINTE de citirea cozii: coada rămâne cât mai aproape de momentul în care
@@ -824,6 +907,11 @@ async def attach_replay(sid: str, hub, scrollback: int = 0, rows: int = 0,
         if raw:
             block = await asyncio.to_thread(build_history_block, raw, scrollback,
                                             rows or hub.rows)
+        # chiar şi cu istoric gol: modurile de mouse ale clientului tmux (vezi TMUX_MOUSE_MODES).
+        # Doar unui client care scrie: cu mouse-tracking pornit xterm dă rotiţa aplicaţiei, iar un
+        # watcher read-only / invitat read-only n-o poate trimite → n-ar mai derula nimic (L3).
+        if writable and getattr(raw, "mouse", False) is True:
+            block = TMUX_MOUSE_MODES + block
     limit = config.BROWSER_TAIL_BYTES if block else replay_tail_limit(scrollback, stream_is_plain(hub))
     if txhub.active():
         return block + await _attach_tail_tx(sid, hub, limit, span, grant)
@@ -1090,6 +1178,10 @@ class BrowserClient:
             if raw:
                 block = await asyncio.to_thread(build_history_block, raw, self.replay_sb,
                                                 self.hub.rows)
+            # clientul face term.reset() la resync, deci modurile de mouse se pierd la fel ca la o
+            # ataşare proaspătă (refresh-client nu le retrimite) — aceeaşi regulă ca attach_replay
+            if getattr(self, "writable", True) and getattr(raw, "mouse", False) is True:
+                block = TMUX_MOUSE_MODES + block
             # aşteptarea poate ţine secunde: re-verificăm garda de securitate de sus
             if self.locked or self.hub.locked:
                 self._drain_queue()
@@ -2314,6 +2406,17 @@ class SessionHub:
         # amână idle-lock-ul unei sesiuni 2FA în locul celui care a plecat de la tastatură
         if client.is_owner and getattr(client, "writable", True):
             self.last_interaction = now
+
+    def lock_at_json(self) -> str:
+        """Mesajul `lock_at` pentru UI (bannerul „se blochează în 60 s"). `lock_in` = secundele
+        rămase, calculate AICI: UI-ul nu poate scădea `lock_at` (epoch-ul serverului) din ceasul
+        browserului fără să moştenească diferenţa dintre ceasuri (3.13.1)."""
+        if not self.lock_idle or self.locked:
+            return json.dumps({"type": "lock_at", "lock_at": None, "lock_in": None,
+                               "lock_idle": self.lock_idle})
+        at = self.last_interaction + self.lock_idle
+        return json.dumps({"type": "lock_at", "lock_at": at, "lock_in": max(0.0, at - time.time()),
+                           "lock_idle": self.lock_idle})
 
     async def scroll_exit(self, client) -> bool:
         """„Întoarce-mă la prompt": scoate pane-ul din copy-mode-ul tmux (istoricul în care te
