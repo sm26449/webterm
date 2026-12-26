@@ -401,7 +401,7 @@ def perm(name: str, *, host: str | None = None, any_host: bool = False):
 How it composes with what exists today:
 
 - `perm()` **calls `security.require_user` or the token principal itself**, so a route has
-  exactly one auth dependency. `require_scope("read"|"run")` becomes a thin alias:
+  exactly one auth dependency. `require_scope("read"|"run")` became a thin alias (removed in 3.13.2):
   `perm("host.view", any_host=True, tokens=True)` and `perm("run", host="host_id", tokens=True)`.
   Routes that do not pass `tokens=True` reject Bearer tokens, which keeps today's allowlist
   semantics.
@@ -516,7 +516,7 @@ These routes return data about more than one host. Each one filters with
   token never changes an existing pin, never sets or clears *Require 2FA* on these hosts and never
   touches a *Require 2FA* host (INV-06). A jump target goes only through an agent host under the
   same root, not *Require 2FA*, on which the creator holds `forward.manage`.
-- `security.require_scope` currently returns `{"id": None, …}`. With `authz.Principal`, the token
+- `security.require_scope` (removed in 3.13.2) returned `{"id": None, …}`. With `authz.Principal`, the token
   finally has an `actor_id` (its creator) and `via=token:<id>` in the audit log.
 
 #### A.6.6 Managing users and roles: no escalation
@@ -1255,7 +1255,7 @@ the code is right and the reason is here.
 **Enforcement**
 
 - `perm()` returns exactly what `security.require_user` / `require_scope` returned, so handlers
-  did not change shape. `require_scope` is no longer used on routes; the token allowlist is
+  did not change shape. `require_scope` has been removed; the token allowlist is
   `perm(…, tokens="read"|"run")` on the same four routes.
 - **List routes never deny** (`list=True`). The text said a list passes "if the permission exists
   on ≥1 host"; an account with no access would then get 403s instead of the empty fleet that the
@@ -1678,7 +1678,7 @@ Legend:
 - **2FA**: the route also runs `stepup.require_host_stepup` (`su`), `stepup.require_fresh_factor` (`ff`), or
   the session-host step-up (`ssu`, `stepup.require_session_host_stepup`). Unchanged by 3.6; it runs
   after authz.
-- **Tok**: reachable with an automation token today (`require_scope`).
+- **Tok**: reachable with an automation token (`perm(…, tokens=…)`).
 - **⚠**: the route leaks cross-host information today for a scoped user and needs filtering.
 
 The table covers every route of every router mounted in `main.py` (`api.py`, `hosts_api.py`, `forward_api.py`, `backup_api.py`, `docker_api.py`, `services_api.py`, `deploy_keys_api.py`, `files_api.py`, `share_api.py`, `webauthn_api.py`

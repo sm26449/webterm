@@ -191,7 +191,7 @@ export default function HostOverview(props: {
           <span className="block truncate text-sm text-slate-200">{sessionTitle(s.title, t) || t('host.sessionFallback')}</span>
           <span className="block truncate text-2xs text-slate-600">
             {live ? t('host.stateActive') : s.state === 'lost' ? t('host.stateLost') : t('host.stateClosed')}
-            {s.exit_status != null ? ` · exit ${s.exit_status}` : ''} · {timeAgo(s.closed_at || s.created, t)}
+            {s.exit_status != null ? ` · ${t('common.exitCode', { code: s.exit_status })}` : ''} · {timeAgo(s.closed_at || s.created, t)}
           </span>
         </span>
         {s.connected_clients > 0 && <span className="flex shrink-0 items-center gap-1 text-2xs text-slate-500"><EyeIcon /> {s.connected_clients}</span>}

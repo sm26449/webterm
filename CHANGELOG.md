@@ -40,6 +40,27 @@ back.
   once, by at most 10 seconds (audit A2-1). The same drop now applies to a client that stops
   answering keepalives, and to a guest the owner kicks: kicking a stalled guest used to freeze the
   owner's own terminal. Message order is unchanged.
+- **A slow identity provider no longer freezes the gateway.** "Sign in with SSO" fetched the
+  provider's discovery document, exchanged the code and read its keys on the gateway's main loop.
+  When Authentik or DNS was slow, every click stalled every terminal and page for up to 10 seconds
+  per request. These calls now run on a worker thread.
+- **Outbound network calls have their own worker pool.** Alert emails and webhooks, push, cloud
+  backup, the update check, MQTT and the DNS lookups for SSH dials shared one small pool with the
+  work terminals depend on (replay on attach, history). A DNS outage combined with a burst of alerts
+  could fill it and stall every new attach. They now use a separate, bounded pool (audit A5-1).
+- **SFTP / FTPS backup servers go through the same address check as everything else.** Hosts,
+  forwards, SMTP, MQTT and webhooks already refused cloud metadata, link-local, multicast and
+  broadcast addresses; the off-host backup destination did not. It is now refused at save, at probe
+  and at every connection, including a name that resolves to such an address. A backup server on
+  your LAN or the same machine still works (audit A3-1).
+- **Someone with a stolen session could lock you out of managing your passkeys.** Five wrong
+  passwords on the passkey enroll/delete screen locked that check for 15 minutes, and during that
+  time it refused even your correct password. The step-up and account screens already let the
+  correct password through in that situation (so the owner can always change the password and end
+  the attacker's session). Both now use one implementation with that rule (audit A1-1).
+- **A test for the "locked client cannot keep the terminal awake" rule.** Removing the guard that
+  stops a locked client's scroll/mouse presence from postponing the idle lock passed every test;
+  now one fails (audit A6-1).
 - **The install guide pointed to v3.6.25.** `docs/INSTALL.md` told new operators to check out, and
   deploy, a release from October. It now names the current release. `scripts/check-version-pins.sh`
   checks every `git checkout`, `deploy.sh` and `upgrade.sh` example in README, docs and the site
@@ -58,12 +79,27 @@ back.
   - `CONTRIBUTING.md` says gitleaks scans the working tree (`--no-git`), not the history.
   - The ci-local step list includes `hscroll` and `mqtt`.
   - The docs index links SIGNED-LAUNCH and AGENT-63.
+  - Three recovery commands in `docs/RUNBOOK.md` failed as printed (audit Q7-4): clearing the
+    bootstrap marker did not name `docker-compose.prod.yml`; the "lost 2FA and recovery codes"
+    fallbacks combined `docker exec -it` with a script on standard input and needed the gateway
+    running, although they are meant for when it will not start (now a one-off `run -T`); and the
+    broker certificate renewal named a `mqtt-provision` command that a stock install does not have.
+  - `docs/FEATURES.md` no longer calls the status-bar clock a server clock (it is the browser's
+    clock in the chosen time zone) or promises the full history of everything a host printed
+    (history is capped per session) (audit Q7-6).
+- **English words in the Romanian interface.** The Add-host "Hostname / IP" label, the serial
+  console's Baud / Stop / Flow labels, the forward-domain setup steps, the "owner" badge in the
+  session roster, every "exit N" status, the event-loop "max" in Status, the title of a Docker logs
+  tab, the theme-import errors and the last-resort crash message now follow the chosen language.
 
 ### Removed
 
 - Unused code found by the audit: `alert_history.forget_user` (account deletion already does the
   same two deletes), `txhub.committed_at_db`, `core.fs_size`, `config.email_alerts_enabled`, and in
-  the frontend `CollapseLeftIcon`, `loadData`, `hasInsertTarget` and `jobStatusText`.
+  the frontend `CollapseLeftIcon`, `loadData`, `hasInsertTarget` and `jobStatusText`. A second pass
+  removed `security.require_scope` and `vault_mode`, `stepup.background_stepup_ok` (callers already
+  use `background_stepup_at`), `backup._check_staged_signing`, `wtbk.chunks_for`, nine unused
+  constants, `isDefaultSessionTitle` and 18 translation strings no screen showed any more.
 - A second copy of the capped request-body reader. Login, the CSV host import and signed launch now
   share `errors.read_capped_body`.
 

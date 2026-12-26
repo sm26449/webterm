@@ -1690,7 +1690,10 @@ export default function SessionView(props: {
     fitRef.current = fit
     searchRef.current = searchAddon
     // handle pt. E2E/debug: cu renderer WebGL/Canvas conținutul nu mai e în DOM ca
-    // text, deci testele (și tu, la debug) îl citesc din buffer prin instanța asta
+    // text, deci testele (și tu, la debug) îl citesc din buffer prin instanța asta.
+    // Expus și în build-ul de producție, intenționat (audit A4-1, 2026-12-26): porțile e2e/mobile
+    // rulează pe imaginea de producție, iar un script de pe aceeași origine poate oricum deschide
+    // singur /ws cu cookie-ul sesiunii și primi reluarea — handle-ul nu-i dă nimic în plus.
     ;((window as unknown as { __wtTerms?: Map<string, Terminal> }).__wtTerms ??= new Map()).set(session.id, term)
     // ţintă pentru „insert path" (motorul de upload tastează calea aici după commit)
     // false = n-am tastat (doar-citire / mut / socket închis): apelantul oferă „Copy" în loc
@@ -2924,7 +2927,7 @@ export default function SessionView(props: {
                             : c.label}{c.id === yourIdRef.current ? ` ${t('session.you')}` : ''}
                         </span>
                         {c.owner
-                          ? <span className="shrink-0 text-2xs text-slate-500">owner</span>
+                          ? <span className="shrink-0 text-2xs text-slate-500">{t('session.roleOwner')}</span>
                           : <span className={`shrink-0 text-2xs ${c.writable ? 'wt-warn' : 'text-slate-500'}`}>{c.writable ? t('session.canWrite') : t('session.canView')}</span>}
                         {!c.owner && (
                           <IconButton touch={false} onClick={() => { void kick(c) }} label={t('session.removeFromSession')}
@@ -3290,7 +3293,7 @@ export default function SessionView(props: {
           className="flex items-center gap-2 border-b border-ink-800 bg-ink-900/80 px-4 py-2 text-sm">
           {exited.reason === 'exited' ? (
             <span className="text-slate-400">
-              {t('session.sessionClosed')}{exited.status !== null ? ` (exit ${exited.status})` : ''}{t('session.historyBelow')}
+              {t('session.sessionClosed')}{exited.status !== null ? ` (${t('common.exitCode', { code: exited.status })})` : ''}{t('session.historyBelow')}
             </span>
           ) : (
             <span className="wt-danger">

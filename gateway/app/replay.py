@@ -34,7 +34,6 @@ LABEL_MAX = 80
 MAX_ACTIVE_PER_USER = 200          # plafon de link-uri active per cont (anti-abuz)
 MAX_ACTIVE_PER_SESSION = 20        # … şi per înregistrare
 OPENS_KEPT = 50                    # rânduri din jurnalul de deschideri păstrate per link
-ALERT_EVERY = 600                  # alerta „link deschis": cel mult una per link la 10 minute
 SPAN_CAP = 16384                   # o porţiune mascată nu trece de atât (cheie privată fără END)
 
 

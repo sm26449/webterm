@@ -783,7 +783,7 @@ class RouteSpec:
 def perm(name, *, host: Optional[str] = None, tokens: Optional[str] = None,
          list: bool = False, optional_host: bool = False, zero_is_self: bool = False):
     """FastAPI dependency factory: authenticates, authorizes and returns what the handler used
-    to get from `security.require_user` / `require_scope` (the same object), so a route keeps
+    to get from `security.require_user` (or a token principal), so a route keeps
     exactly ONE auth dependency.
 
     name          permission id, or a tuple of alternatives (any of them passes)

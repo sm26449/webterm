@@ -20,6 +20,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
 import weakref
 import urllib.error
@@ -39,6 +40,10 @@ log = logging.getLogger("webterm")
 # gateway-ul e o singură instanţă, deci un dict e de-ajuns; se pierde la restart (fereastră
 # de câteva minute — irelevant). Single-use: consumat la callback.
 _TXN: dict = {}
+# complete() rulează pe un fir din netnames.NET_POOL (reţeaua spre IdP nu mai blochează bucla),
+# iar begin() pe buclă: accesul la _TXN trece prin lacăt ca iterarea din _sweep să nu vadă dict-ul
+# schimbându-se sub ea
+_TXN_LOCK = threading.Lock()
 _TXN_TTL = 600.0        # 10 min între authorize şi callback
 _TXN_MAX = 10000        # plafon dur: /login e public, un flood n-are voie să umfle memoria
 
@@ -133,17 +138,19 @@ def invalidate_host(host_id):
 def begin(intent: str = "login", host_id: Optional[int] = None, address: str = "") -> str:
     """Porneşte un flow: generează state/nonce/PKCE, le ţine server-side, întoarce URL-ul de
     authorize. `intent`='login'|'stepup'; `host_id` pentru step-up."""
-    mine = [k for k, value in _TXN.items() if value.get("address") == address]
-    if len(mine) >= 16:
-        _TXN.pop(mine[0])
-    _sweep()
     state = _b64url(os.urandom(24))
     nonce = _b64url(os.urandom(24))
     verifier = _b64url(os.urandom(48))
     challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
-    _TXN[state] = {"ts": time.time(), "nonce": nonce, "verifier": verifier,
-                   "intent": intent, "host_id": host_id, "address": address,
-                   "host_ceremony": host_ceremony(host_id) if intent == "stepup" and host_id else None}
+    ceremony = host_ceremony(host_id) if intent == "stepup" and host_id else None
+    with _TXN_LOCK:
+        mine = [k for k, value in _TXN.items() if value.get("address") == address]
+        if len(mine) >= 16:
+            _TXN.pop(mine[0])
+        _sweep()
+        _TXN[state] = {"ts": time.time(), "nonce": nonce, "verifier": verifier,
+                       "intent": intent, "host_id": host_id, "address": address,
+                       "host_ceremony": ceremony}
     params = {
         "response_type": "code",
         "client_id": config.OIDC_CLIENT_ID,
@@ -384,7 +391,8 @@ def _groups_readable(claims: dict) -> bool:
 def complete(state: str, code: str) -> dict:
     """Consumă state-ul, schimbă codul, validează `id_token`, verifică grupul. Întoarce
     {sub, email, intent, host_id, groups}. Ridică OidcError la orice nepotrivire."""
-    txn = _TXN.pop(state, None)      # single-use
+    with _TXN_LOCK:
+        txn = _TXN.pop(state, None)  # single-use
     if not txn:
         raise OidcError("unknown or expired state")
     if time.time() - txn["ts"] > _TXN_TTL:

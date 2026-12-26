@@ -1905,7 +1905,7 @@ async def me_permissions(user=Depends(security.require_user)):
 
 # ── [tokens] Token-uri de automatizare ────────────────────────────────────────────────
 # Cerute de auditul extern pentru joburi de mentenanţă / monitorizare. Nu sunt conturi:
-# merg pe o listă albă mică (`security.require_scope`), au expirare obligatorie şi NU pot
+# merg pe o listă albă mică (`authz.perm(tokens=…)`), au expirare obligatorie şi NU pot
 # atinge hosturile cu 2FA. Crearea/revocarea se fac doar din browser, cu re-auth.
 TOKEN_SCOPES = ("read", "run", "enroll", "hosts", "remote")
 TOKEN_MAX_DAYS = 365
@@ -2922,7 +2922,7 @@ async def push_test(user=Depends(security.require_user)):
         raise ApiError(400, "push.noDevices", "no device is subscribed on this account")
     urow = await db.fetchone("SELECT push_lang FROM users WHERE id=?", user["id"])
     st = push.strings(urow["push_lang"] if urow else "en")
-    gone = await asyncio.to_thread(
+    gone = await netnames.to_net_thread(
         push.send, [(s["endpoint"], s["p256dh"], s["auth"]) for s in subs],
         st["test_title"], st["test_body"], "push-test")
     for ep in gone:
@@ -4698,7 +4698,7 @@ async def clear_history(request: Request, body: ClearHistoryIn | None = None,
 async def audit_list(request: Request, limit: int = 200, before: float = 0.0, q: str = "",
                      failed_only: bool = False,
                      user=Depends(authz.perm('audit.view', list=True))):
-    # `require_user`, nu `require_scope("read")`. Coloana `detail` conţine textul COMPLET al
+    # Fără `tokens=`: niciun token de automatizare. Coloana `detail` conţine textul COMPLET al
     # comenzilor rulate pe flotă, interogările de căutare, emailul şi IP-ul fiecărui operator —
     # adică exact conţinutul pe care toate celelalte citiri (`/transcript`, `/preview`,
     # `/search`, `/agent-log`) îl ţin deliberat în afara tokenurilor. Un token de automatizare

@@ -2182,7 +2182,8 @@ function MainApp() {
   // validează id-ul şi construieşte comanda). Acelaşi flux/2FA ca „Logs" din Services, mai jos.
   async function openContainerLogs(host: Host, container: string, name?: string) {
     const body: Record<string, unknown> = {
-      title: `logs: ${(name || container.slice(0, 12)).slice(0, 40)}`, tz: getTimezone(), docker_logs: container,
+      // Titlul se salvează pe server la creare, deci rămâne în limba utilizatorului din acel moment.
+      title: t('docker.logsTitle', { name: (name || container.slice(0, 12)).slice(0, 40) }), tz: getTimezone(), docker_logs: container,
     }
     if (host.require_2fa) {
       const cred = await stepupCredential(host.id)

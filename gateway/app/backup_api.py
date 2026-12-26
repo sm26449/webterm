@@ -106,6 +106,8 @@ def _cloud_api_error(e: Exception) -> ApiError:
         code = "cloud.hostKeyRequired"
     elif "host and user" in low:
         code = "cloud.hostUserRequired"
+    elif "destination refused" in low:
+        code = "cloud.blockedTarget"
     elif "refresh token" in low:
         code = "cloud.noRefreshToken"
     elif low.startswith("network"):

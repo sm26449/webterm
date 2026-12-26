@@ -7,7 +7,7 @@ decides when they are required:
   * `require_host_stepup`: any sensitive action on a `require_2fa` host (INV-04);
   * `require_session_host_stepup`: the same, keyed by a session id (transcripts, search);
   * `require_fresh_factor`: durable access grants (deploy keys, gateway root terminal), any host;
-  * `background_stepup_ok`: is long background work (a host-to-host copy) still covered;
+  * `background_stepup_at`: is long background work (a host-to-host copy) still covered;
   * `consume_factor`: the shared ladder passkey -> SSO -> TOTP -> password;
   * `verify_reauth_password`, `require_reauth_for_secret`, `reauth_for_access_change`: the
     account password (rate-limited) before secrets or access change hands;
@@ -169,7 +169,7 @@ async def require_host_stepup(host_id: int, user, grant: str = "", password: str
     # Un token de automatizare NU poate face step-up (passkey = cheie fizică): pe hosturile
     # marcate 2FA îl refuzăm din start, în loc să-i cerem ceva imposibil. Aşa „2FA pe host"
     # rămâne o graniţă reală — acele hosturi sunt accesibile doar dintr-un browser, de un om.
-    # `require_user` întoarce un sqlite3.Row (fără `.get`), `require_scope` un dict — deci
+    # `require_user` întoarce un sqlite3.Row (fără `.get`), un principal de token un dict — deci
     # verificăm TIPUL, nu doar cheia. Fără isinstance, orice acţiune pe un host cu 2FA dintr-un
     # browser crăpa cu AttributeError → 500. Prins de `stepup_test` în CI, nu în producţie.
     if isinstance(user, dict) and user.get("is_token"):
@@ -214,10 +214,16 @@ def real_factor_open(user_id: int, host_id: int) -> bool:
 
 
 async def background_stepup_at(user_id: int, host_id: int, authorized_at) -> tuple:
-    """(acoperit, autorizarea de păstrat) — ca `background_stepup_ok`, plus momentul factorului real
-    care acoperă ACUM lucrarea: apelantul îl reţine, ca o reînnoire acceptată (o fereastră nouă
-    deschisă cu un factor real) să ţină până la propriul ei plafon absolut, nu doar cât fereastra
-    rămâne activă (M3)."""
+    """INV-04 (docs/design/INVARIANTS.md): o lucrare de fundal pornită în fereastra de step-up (o copiere host→host) e tratată ca un terminal
+    deschis în fereastră: NU se re-verifică faţă de fereastra de 5 min (o copiere lungă nu are
+    „acţiuni" care s-o gliseze), dar se opreşte la STEPUP_WINDOW_MAX de la factorul care a
+    autorizat-o, dacă omul n-a deschis între timp o fereastră nouă pe host. `authorized_at` =
+    `opened_at`-ul ferestrei la pornire (None = hostul nu cerea 2FA atunci). Fail closed: host
+    dispărut → False; host trecut între timp pe `require_2fa`, fără fereastră deschisă → False.
+
+    Întoarce (acoperit, autorizarea de păstrat): momentul factorului real care acoperă ACUM
+    lucrarea; apelantul îl reţine, ca o reînnoire acceptată (o fereastră nouă deschisă cu un
+    factor real) să ţină până la propriul ei plafon absolut, nu doar cât fereastra rămâne activă (M3)."""
     row = await db.fetchone("SELECT require_2fa FROM hosts WHERE id=?", host_id)
     if row is None:
         return False, None
@@ -230,46 +236,14 @@ async def background_stepup_at(user_id: int, host_id: int, authorized_at) -> tup
     return time.time() - best < security.STEPUP_WINDOW_MAX, best
 
 
-async def background_stepup_ok(user_id: int, host_id: int, authorized_at) -> bool:
-    """INV-04 (docs/design/INVARIANTS.md): o lucrare de fundal pornită în fereastra de step-up (o copiere host→host) e tratată ca un terminal
-    deschis în fereastră: NU se re-verifică faţă de fereastra de 5 min (o copiere lungă nu are
-    „acţiuni" care s-o gliseze), dar se opreşte la STEPUP_WINDOW_MAX de la factorul care a
-    autorizat-o, dacă omul n-a deschis între timp o fereastră nouă pe host. `authorized_at` =
-    `opened_at`-ul ferestrei la pornire (None = hostul nu cerea 2FA atunci). Fail closed: host
-    dispărut → False; host trecut între timp pe `require_2fa`, fără fereastră deschisă → False."""
-    return (await background_stepup_at(user_id, host_id, authorized_at))[0]
-
-
 async def verify_reauth_password(user, password: str) -> bool:
     """Verificare de parolă în sesiune (schimbare cont, dezactivare/regenerare 2FA, step-up
-    host cu fallback pe parolă), PLAFONATĂ ca /api/login — altfel un cookie furat poate
-    brute-forţa parola contului fără niciun lockout (preluare cont / slăbire 2FA / fereastră
-    step-up). Cheie pe cont (single-account) → lockout global, indiferent de IP-ul atacatorului."""
-    key = "reauth:%d" % user["id"]
-    # Parola CORECTĂ trece chiar şi în lockout. Altfel plafonul devenea arma atacatorului
-    # împotriva victimei: cu cookie-ul furat trimitea 5 parole greşite, contul intra în lockout
-    # 900s, iar proprietarul — cu parola bună — primea 429. Cum schimbarea parolei e SINGURA cale
-    # de a invalida sesiunea atacatorului, el repeta la fiecare 15 minute şi ţinea uşa închisă la
-    # nesfârşit. Costul: un `verify_password` (argon2) per cerere şi în lockout, deci păstrăm un
-    # plafon separat, mult mai larg, ca gard anti-CPU.
-    hard = "reauth-hard:%d" % user["id"]
-    allowed, retry = security.login_allowed(key)
-    if not allowed and not security.login_allowed(hard)[0]:
-        raise rate_limited(retry)
-    # M-1 (audit 3.9.1): locul se rezervă sincron, pe cheia pe care s-ar număra eşecul, înainte de
-    # `await` — altfel N verificări simultane treceau toate de plafon
-    with security.hold_attempt(key if allowed else hard):
-        await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
-        if await security.verify_password_async(password, user["password_hash"]):
-            security.record_login_success(key)
-            security.record_login_success(hard)
-            return True
-        security.record_login_failure(key)
-        if not allowed:
-            # eşec ÎN lockout: numărăm pe plafonul dur, ca ghicirea să nu devină gratuită
-            security.record_login_failure(hard)
-        return False
-
+    host cu fallback pe parolă), PLAFONATĂ ca /api/login. Regulile (parola corectă trece şi în
+    lockout, plafonul dur `reauth-hard:`) stau în `security.check_reauth_password`."""
+    try:
+        return await security.check_reauth_password(user, password)
+    except security.ReauthLocked as e:
+        raise rate_limited(e.retry) from None
 
 async def reauth_for_access_change(user, request, body, what: str) -> None:
     """Parola contului (conturile SSO: grant passkey account-scope sau fereastra SSO

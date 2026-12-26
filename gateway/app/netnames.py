@@ -7,6 +7,9 @@ able to turn them into options or directives, so they are checked when the repor
 (`core` reconcile) and again right before use (`deploy_keys_api._dk_ssh_target`). No imports from
 the gateway: any layer may use it.
 """
+import asyncio
+import concurrent.futures
+import functools
 import http.client
 import ipaddress
 import os
@@ -233,6 +236,64 @@ def create_checked_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, s
             err = e
     raise err
 
+
+# ── Pool separat pentru I/O-ul de reţea spre exterior (audit A5-1, 2026-12-26) ──
+# DNS + HTTP/SMTP/FTPS spre exterior ţin un fir blocat cât resolverul sau serverul nu răspund
+# (`timeout=` din urlopen/smtplib nu acoperă getaddrinfo). Pe pool-ul implicit al buclei
+# (min(32, cpu+4) fire) concurau cu munca locală de care depind terminalele: read_tail / replay la
+# attach, build_history_block, execute_atomic. Un resolver căzut plus o rafală de alerte puteau umple
+# pool-ul şi îngheţa attach-ul tuturor. Aici au pool-ul lor, mărginit: se umple doar el.
+NET_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=16, thread_name_prefix="wt-net")
+
+
+async def to_net_thread(fn, *args, **kwargs):
+    """`asyncio.to_thread`, dar pe NET_POOL: pentru orice apel blocant care iese din container."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(NET_POOL, functools.partial(fn, *args, **kwargs))
+
+
+async def getaddrinfo(host, port, timeout: float = 5.0, **kwargs) -> list:
+    """`loop.getaddrinfo` pe NET_POOL, cu termen. Ridică OSError / asyncio.TimeoutError."""
+    return await asyncio.wait_for(to_net_thread(socket.getaddrinfo, host, port, **kwargs), timeout)
+
+
+def dest_refused_sync(host, port, direct: bool = False) -> str:
+    """'' = permis; altfel motivul. Forma literală (`target_refused`) plus FIECARE adresă în care se
+    rezolvă numele acum (`blocked_ip`) — pentru destinaţii la care gateway-ul se conectează printr-o
+    bibliotecă ce rezolvă singură (asyncssh, ftplib), unde `create_checked_connection` nu se poate
+    pune. Un nume care nu se rezolvă acum = "unresolved" (refuz, nu permis: altfel un DNS ostil care
+    răspunde întâi cu eroare şi apoi cu metadatele ar trece — review rc2). Rezidual:
+    între verificare şi conectare biblioteca rezolvă din nou (DNS rebinding) — acceptat, fiindcă
+    destinaţia o alege un operator cu `backups.manage` şi re-auth, nu cineva din afară (audit A3-1).
+    Blocant (DNS): pe buclă se cheamă `dest_refused`."""
+    why = target_refused(host, direct)
+    if why:
+        return why
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return "unresolved"
+    for _family, _t, _p, _c, sa in infos:
+        try:
+            ip = ipaddress.ip_address(str(sa[0]).split("%", 1)[0])
+        except ValueError:
+            return "unparsable address"
+        if blocked_ip(ip, direct):
+            return "resolves to a blocked address"
+    return ""
+
+
+async def dest_refused(host, port, direct: bool = False, timeout: float = 5.0) -> str:
+    """`dest_refused_sync` de pe buclă: forma literală imediat, rezolvarea pe NET_POOL, cu termen.
+    Termenul acoperă şi aşteptarea unui fir liber din pool: expirat = "unresolved" (refuz), nu ''
+    — un pool plin sau un DNS lent intenţionat nu trebuie să deschidă poarta (review rc2, M)."""
+    why = target_refused(host, direct)
+    if why:
+        return why
+    try:
+        return await asyncio.wait_for(to_net_thread(dest_refused_sync, host, port, direct), timeout)
+    except asyncio.TimeoutError:
+        return "unresolved"
 
 
 # Conexiunile HTTP(S) prin aceeaşi poartă (mutate din email_alerts în 3.13): le folosesc şi webhook-ul

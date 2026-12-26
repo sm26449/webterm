@@ -7,10 +7,6 @@
 
 const DEFAULT_TITLE = /^(?:Session|Sesiune) (\d+)$/
 
-export function isDefaultSessionTitle(title: string | null | undefined): boolean {
-  return DEFAULT_TITLE.test(title ?? '')
-}
-
 export function sessionTitle(title: string | null | undefined,
                              t: (k: string, v?: Record<string, string | number>) => string): string {
   const m = DEFAULT_TITLE.exec(title ?? '')

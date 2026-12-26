@@ -25,6 +25,8 @@ import ssl
 
 import asyncssh
 
+from . import netnames
+
 
 class DestError(Exception):
     """Eroare de destinaţie (conexiune, auth, host-key, cert) — mesaj sigur de arătat în UI."""
@@ -83,10 +85,23 @@ def _known_hosts(host: str, port: int, hostkey_line: str) -> bytes:
     return ("%s %s\n" % (hp, hostkey_line.strip())).encode()
 
 
+async def _check_dest(host: str, port: int) -> None:
+    """Audit A3-1 (2026-12-26): destinaţia SFTP/FTPS trece prin aceeaşi poartă de adrese ca hosturile,
+    forward-urile, SMTP-ul, MQTT-ul şi webhook-ul (metadate cloud, link-local, multicast…). Era
+    singura ţintă de ieşire aleasă de admin care n-o avea. Loopback-ul / LAN-ul rămân permise: un
+    server de backup local e legitim."""
+    why = await netnames.dest_refused(host, port)
+    if why == "unresolved":
+        raise DestError("network: the server name %s does not resolve right now" % host)
+    if why:
+        raise DestError("destination refused (%s)" % why)
+
+
 async def _sftp_connect(cfg: dict):
     """Deschide o conexiune SSH cu host-key PINUIT + auth pe cheie sau parolă."""
     if not cfg.get("hostkey"):
         raise DestError("host-key negăsit — confirmă amprenta serverului mai întâi (probe)")
+    await _check_dest(cfg["host"], int(cfg.get("port") or 22))
     kw = dict(host=cfg["host"], port=int(cfg.get("port") or 22),
               username=cfg["user"], known_hosts=_known_hosts(cfg["host"], int(cfg.get("port") or 22),
                                                              cfg["hostkey"]))
@@ -203,6 +218,7 @@ async def probe_hostkey(host: str, port: int, user: str,
     port = int(port or 22)
     if not ssh_key and not password:
         raise DestError("lipseşte cheia SSH sau parola")
+    await _check_dest(host, port)
     if password and not ssh_key and not (trust_hostkey or "").strip():
         from .core import peek_host_key        # import local: backup_dest nu trage core la import
         try:
@@ -263,6 +279,12 @@ def _ftps_context(ca_pem: str = "") -> ssl.SSLContext:
 
 
 def _ftps_op(cfg: dict, op, *args):
+    # A3-1: aceeaşi poartă de adrese ca la SFTP (_check_dest); suntem deja pe un fir din NET_POOL
+    why = netnames.dest_refused_sync(cfg["host"], int(cfg.get("port") or 21))
+    if why == "unresolved":
+        raise DestError("network: the server name %s does not resolve right now" % cfg["host"])
+    if why:
+        raise DestError("destination refused (%s)" % why)
     ctx = _ftps_context(cfg.get("ca") or "")
     # timeout de SOCKET = per operaţie de reţea (connect/login/STOR/MDTM...), nu pe total
     ftps = ftplib.FTP_TLS(context=ctx, timeout=FTPS_SOCKET_TIMEOUT)
@@ -303,7 +325,7 @@ async def ftps_upload(cfg: dict, name: str, data: bytes) -> None:
             except Exception:                    # noqa: BLE001 — best-effort
                 pass
             raise
-    await asyncio.to_thread(_ftps_op, cfg, _up)
+    await netnames.to_net_thread(_ftps_op, cfg, _up)
 
 
 async def ftps_list(cfg: dict) -> list:
@@ -336,13 +358,13 @@ async def ftps_list(cfg: dict) -> list:
             out.append({"name": b, "id": n, "ts": ts})
         out.sort(key=lambda f: f["ts"], reverse=True)
         return out
-    return await asyncio.to_thread(_ftps_op, cfg, _ls)
+    return await netnames.to_net_thread(_ftps_op, cfg, _ls)
 
 
 async def ftps_delete(cfg: dict, name: str) -> None:
     def _del(ftps):
         ftps.delete(name)
-    await asyncio.to_thread(_ftps_op, cfg, _del)
+    await netnames.to_net_thread(_ftps_op, cfg, _del)
 
 
 # ── obiecte mici imuabile (3.8 PR6a: atestarea jurnalului de ştergeri, §12.11.4) ─────────────
@@ -440,7 +462,7 @@ async def ftps_get(cfg: dict, name: str, max_len: int) -> bytes:
                 raise DestError("FTPS: the object is larger than expected")
         ftps.retrbinary("RETR " + name, sink)
         return bytes(out)
-    return await asyncio.to_thread(_ftps_op, cfg, _get)
+    return await netnames.to_net_thread(_ftps_op, cfg, _get)
 
 
 async def put_new(kind: str, cfg: dict, name: str, data: bytes) -> None:

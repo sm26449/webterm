@@ -45,8 +45,8 @@ what it does not cover, is in [Security](SECURITY-FEATURES.md) and
 
 ### Sessions
 
-- Sessions as conversations: title, note, full history of everything the host
-  printed, search (what you type is never recorded — see Security)
+- Sessions as conversations: title, note, searchable history of the retained output (capped per
+  session, oldest output trimmed first), search (what you type is never recorded — see Security)
 - Multiple devices at once on the same session (desktop + phone, live)
 - **Full scrollback on attach**: opening a live tmux session fills the scrollback from tmux's own
   history (up to 10000 lines on desktop, 3000 on a phone; agent 57), not just the last screens of
@@ -340,7 +340,8 @@ Press `?` for the cheatsheet.
   **when it's down** (labelled "as of …"). Plus live link health (**agent↔gateway RTT**,
   uptime/reconnects), an **event timeline** (connect/disconnect + reason) and the **agent
   log** — debugging without SSH
-- Time zone synced across sessions; the server clock in the status bar
+- Time zone synced across sessions; a clock in the status bar (your browser's clock, shown in
+  the chosen time zone)
 
 ### Data & backup
 

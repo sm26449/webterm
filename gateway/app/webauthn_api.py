@@ -19,7 +19,7 @@ from webauthn.helpers.structs import (AuthenticatorSelectionCriteria,
                                       UserVerificationRequirement)
 
 from . import audit, authz, config, db, email_alerts, oidc, security
-from .errors import ApiError
+from .errors import ApiError, rate_limited
 
 router = APIRouter(prefix="/api/webauthn", dependencies=[Depends(authz.declared)])
 
@@ -189,19 +189,12 @@ async def register_options(user=Depends(security.require_user)):
 async def _verify_reauth(user, password: str) -> bool:
     """Re-autentificare cu parola în sesiune, PLAFONATĂ ca /api/login (cheie pe cont) — la fel ca
     `stepup.verify_reauth_password`. FĂRĂ plafonare, un cookie furat ar avea un oracle de
-    ghicire a parolei ne-throttled pe endpoint-urile de credențiale (enroll/delete passkey)."""
-    key = "reauth:%d" % user["id"]
-    allowed, retry = security.login_allowed(key)
-    if not allowed:
-        raise ApiError(429, "auth.rateLimited", f"too many attempts; retry in {retry}s",
-                       headers={"Retry-After": str(retry)}, vars={"retry": int(retry)})
-    with security.hold_attempt(key):    # M-1 (audit 3.9.1): rezervat înainte de `await`
-        await security.apply_global_tarpit(retry)   # F-02: frână, nu poartă
-        if await security.verify_password_async(password, user["password_hash"]):
-            security.record_login_success(key)
-            return True
-        security.record_login_failure(key)
-        return False
+    ghicire a parolei ne-throttled pe endpoint-urile de credențiale (enroll/delete passkey).
+    Aceeaşi implementare ca step-up-ul (A1-1): parola corectă trece şi în lockout."""
+    try:
+        return await security.check_reauth_password(user, password)
+    except security.ReauthLocked as e:
+        raise rate_limited(e.retry) from None
 
 
 async def second_gate(user, request: Request, body, what: str) -> None:

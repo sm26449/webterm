@@ -210,7 +210,7 @@ def address_refused(addr: str, scope_id: int = 0) -> str:
 async def check_resolves_allowed(host: str, port: int) -> None:
     """At save: when the name resolves, every candidate must pass the policy (§10.4)."""
     try:
-        infos = await asyncio.wait_for(asyncio.to_thread(_getaddrinfo, host, port), 5.0)
+        infos = await asyncio.wait_for(netnames.to_net_thread(_getaddrinfo, host, port), 5.0)
     except (OSError, asyncio.TimeoutError, UnicodeError):
         return                                   # nu se rezolvă acum: se verifică la fiecare conectare
     for fam, _t, _p, _c, sa in infos:
@@ -310,7 +310,6 @@ K_CLEAN_STOP = "mqtt_clean_stop"
 # valorile: fiecare conectare le recitește, deci o rotație (--rotate) schimbă credențialul folosit
 # și după ce un Owner a pornit publicarea. Un director gol / lipsă = nicio sursă gestionată.
 MANAGED_DIR = "/run/webterm-mqtt"
-MANAGED_FILES = ("url", "username", "password", "ca.pem", "id")
 _MANAGED_CAP = {"url": URL_MAX + 2, "username": USERNAME_MAX + 2, "password": 4097, "ca.pem": CA_MAX, "id": 64}
 
 

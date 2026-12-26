@@ -181,6 +181,31 @@ async def main():
     check("după cât blochează plafonul MOALE, cel dur încă permite",
           security.login_allowed(key)[0] is True)
 
+    # ── A1-1 (audit 2026-12-26): passkey re-auth = aceeaşi regulă ca step-up-ul ─────────
+    # Copia din webauthn_api refuza şi parola CORECTĂ cât `reauth:<id>` era blocat: un cookie furat
+    # bloca repetat administrarea passkey-urilor proprietarului (5 parole greşite la 15 minute).
+    from app import stepup, webauthn_api
+    from app.errors import ApiError
+    victim = {"id": 515151, "password_hash": security.hash_password("parola-buna-1")}
+    for _ in range(config.IP_MAX_FAILS):
+        await webauthn_api._verify_reauth(victim, "gresita")
+    check("A1-1: după eşecuri, cheia reauth:<id> e blocată",
+          security.login_allowed("reauth:515151")[0] is False)
+    try:
+        got = await webauthn_api._verify_reauth(victim, "parola-buna-1")
+    except ApiError as e:
+        got = e.code
+    check("A1-1: passkey re-auth: parola corectă trece şi în lockout", got is True, got)
+    for _ in range(config.IP_MAX_FAILS + 1):
+        await stepup.verify_reauth_password(victim, "gresita")
+    try:
+        await webauthn_api._verify_reauth(victim, "tot-gresita")
+        bad = "False"
+    except ApiError as e:
+        bad = e.code
+    check("A1-1: parola greşită în lockout tot se numără (plafonul dur), nu e gratuită",
+          bad in ("False", "auth.rateLimited"), bad)
+
     # ── F-02: backstop-ul global încetineşte, nu refuză ─────────────────────
     security._global_fails.clear()
     now = time.time()

@@ -223,7 +223,7 @@ export default function SerialModal(props: {
                 className="w-full rounded-md border border-ink-700 bg-ink-900 px-2.5 py-1.5 font-mono text-sm text-slate-200 focus:border-sky-500 focus:outline-none" />
             </label>
             <label className="shrink-0">
-              <span className="mb-1 block text-xs font-medium text-slate-400">Baud</span>
+              <span className="mb-1 block text-xs font-medium text-slate-400">{t('serial.baud')}</span>
               <select value={baud} aria-label={t('serial.baud')} onChange={(e) => setBaud(Number(e.target.value))} className={sel}>
                 {BAUDS.map((b) => <option key={b} value={b}>{b}</option>)}
               </select>
@@ -246,12 +246,12 @@ export default function SerialModal(props: {
                   <option value="none">{t('serial.parityNone')}</option><option value="even">{t('serial.parityEven')}</option><option value="odd">{t('serial.parityOdd')}</option>
                 </select>
               </label>
-              <label className="text-xs text-slate-400">Stop
+              <label className="text-xs text-slate-400">{t('serial.stop')}
                 <select value={stop} aria-label={t('serial.stop')} onChange={(e) => setStop(Number(e.target.value))} className={`${sel} mt-1 w-full`}>
                   <option value={1}>1</option><option value={2}>2</option>
                 </select>
               </label>
-              <label className="text-xs text-slate-400">Flow
+              <label className="text-xs text-slate-400">{t('serial.flow')}
                 <select value={flow} aria-label={t('serial.flow')} onChange={(e) => setFlow(e.target.value)} className={`${sel} mt-1 w-full`}>
                   <option value="none">{t('serial.flowNone')}</option><option value="rtscts">RTS/CTS</option><option value="xonxoff">XON/XOFF</option>
                 </select>

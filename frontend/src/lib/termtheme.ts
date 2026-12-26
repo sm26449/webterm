@@ -287,16 +287,29 @@ const VSCODE_MAP: Record<string, ColorKey> = {
 
 const hex2 = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0')
 
+/** Eroare de import cu cheie i18n: lib-ul rămâne pur (fără `t`), iar UI-ul traduce cheia;
+    `message` rămâne în engleză pentru consolă / teste. */
+export class ThemeFileError extends Error {
+  key: string
+  vars: Record<string, string | number>
+  constructor(key: string, message: string, vars: Record<string, string | number> = {}) {
+    super(message)
+    this.name = 'ThemeFileError'
+    this.key = key
+    this.vars = vars
+  }
+}
+
 /** Parsează un fișier de temă (iTerm2 sau VS Code) → ITheme parțial.
-    Aruncă Error cu mesaj în română dacă nu recunoaște formatul. */
+    Aruncă ThemeFileError (cheie i18n) dacă nu recunoaște formatul. */
 export function parseThemeFile(name: string, text: string): ITheme {
   const out: Record<string, string> = {}
 
   if (name.toLowerCase().endsWith('.itermcolors') || text.includes('<plist')) {
     const doc = new DOMParser().parseFromString(text, 'application/xml')
-    if (doc.querySelector('parsererror')) throw new Error('invalid .itermcolors file (broken XML)')
+    if (doc.querySelector('parsererror')) throw new ThemeFileError('settings.themeImport.brokenXml', 'invalid .itermcolors file (broken XML)')
     const dict = doc.querySelector('plist > dict')
-    if (!dict) throw new Error('invalid .itermcolors file (missing dict)')
+    if (!dict) throw new ThemeFileError('settings.themeImport.missingDict', 'invalid .itermcolors file (missing dict)')
     const kids = [...dict.children]
     for (let i = 0; i < kids.length - 1; i++) {
       if (kids[i].tagName !== 'key') continue
@@ -321,7 +334,7 @@ export function parseThemeFile(name: string, text: string): ITheme {
     try {
       json = JSON.parse(cleaned)
     } catch {
-      throw new Error('unrecognised format — expected .itermcolors or a VS Code theme (JSON)')
+      throw new ThemeFileError('settings.themeImport.unknownFormat', 'unrecognised format — expected .itermcolors or a VS Code theme (JSON)')
     }
     const colors = (json.colors ?? json) as Record<string, string>
     for (const [k, target] of Object.entries(VSCODE_MAP)) {
@@ -331,7 +344,7 @@ export function parseThemeFile(name: string, text: string): ITheme {
   }
 
   const got = Object.keys(out).length
-  if (got < 8) throw new Error(`only found ${got} colours — this does not look like a terminal theme`)
+  if (got < 8) throw new ThemeFileError('settings.themeImport.tooFewColours', `only found ${got} colours — this does not look like a terminal theme`, { count: got })
   // completăm ce lipsește din schema implicită, ca terminalul să fie mereu valid
   const base = TERM_SCHEMES[0].theme
   const theme: ITheme = { ...base, ...out }

@@ -222,7 +222,7 @@ class CopyGuard:
     """Aceleaşi porţi ca la pornire, pentru `job.user_id`, fără cerere HTTP: grant-urile din
     `authz.grants_for_user` (cont dezactivat/şters → fără drepturi), sesiunea web care a pornit
     copierea încă validă (`security.session_valid`: logout, expirare, idle), step-up-ul
-    fiecărui capăt încă acoperit (`stepup.background_stepup_ok`, INV-04)."""
+    fiecărui capăt încă acoperit (`stepup.background_stepup_at`, INV-04)."""
 
     def __init__(self, user_id: int, web_token: str, src_host: int, dst_host: int,
                  src_stepup_at=None, dst_stepup_at=None):

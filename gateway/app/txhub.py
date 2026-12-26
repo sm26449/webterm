@@ -53,8 +53,6 @@ BACKLOG_CAP = 8 * 1024 * 1024
 # plafonul de INTRĂRI (M2): placeholder-ele disjuncte nu mai pot adăuga obiecte la nesfârşit
 BACKLOG_MAX_ITEMS = 4096
 RETRY_SECS = 1.0
-CHECKPOINT_BYTES = 65536
-CHECKPOINT_SECS = 2.0
 
 
 class BootRefused(Exception):

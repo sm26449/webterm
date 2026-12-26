@@ -1055,8 +1055,6 @@ _GEN_HEX = re.compile(r"^[0-9a-f]{32}\Z")
 # R-M2: un export oferit pentru descărcare / upload trebuie să încapă în ruta de restore
 UPLOAD_MAX = 512 * 1024 * 1024
 _WTBK_OVERHEAD = len(_MAGIC) + _SALT + _NONCE + 16
-# R-M2: verificarea „restaurabilă” cere schema minimă a gateway-ului, nu doar un SQLite integru
-_REQUIRED_TABLES = ("users", "hosts", "sessions", "app_settings")
 # cât poate dura verificarea bazei dintr-o arhivă (integritate + interogări); o bază reală de
 # sute de MB trece în secunde
 DB_CHECK_SECS = 180
@@ -2016,17 +2014,6 @@ def _signing_pair_live():
     pub = _read_signing(_SIGNING[1], forbidden)
     _check_signing_pair(key, pub)
     return {n: b for n, b in zip(_SIGNING, (key, pub)) if b is not None}
-
-
-def _check_staged_signing(td: str) -> None:
-    """Import side: the extracted (fresh, private) signing files must form a valid pair."""
-    got = []
-    for n in _SIGNING:
-        try:
-            got.append(_read_small(os.path.join(td, n), SIGNING_MAX))
-        except FileNotFoundError:
-            got.append(None)
-    _check_signing_pair(*got)
 
 
 def _limits(host: bool) -> tuple:

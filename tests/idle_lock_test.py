@@ -129,6 +129,24 @@ async def main():
     hub3.lock_idle = 0
     check("lock_at: fără idle-lock → fără termen", json.loads(hub3.lock_at_json())["lock_in"] is None)
 
+    # ---- audit A6-1 (2026-12-26): `touch` de la un client BLOCAT nu ţine sesiunea trează ----
+    # Hub deblocat doar pentru cine a dat factorul (unlock(allow=…)); un al doilea owner fără factor
+    # rămâne blocat per-client. Fără garda din touch(), `{"type":"touch"}` trimis de el ar muta
+    # hub.last_interaction şi sweep-ul n-ar mai bloca terminalul 2FA. Scoaterea gărzii nu pica niciun test.
+    hub4 = core.get_or_create_hub(dict(row, id="d" * 32))
+    hub4.locked = False
+    hub4.lock_idle = 300
+    hub4.last_interaction = 1000.0
+    locked_owner = core.BrowserClient(FakeWS(), hub4)
+    locked_owner.is_owner, locked_owner.writable, locked_owner.locked = True, True, True
+    hub4.touch(locked_owner)
+    check("touch: owner blocat per-client → last_interaction neschimbat (A6-1)",
+          hub4.last_interaction == 1000.0, hub4.last_interaction)
+    locked_owner.locked = False
+    hub4.touch(locked_owner)
+    check("touch: acelaşi owner deblocat → amână idle-lock-ul (controlul pozitiv)",
+          hub4.last_interaction > 1000.0, hub4.last_interaction)
+
     for h in list(core.hubs.values()):
         try:
             h.teardown()

@@ -44,7 +44,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
-from . import config
+from . import config, netnames
 
 log = logging.getLogger("webterm")
 
@@ -253,7 +253,7 @@ async def get(key: str, *, opener=None) -> tuple:
             stop = threading.Event()
             try:
                 await asyncio.wait_for(
-                    asyncio.to_thread(download_verified, url, dest, t["sha256"], t["size"], opener,
+                    netnames.to_net_thread(download_verified, url, dest, t["sha256"], t["size"], opener,
                                       DOWNLOAD_DEADLINE, stop),
                     timeout=DOWNLOAD_DEADLINE + READ_TIMEOUT + OUTER_SLACK)
             except asyncio.TimeoutError:

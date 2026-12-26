@@ -27,7 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import backup, backup_dest, config, db, email_alerts, erasure, mqttevents, security
+from . import backup, backup_dest, config, db, email_alerts, erasure, mqttevents, netnames, security
 
 log = logging.getLogger("webterm")
 
@@ -433,6 +433,12 @@ async def save_config_direct(kind: str, host: str, port: int, user: str, path: s
         raise CloudError("the encryption passphrase must be at least 8 characters")
     if not host.strip() or not user.strip():
         raise CloudError("host and user are required")
+    # A3-1: refuz încă de la salvare (cu mesaj clar), nu abia la primul backup programat
+    # Un nume care nu se rezolvă acum se poate salva (salvarea nu conectează nimic); poarta strictă,
+    # fail-closed, e la fiecare conectare (backup_dest._check_dest / _ftps_op).
+    why = await netnames.dest_refused(host.strip(), _dport(kind, port))
+    if why and why != "unresolved":
+        raise CloudError("destination refused (%s)" % why)
     async with DEST_LOCK:                  # M3
         await _save_direct_locked(kind, host, port, user, path, ssh_key, password, hostkey, ca,
                                   passphrase, keep, include_transcripts)
@@ -612,7 +618,7 @@ async def finish_authorization(user_id: int, code: str, state: str, web_hash: st
 
 
 async def _to_thread(fn, *a):
-    return await asyncio.to_thread(fn, *a)
+    return await netnames.to_net_thread(fn, *a)   # A5-1: reţea → pool-ul ei
 
 
 async def _access_token(c: dict) -> str:

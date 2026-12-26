@@ -220,7 +220,7 @@ async def send_account_code(to_email: str, code: str, what: str) -> None:
     if not _configured(cfg):
         raise RuntimeError("SMTP is not configured")
     cfg["to"] = to_email
-    await asyncio.to_thread(
+    await netnames.to_net_thread(
         _send_blocking, cfg, "Confirmation code: %s" % what,
         "Your confirmation code is:\n\n    %s\n\n"
         "It is valid for 10 minutes and can be used once.\n\n"
@@ -280,7 +280,7 @@ async def _send_external(subject: str, body: str) -> None:
     try:
         cfg = await load_config()
         if _configured(cfg):
-            await asyncio.to_thread(_send_blocking, cfg, subject, body)
+            await netnames.to_net_thread(_send_blocking, cfg, subject, body)
             await _record(K_EMAIL_LAST_SENT, subject)
     except Exception as e:
         log.warning("email alert failed (%s): %s", subject, e)
@@ -289,7 +289,7 @@ async def _send_external(subject: str, body: str) -> None:
     try:
         url = (cfg or {}).get("webhook") or ""
         if url:
-            await asyncio.to_thread(_post_webhook, url, subject, body)
+            await netnames.to_net_thread(_post_webhook, url, subject, body)
             await _record(K_WEBHOOK_LAST_SENT, subject)
     except Exception as e:
         log.warning("webhook alert failed (%s): %s", subject, e)
@@ -304,7 +304,7 @@ async def send_test() -> None:
         raise RuntimeError("SMTP is not configured (missing host or destination address)")
     subject = "Test de configurare"
     try:
-        await asyncio.to_thread(
+        await netnames.to_net_thread(
             _send_blocking, cfg, subject,
             "This is a test email from EverShell. If it arrives, security alerts "
             "are working.")
@@ -322,7 +322,7 @@ async def send_webhook_test() -> None:
         raise RuntimeError("no webhook URL is configured")
     subject = "Test de configurare"
     try:
-        await asyncio.to_thread(_post_webhook, url, subject,
+        await netnames.to_net_thread(_post_webhook, url, subject,
                                 "This is a test alert from EverShell. If it arrives, alerts reach this channel.")
     except Exception as e:
         await _record(K_WEBHOOK_LAST_FAILED, subject, str(e))

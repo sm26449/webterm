@@ -499,9 +499,6 @@ def host_online(row) -> bool:
     return False
 
 
-AGENT_USER = "webterm"          # userul dedicat propus în varianta cu privilegii minime
-
-
 def _install_fetch(enroll_token: str, password: str = "", group: bool = False) -> str:
     """`curl … <URL>`: partea comună a celor două comenzi (per-host şi grup, utilizator curent şi
     dedicat), ca o reparaţie să nu ajungă doar într-una."""

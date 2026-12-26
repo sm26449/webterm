@@ -654,7 +654,7 @@ export default function ToolboxPanel(props: {
                 className="group flex w-full items-start gap-2 border-b border-ink-800/60 px-3 py-1.5 text-left hover:bg-ink-800/50"
                 title={t('toolbox.copy')}>
                 <span className={`mt-0.5 h-1.5 w-1.5 shrink-0 rounded-full ${h.exit_code === 0 ? 'bg-emerald-500' : h.exit_code == null ? 'bg-slate-600' : 'bg-rose-500'}`}
-                  title={h.exit_code == null ? '' : 'exit ' + h.exit_code} aria-hidden="true" />
+                  title={h.exit_code == null ? '' : t('common.exitCode', { code: h.exit_code })} aria-hidden="true" />
                 <span className="min-w-0 flex-1">
                   <code className="block break-all font-mono text-xs text-slate-300">{h.command}</code>
                   <span className="font-mono text-2xs text-slate-500" title={fmtTs(h.created)}>{fmtShort(h.created)}</span>

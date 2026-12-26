@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
-from . import agentgate, audit, config, db, security
+from . import agentgate, audit, config, db, netnames, security
 
 log = logging.getLogger("webterm.edgeguard")
 
@@ -263,7 +263,7 @@ async def tick(now: Optional[float] = None, fetch=None) -> None:
     _status["configured"] = bool(url)
     if url:
         try:
-            text = await asyncio.to_thread(fetch or _fetch, url)
+            text = await netnames.to_net_thread(fetch or _fetch, url)
             cur = parse_metrics(text, config.AGENT_RL_ROUTERS)
             if not cur.pop("_router_seen"):
                 # Traefik răspunde, dar routerul nu apare: fie n-a primit încă nicio cerere (Traefik

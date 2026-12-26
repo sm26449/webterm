@@ -118,7 +118,7 @@ whoever answers first receives it.
   This is by design (documented in HOSTS.md and THREAT-MODEL.md), not a bug.
 - Background work started inside the window (a host-to-host copy) is treated like such a
   terminal: not re-checked against the 5-minute window, but stopped 60 minutes after the factor
-  that authorised it unless a newer window is opened on that host (`stepup.background_stepup_ok`).
+  that authorised it unless a newer window is opened on that host (`stepup.background_stepup_at`).
   Only a real factor counts (a window the password alone opened never authorises it), turning
   *Require 2FA* on or off forgets the authorisation it started with (`fscopy.require_2fa_changed`),
   and a newer real-factor window, once accepted, carries the copy to that window's own 60 minutes.
@@ -148,7 +148,7 @@ whoever answers first receives it.
 
 **Enforced in**: `security.py` (grant and window mechanics, `clear_stepup_for_host`); `hosts_api.py`
 `set_require_2fa`; `stepup.py` `require_host_stepup`,
-`require_fresh_factor`, `consume_factor`, `background_stepup_ok`; `core.py` `sweep_stepup_caps`, `attached_unlocked_sids`; `api.py` `list_sessions`; `oidc.py` `_check_stepup_auth_time`.
+`require_fresh_factor`, `consume_factor`, `background_stepup_at`; `core.py` `sweep_stepup_caps`, `attached_unlocked_sids`; `api.py` `list_sessions`; `oidc.py` `_check_stepup_auth_time`.
 **Tests**: `stepup`, `sec_stepup_factor`, `sec_stepup_hardening`, `forward_stepup`, `fs_copy_access`.
 
 <a id="inv-05"></a>

@@ -385,7 +385,7 @@ def _readiness_blocking(app_domain: str, domain: str) -> dict:
 async def _forward_settings_json() -> dict:
     domain = fwddomain.forward_domain()
     app_domain = urlparse(config.PUBLIC_URL).hostname or ""
-    st = await asyncio.to_thread(_readiness_blocking, app_domain, domain)
+    st = await netnames.to_net_thread(_readiness_blocking, app_domain, domain)
     return {"domain": domain, "app_domain": app_domain,
             "is_custom": domain != app_domain, **st}
 

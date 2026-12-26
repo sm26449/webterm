@@ -322,6 +322,29 @@ async def main():
                           (r.status_code, r.headers.get("location")))
                 finally:
                     config.OIDC_ISSUER, oidc._disco = saved_issuer, saved_disco
+                # audit 2026-12-26: discovery (reţea spre IdP) rula sincron PE BUCLĂ — un IdP lent
+                # îngheţa tot gateway-ul la fiecare clic pe SSO. Acum merge pe netnames.NET_POOL.
+                saved_fetch2, saved_disco = oidc._fetch_discovery, oidc._disco
+
+                def slow_fetch():
+                    time.sleep(0.6)                      # IdP care răspunde greu
+                    raise oidc.OidcError("discovery unreachable: slow", kind="discovery")
+                ticks = 0
+
+                async def ticker():
+                    nonlocal ticks
+                    while True:
+                        await asyncio.sleep(0.05)
+                        ticks += 1
+                oidc._fetch_discovery, oidc._disco = slow_fetch, None
+                tk = asyncio.create_task(ticker())
+                try:
+                    r = await c.get("/api/oidc/login", follow_redirects=False)
+                finally:
+                    tk.cancel()
+                    oidc._fetch_discovery, oidc._disco = saved_fetch2, saved_disco
+                check("IdP lent la /login: bucla rămâne liberă (discovery pe pool-ul de reţea)",
+                      ticks >= 6 and "sso_error=unavailable" in r.headers.get("location", ""), ticks)
             finally:
                 oidc._probe.clear()
                 oidc._probe.update(saved_probe)

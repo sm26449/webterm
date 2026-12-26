@@ -14,7 +14,6 @@ from urllib.parse import quote
 
 DIGITS = 6
 STEP = 30                 # secunde per cod (standard)
-_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
 
 def new_secret() -> str:

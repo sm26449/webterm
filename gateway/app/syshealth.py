@@ -1457,7 +1457,7 @@ async def c_forward_dns() -> Optional[Result]:
             return bool(socket.gethostbyname("wtcheck." + domain))
         except OSError:
             return False
-    if not await asyncio.to_thread(resolve):
+    if not await netnames.to_net_thread(resolve):
         return Result("warning", "forward_dns_missing", {"domain": domain}, rec="forward_dns",
                       action="settings:forward")
     return Result("ok", "forward_dns_ok", {"domain": domain})
@@ -1847,7 +1847,7 @@ async def jobs_hourly() -> None:
     from . import oidc
     if config.OIDC_ENABLED:
         try:
-            await asyncio.wait_for(asyncio.to_thread(oidc.probe), timeout=PROBE_TIMEOUT)
+            await asyncio.wait_for(netnames.to_net_thread(oidc.probe), timeout=PROBE_TIMEOUT)
         except Exception as e:              # noqa: BLE001 — the probe result says what failed
             oidc._probe.update(ts=time.time(), ok=False, kind="discovery",
                                error=(str(e) or e.__class__.__name__)[:200])
@@ -1910,7 +1910,7 @@ async def heartbeat_loop() -> None:
         _hb["last_try"] = time.time()
         try:
             await db.fetchone("SELECT 1")
-            await asyncio.wait_for(asyncio.to_thread(_ping, url), timeout=15)
+            await asyncio.wait_for(netnames.to_net_thread(_ping, url), timeout=15)
             _hb.update(last_ok=time.time(), last_error="")
         except Exception as e:              # noqa: BLE001
             # the URL is never part of the message (urllib puts it in some errors)

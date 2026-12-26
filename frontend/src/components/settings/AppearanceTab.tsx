@@ -6,7 +6,7 @@ import { useTheme } from '../../lib/theme'
 import { FAMILIES, VARIANTS, type Swatch, type ThemeMode } from '../../lib/themeModel'
 import {
   allSchemes, clearCustomTheme, COLOR_KEYS, currentTermScheme, explicitTermScheme, FAMILY_SCHEME,
-  customTheme, followThemeTermScheme, parseThemeFile, saveCustomTheme, schemeName, setTermScheme, termTheme,
+  customTheme, followThemeTermScheme, parseThemeFile, saveCustomTheme, ThemeFileError, schemeName, setTermScheme, termTheme,
 } from '../../lib/termtheme'
 import { Button, SegmentedControl, SettingsSection } from '../ui'
 import HelpTip from '../HelpTip'
@@ -49,7 +49,7 @@ export default function AppearanceTab() {
       setDraft(Object.fromEntries(COLOR_KEYS.map((k) => [k, (theme as Record<string, string>)[k] ?? '#000000'])))
       setEditing(true)
     } catch (e) {
-      setImportErr(errText(e, t) || t('settings.importFailed'))
+      setImportErr(e instanceof ThemeFileError ? t(e.key, e.vars) : errText(e, t) || t('settings.importFailed'))
     }
   }
 

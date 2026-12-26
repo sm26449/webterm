@@ -86,7 +86,6 @@ ANSWER_MAX = 64 * 1024                  # un răspuns JSON (snapshot.objects), n
 PAGE_MAX = 256
 SET_HOLD_SECS = backup.txstore.BACKUP_HOLD_SECS     # termenul unui snapshot de set (testele îl scurtează)
 _BASE_KEYS = frozenset({"v", "op", "id"})
-_SNAP_RE_LEN = 32
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _PEERCRED = struct.Struct("3i")
 _HEX32 = re.compile(r"[0-9a-f]{32}")

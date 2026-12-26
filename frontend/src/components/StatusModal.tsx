@@ -218,7 +218,7 @@ export default function StatusModal(props: { onClose: () => void }) {
                     <dd className={`text-right font-medium tabular-nums ${
                       s.gateway.event_loop_lag_max_ms < 50 ? 'wt-good' : s.gateway.event_loop_lag_max_ms < 250 ? 'wt-warn' : 'wt-danger'
                     }`}>
-                      {s.gateway.event_loop_lag_ms} ms <span className="text-slate-400">(max {s.gateway.event_loop_lag_max_ms})</span>
+                      {s.gateway.event_loop_lag_ms} ms <span className="text-slate-400">({t('status.lagMax', { ms: s.gateway.event_loop_lag_max_ms })})</span>
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-3 py-2">

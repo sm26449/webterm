@@ -93,7 +93,10 @@ app itself creates) or a Dropbox *App folder* app. Separate remote retention. Yo
 point backups at **your own SFTP or FTPS server** from the same screen — for SFTP the host
 key is **pinned on first use** (confirm the `SHA256:` fingerprint before Save unlocks; a
 later key change is refused), FTPS verifies the server certificate — with credentials stored
-encrypted and the archive leaving already encrypted. See `docs/RUNBOOK.md` for the details.
+encrypted and the archive leaving already encrypted. The server address goes through the same
+address check as hosts and alert webhooks: a cloud metadata, link-local, multicast or broadcast
+address (or a name that resolves to one) is refused at save and at every connection, while a
+backup server on your LAN or on the same machine is fine. See `docs/RUNBOOK.md` for the details.
 
 If cloud OAuth is more than you want, `scripts/backup.sh` copies the encrypted archive off-host
 with tools you already have — no `rclone config`: **rsync-over-SSH** (`WEBTERM_BACKUP_RSYNC=user@host:/path/`,

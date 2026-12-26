@@ -115,7 +115,6 @@ LBL_REC = b"wt/v1/rec"
 LBL_IDX = b"wt/v1/idx"
 
 IDX_MAGIC = b"WTI1"
-IDX_VERSION = 1
 IDX_FIXED = 4 + 1 + 1 + 2 + ID_LEN + 8 + 4
 IDX_ENTRY_LEN = 20
 # Bugetul implicit al unui index: ~1,3 MiB pe disc, 65 536 obiecte. Un index dens pentru o

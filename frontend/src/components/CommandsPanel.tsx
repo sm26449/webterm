@@ -78,7 +78,7 @@ export default function CommandsPanel(props: {
                     <span className="truncate font-mono text-2xs text-slate-200">{c.text}</span>
                   </div>
                   <div className="mt-0.5 flex items-center gap-2 pl-3 text-2xs tabular-nums text-slate-500">
-                    {failed && <span className="wt-danger">exit {c.exitCode}</span>}
+                    {failed && <span className="wt-danger">{t('common.exitCode', { code: String(c.exitCode) })}</span>}
                     {c.endedAt && <span>{cmdDuration(c)}</span>}
                   </div>
                 </button>

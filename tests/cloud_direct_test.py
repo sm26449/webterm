@@ -191,6 +191,70 @@ async def main():
                   not (await cloudbackup.get_config())["ca"])
             check("port 0 = implicitul protocolului (aceeaşi destinaţie, nu „mutată\")",
                   cloudbackup._dport("sftp", 0) == 22 and cloudbackup._dport("ftps", 0) == 21)
+
+            # audit A3-1 (2026-12-26): destinaţia directă trece prin poarta de adrese comună
+            from app import backup_api, backup_dest, netnames  # noqa: E402
+            for kind, bad in (("sftp", "169.254.169.254"), ("ftps", "0xa9fea9fe"), ("sftp", "fe80::1")):
+                try:
+                    await cloudbackup.save_config_direct(kind, bad, 0, "u", ".", "", "pw",
+                                                         "", "", "passphrase-buna", 5, False)
+                    code = "saved"
+                except cloudbackup.CloudError as e:
+                    code = backup_api._cloud_api_error(e).code
+                check("A3-1: %s spre %s refuzat la salvare (cloud.blockedTarget)" % (kind, bad),
+                      code == "cloud.blockedTarget", code)
+            try:
+                await cloudbackup.probe("169.254.169.254", 22, "u", password="pw")
+                code = "probed"
+            except cloudbackup.CloudError as e:
+                code = backup_api._cloud_api_error(e).code
+            check("A3-1: probe spre metadate refuzat înainte de orice conexiune", code == "cloud.blockedTarget", code)
+            try:
+                await backup_dest.ftps_list({"host": "169.254.169.254", "port": 21, "user": "u"})
+                code = "listed"
+            except backup_dest.DestError as e:
+                code = str(e)
+            check("A3-1: o destinaţie FTPS deja salvată spre metadate e refuzată la conectare",
+                  code.startswith("destination refused"), code)
+            check("A3-1: loopback / LAN rămân permise (server de backup local)",
+                  await netnames.dest_refused("127.0.0.1", 22) == ""
+                  and await netnames.dest_refused("192.168.1.10", 22) == "")
+            # o destinaţie SFTP deja salvată (upload programat, list, get, delete) trece prin _sftp_connect
+            try:
+                await backup_dest.sftp_list({"host": "169.254.169.254", "port": 22, "user": "u",
+                                             "hostkey": "x ssh-ed25519 AAAA", "password": "pw"})
+                code = "listed"
+            except backup_dest.DestError as e:
+                code = str(e)
+            check("A3-1: o destinaţie SFTP salvată spre metadate e refuzată la conectare",
+                  code.startswith("destination refused"), code)
+            # review rc2 (M): un nume ostil care se rezolvă în metadate, cu NET_POOL plin → refuz, nu ''
+            import socket
+            import time as _time
+            real_gai = socket.getaddrinfo
+
+            def fake_gai(host, *a, **kw):
+                if host == "evil.test":
+                    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 22))]
+                return real_gai(host, *a, **kw)
+            socket.getaddrinfo = fake_gai
+            try:
+                check("A3-1: nume care se rezolvă în metadate → refuzat",
+                      await netnames.dest_refused("evil.test", 22) == "resolves to a blocked address")
+                loop = asyncio.get_running_loop()
+                busy = [loop.run_in_executor(netnames.NET_POOL, _time.sleep, 1.5) for _ in range(16)]
+                why = await netnames.dest_refused("evil.test", 22, timeout=0.3)
+                await asyncio.gather(*busy)
+                check("A3-1: pool de reţea plin → \"unresolved\" (refuz), nu permis", why == "unresolved", why)
+            finally:
+                socket.getaddrinfo = real_gai
+            try:
+                await backup_dest._check_dest("no-such-name.invalid", 22)
+                code = "allowed"
+            except backup_dest.DestError as e:
+                code = backup_api._cloud_api_error(cloudbackup.CloudError(str(e))).code
+            check("A3-1: un nume care nu se rezolvă la conectare → refuz cu cod de reţea",
+                  code == "cloud.network", code)
         finally:
             psrv.close()
     finally:

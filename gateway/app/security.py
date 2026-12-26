@@ -77,13 +77,6 @@ def init_crypto_keyring(fk_legacy: Optional[bytes], fk: bytes) -> None:
     _secret_key = _forward_subkey(bytes(fk_legacy) if fk_legacy else bytes(fk))
 
 
-def vault_mode() -> str:
-    """"protected" once init_crypto_keyring ran, "legacy" after init_crypto, "" before."""
-    if _fernet_fk is not None:
-        return "protected"
-    return "legacy" if _fernet is not None else ""
-
-
 # ── Token-uri de forward (auth pe subdomeniile de port-forward) ───────────────
 # HMAC legat de slug + expirare. Semnat pe domeniul principal (unde e sesiunea),
 # validat pe subdomeniu. Nu se poate forja fără cheie și nu se poate replay pe alt
@@ -748,21 +741,6 @@ def token_scopes(tok: dict) -> set:
     return {s.strip() for s in (tok.get("scopes") or "").split(",") if s.strip()}
 
 
-def require_scope(scope: str):
-    """Dependenţă pentru endpoint-urile deschise automatizării: acceptă ORI cookie de sesiune
-    (om în browser), ORI un token cu scope-ul cerut. Restul API-ului rămâne doar pe cookie."""
-    async def dep(request: Request):
-        tok = await api_token_principal(request)
-        if tok is not None:
-            if scope not in token_scopes(tok):
-                raise ApiError(403, "token.missingScope", "the token does not have the '%s' scope" % scope,
-                               vars={"scope": scope})
-            # forma minimă de „principal", ca endpoint-urile să nu ştie diferenţa
-            return {"id": None, "email": "token:" + tok["name"], "is_token": True}
-        return await require_user(request)
-    return dep
-
-
 async def require_user_ws(websocket: WebSocket):
     return await user_for_token(websocket.cookies.get(COOKIE_NAME))
 
@@ -1217,6 +1195,45 @@ def admin_unlock_ip(account: str, ip: str) -> bool:
     """Adresa a fost dată cu `--ip` la un marcaj încă valabil (scutire de plafonul dur)."""
     d_t = _unlock_applied.get(account)
     return bool(d_t) and time.time() - d_t < UNLOCK_TTL and canonical_ip(ip) in _unlock_ips.get(account, ())
+
+
+class ReauthLocked(Exception):
+    """Re-autentificarea cu parola e plafonată acum; `retry` = secunde până la următoarea încercare."""
+
+    def __init__(self, retry: int):
+        super().__init__("too many attempts; retry in %ss" % retry)
+        self.retry = retry
+
+
+async def check_reauth_password(user, password: str) -> bool:
+    """Parola contului, în sesiune (schimbări de cont, 2FA, step-up cu parolă, passkey enroll/delete),
+    PLAFONATĂ ca /api/login — altfel un cookie furat brute-forţează parola fără lockout. Cheie pe
+    cont → lockout global, indiferent de IP. Ridică ReauthLocked; apelanţii o traduc în 429.
+
+    Parola CORECTĂ trece şi în lockout. Altfel plafonul devenea arma atacatorului: cu cookie-ul
+    furat trimitea 5 parole greşite, contul intra în lockout 900 s, iar proprietarul — cu parola
+    bună — primea 429; cum schimbarea parolei e singura cale de a invalida sesiunea atacatorului,
+    el repeta la fiecare 15 minute. Costul (un argon2 per cerere şi în lockout) are plafonul lui,
+    `reauth-hard:`, mult mai larg, ca gard anti-CPU. O singură implementare: passkey-ul avea o
+    copie fără regula asta, deci acolo parola bună era refuzată (audit A1-1, 2026-12-26)."""
+    key = "reauth:%d" % user["id"]
+    hard = "reauth-hard:%d" % user["id"]
+    allowed, retry = login_allowed(key)
+    if not allowed and not login_allowed(hard)[0]:
+        raise ReauthLocked(retry)
+    # M-1 (audit 3.9.1): locul se rezervă sincron, pe cheia pe care s-ar număra eşecul, înainte de
+    # `await` — altfel N verificări simultane treceau toate de plafon
+    with hold_attempt(key if allowed else hard):
+        await apply_global_tarpit(retry)   # F-02: frână, nu poartă
+        if await verify_password_async(password, user["password_hash"]):
+            record_login_success(key)
+            record_login_success(hard)
+            return True
+        record_login_failure(key)
+        if not allowed:
+            # eşec ÎN lockout: numărăm pe plafonul dur, ca ghicirea să nu devină gratuită
+            record_login_failure(hard)
+        return False
 
 
 def record_login_success(ip: str, account: Optional[str] = None) -> None:

@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse
 
-from . import audit, authz, config, db, oidc, security, ssomap
+from . import audit, authz, config, db, netnames, oidc, security, ssomap
 
 router = APIRouter(prefix="/api/oidc", dependencies=[Depends(authz.declared)])
 log = logging.getLogger("webterm")
@@ -60,6 +60,9 @@ async def login(request: Request, intent: str = "login", host_id: int = 0):
         return RedirectResponse("/?sso=disabled", status_code=303)
     intent = "stepup" if intent == "stepup" else "login"
     try:
+        # discovery (reţea spre IdP, până la 10 s + DNS) pe pool-ul de reţea: rulat direct, un IdP
+        # căzut îngheţa TOATĂ bucla la fiecare clic pe SSO (audit 2026-12-26). Apoi begin() îl are în cache.
+        await netnames.to_net_thread(oidc.discovery)
         url = oidc.begin(intent=intent, host_id=host_id or None, address=security.ip_key(security.client_ip(request)))
     except oidc.OidcError as e:
         # 3.6.8: the IdP's discovery document is unreachable — before, a raw exception → 500.
@@ -94,7 +97,7 @@ async def callback(request: Request, code: str = "", state: str = ""):
         _clear_state_cookie(resp)
         return resp
     try:
-        info = oidc.complete(state, code)
+        info = await netnames.to_net_thread(oidc.complete, state, code)   # schimbul de cod + JWKS: reţea
     except oidc.OidcError as e:
         # refuz (grup lipsă, token invalid, state expirat) — auditat, ca să poţi face debug.
         # 3.6.8: clasificat (e.kind) şi numărat — un IdP căzut nu mai arată ca o zi liniştită.

@@ -20,13 +20,12 @@ IP, iar panoul de Status face poll des; fără asta, o eroare s-ar transforma î
 rate-limit. urllib din stdlib, fără dependenţă nouă.
 """
 
-import asyncio
 import json
 import re
 import time
 import urllib.request
 
-from . import config
+from . import config, netnames
 
 _SEMVER = re.compile(r"v?(\d+)\.(\d+)\.(\d+)$")
 _TTL_OK = 86400        # o dată pe zi
@@ -92,7 +91,7 @@ async def check(force: bool = False, enabled: bool = True) -> dict:
     if not force and _cache["data"] and now - _cache["at"] < _cache["ttl"]:
         return _cache["data"]
     try:
-        latest = await asyncio.to_thread(_fetch_latest_tag)
+        latest = await netnames.to_net_thread(_fetch_latest_tag)
     except Exception as e:
         # nu spargem panoul de Status dacă GitHub e inaccesibil / repo încă privat
         data = {"current": current, "enabled": True, "error": str(e)[:120]}

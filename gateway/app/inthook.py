@@ -304,7 +304,7 @@ async def _deliver(event: dict) -> bool:
             stats["expired"] += 1
             return False
         try:
-            await asyncio.to_thread(_post, config.INTEGRATION_WEBHOOK_URL,
+            await netnames.to_net_thread(_post, config.INTEGRATION_WEBHOOK_URL,
                                     config.INTEGRATION_WEBHOOK_SECRET, event)
             stats["sent"] += 1
             return True

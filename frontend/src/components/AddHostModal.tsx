@@ -568,7 +568,7 @@ export default function AddHostModal(props: {
                 )}
                 <div className="flex gap-2">
                   <label className="block min-w-0 flex-1">
-                    <span className={label}>{isJump ? t('addhost.jumpTarget') : 'Hostname / IP'}</span>
+                    <span className={label}>{isJump ? t('addhost.jumpTarget') : t('addhost.hostnameIp')}</span>
                     <input ref={hostnameRef} {...invalidFor('hostname')} required
                       placeholder={t('addhost.hostnamePlaceholder')} value={hostname}
                       onChange={(e) => setHostname(e.target.value)} className={field} />

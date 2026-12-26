@@ -9,7 +9,7 @@ import TooltipLayer from './components/TooltipLayer'
 import './index.css'
 import { initTheme } from './lib/theme'
 import { showFailsafe } from './lib/failsafe'
-import { I18nProvider, preloadLang } from './lib/i18n'
+import { detectLang, I18nProvider, preloadLang } from './lib/i18n'
 import { ConfirmProvider } from './lib/confirm'
 import { captureLaunch } from './lib/launch'
 
@@ -75,6 +75,13 @@ if (vv) {
 // failsafe (public/failsafe.js) — cea cu diagnostic + reload + instrucțiuni de
 // rollback. Fallback-ul text de mai jos rămâne doar pentru cazul (teoretic) în
 // care failsafe.js nu s-a încărcat.
+// Fallback-ul apare când providerul i18n poate fi chiar el cauza căderii, deci nu depinde de
+// cataloage: un text mic per limbă, ales cu aceeași detecție (preferința salvată, apoi browserul).
+const FATAL_TEXT: Record<string, string> = {
+  en: 'EverShell hit a fatal error — reload the page.',
+  ro: 'EverShell a întâmpinat o eroare fatală — reîncarcă pagina.',
+}
+
 class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
   state = { failed: false }
   static getDerivedStateFromError() {
@@ -87,7 +94,7 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { fai
     if (this.state.failed) {
       return (
         <div style={{ padding: 24, fontFamily: 'monospace', color: '#cbd5e1' }}>
-          EverShell hit a fatal error — reload the page.
+          {FATAL_TEXT[detectLang()] ?? FATAL_TEXT.en}
         </div>
       )
     }

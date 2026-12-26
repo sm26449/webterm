@@ -2071,7 +2071,7 @@ class SessionHub:
             grants = await authz.grants_for_user(self._owner_id)
             if "session.watch" not in await authz.perms_on(grants, self.host_id):
                 return                        # revoked, expired or moved out of scope
-            gone = await asyncio.to_thread(
+            gone = await netnames.to_net_thread(
                 push.send, [(s["endpoint"], s["p256dh"], s["auth"]) for s in subs],
                 st["failed_title"], body, "taskfail-%s" % self.sid)
             for ep in gone:
@@ -6102,8 +6102,8 @@ async def _gateway_own_addrs() -> frozenset:
     if _own_addrs is None:
         own = set()
         try:
-            for fam, _t, _p, _c, sa in await asyncio.get_running_loop().getaddrinfo(
-                    socket.gethostname(), None, type=socket.SOCK_STREAM):
+            for fam, _t, _p, _c, sa in await netnames.to_net_thread(   # fără termen: un eşec ar fixa un set gol pe viaţa procesului
+                    socket.getaddrinfo, socket.gethostname(), None, type=socket.SOCK_STREAM):
                 if fam in (socket.AF_INET, socket.AF_INET6):
                     own.add(str(sa[0]).split("%", 1)[0])
         except (OSError, UnicodeError):
@@ -6181,10 +6181,8 @@ async def resolve_target(hostname: str, port: int) -> list:
     """[(family, sockaddr)] pentru hostname:port (A + AAAA), fără duplicate. ProbeFailed('tcp',
     'dns') dacă numele nu se rezolvă. api.py verifică adresele (metadate cloud) ÎNAINTE de dial,
     iar testul se conectează exact la ele — fără o a doua rezolvare care ar putea răspunde altceva."""
-    loop = asyncio.get_running_loop()
     try:
-        infos = await asyncio.wait_for(
-            loop.getaddrinfo(hostname, port, type=socket.SOCK_STREAM), 5.0)
+        infos = await netnames.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)   # A5-1: pool-ul de reţea
     except (OSError, asyncio.TimeoutError, UnicodeError) as e:
         raise ProbeFailed("tcp", "dns", e)
     out, seen = [], set()

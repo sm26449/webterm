@@ -153,7 +153,7 @@ The bootstrap creates the first Owner once. The database remembers that (the `ap
 is gone later (a database emptied by hand, a partial restore), the gateway does not silently
 recreate the Owner from the environment. Decide on purpose: unset both bootstrap variables to use
 the setup page, or start from an empty data volume, or delete only that key and start again:
-`docker compose run --rm --no-deps app python3 -c "import sqlite3; c = sqlite3.connect('/data/webterm.db'); c.execute(\"DELETE FROM app_settings WHERE key='bootstrap_owner_applied'\"); c.commit()"`
+`cd /opt/webterm && docker compose -f docker-compose.prod.yml run --rm --no-deps app python3 -c "import sqlite3; c = sqlite3.connect('/data/webterm.db'); c.execute(\"DELETE FROM app_settings WHERE key='bootstrap_owner_applied'\"); c.commit()"`
 (with the gateway stopped). The next start then creates the Owner from the variables again. `FATAL: WEBTERM_LOG_FORMAT=… is not one of: text, json` means
 what it says.
 
@@ -200,7 +200,9 @@ also **deletes the open web sessions and share links** — the hand-written `UPD
 you could rotate the password and leave the intruder logged in. The new password is prompted for,
 never passed on the command line, so it stays out of your shell history.
 
-The SQL remains here for the case where the container will not start.
+The SQL remains here for the case where the gateway will not start. It runs in a one-off
+container with no terminal (`-T`), because the script comes in on standard input; stop the
+gateway first if it is half-running.
 
 Work down this list; stop at the first one that applies.
 
@@ -228,7 +230,8 @@ when you enabled 2FA; each works once. Then regenerate the set in Settings → A
 cannot get you in — login returns `totp_required`. Disable 2FA from the server:
 
 ```sh
-docker exec -it webterm-app-1 python3 - <<'EOF'
+cd /opt/webterm
+docker compose -f docker-compose.prod.yml run --rm --no-deps -T app python3 - <<'EOF'
 import sqlite3, sys; sys.path.insert(0, '/srv/webterm/gateway')
 db = sqlite3.connect('/data/webterm.db')
 db.execute("UPDATE users SET totp_enabled=0, totp_secret_encrypted=NULL WHERE email=?",
@@ -242,7 +245,8 @@ EOF
 application's own argon2 parameters, so use its code rather than generating one elsewhere:
 
 ```sh
-docker exec -it webterm-app-1 python3 - <<'EOF'
+cd /opt/webterm
+docker compose -f docker-compose.prod.yml run --rm --no-deps -T app python3 - <<'EOF'
 import sqlite3, sys; sys.path.insert(0, '/srv/webterm/gateway')
 from app import security
 db = sqlite3.connect('/data/webterm.db')
@@ -457,13 +461,13 @@ not retired. Each message, and what to do (the card is Settings → Alert delive
 | `mqtt_status_refused` / `mqtt_snapshot_refused` — the broker refuses EverShell's publish | critical | The account may connect but not publish on `<prefix>/<id>/#` with retain. Fix the broker's ACL (the card prints the lines); with the bundled broker, check the prefix is `evershell` and the id matches the provisioned one. |
 | `mqtt_snapshot_limit` — the broker's maximum packet size cannot hold an empty snapshot | critical | Raise the broker's `max_packet_size` (the bundled broker uses 512 KiB). Nothing is published until then. |
 | `mqtt_lineage_failed` — this process's incarnation cannot be stored | critical | The database is not writable (disk full, read-only volume). Fix the volume and restart; EverShell never publishes without a durable incarnation. |
-| `mqtt_refused` — the broker refuses the connection (`{code}`) | critical | `tls_verify`: the certificate does not match the name or the CA (upload the right CA bundle; for the bundled broker, `mqtt-provision --renew-cert`). `connack_refused`: wrong account or password, or a client id the account may not use (Dynamic Security binds it). `credentials_missing`: the stored password cannot be decrypted, or a `_FILE` is unreadable — enter it again. `address_refused`: the broker resolves to a refused address (loopback, link-local, metadata). `broker_retain` / `broker_qos` / `broker_limit`: the broker lacks retain, QoS 1 or limits EverShell needs (MQTT 5 required). `config_invalid`: re-save the card. Retries every 5 minutes. |
+| `mqtt_refused` — the broker refuses the connection (`{code}`) | critical | `tls_verify`: the certificate does not match the name or the CA (upload the right CA bundle; for the bundled broker, the `prov --renew-cert` wrapper in [deploy/mosquitto/README.md](../deploy/mosquitto/README.md), i.e. `app.admin mqtt-provision --out … --renew-cert`). `connack_refused`: wrong account or password, or a client id the account may not use (Dynamic Security binds it). `credentials_missing`: the stored password cannot be decrypted, or a `_FILE` is unreadable — enter it again. `address_refused`: the broker resolves to a refused address (loopback, link-local, metadata). `broker_retain` / `broker_qos` / `broker_limit`: the broker lacks retain, QoS 1 or limits EverShell needs (MQTT 5 required). `config_invalid`: re-save the card. Retries every 5 minutes. |
 | `mqtt_disconnected` — disconnected for `{minutes}` min (`{code}`) | critical | The broker is unreachable (`timeout`, `dns`, `connect`, `connection_lost`, `connack_timeout`). Check the broker is up (`docker compose ps mosquitto` for the bundled one) and reachable from the app; consumers see stale data meanwhile, never a recovery. |
 | `mqtt_connect_stuck` | warning | A connection attempt has been stuck over a minute (usually DNS). Check the app's resolver (`WEBTERM_DNS1/2`); no new attempt starts until it returns. |
 | `mqtt_not_retired` — `{count}` old destination(s) were not retired | warning | For each one, the card shows the command that clears its retained status (`mosquitto_pub … -r -n -t <prefix>/<id>/status`; the old snapshot expires by itself within 3 minutes). Run it against that broker, then **Dismiss** in the card. Shown even with publishing off. |
 | `mqtt_handoff_blocked` — a retirement belongs to another deployment id | warning | A retirement restored with a database never runs here. An Owner discards it in the card after cleaning the old destination by hand, if it is still yours. |
 | `mqtt_incomplete` — the snapshot has been incomplete for 10 minutes (`{families}`) | warning | A producer is not reporting (agents offline at start, a stalled backup or certificate scan, over 1 000 conditions). Consumers close nothing for those families meanwhile. Check System health for the family named. |
-| `mqtt_cert_expiring` — the broker certificate expires in `{days}` day(s) | warning | Bundled broker: `mqtt-provision --renew-cert` and restart `mosquitto` ([deploy/mosquitto/README.md](../deploy/mosquitto/README.md)). External: renew it on the broker. |
+| `mqtt_cert_expiring` — the broker certificate expires in `{days}` day(s) | warning | Bundled broker: the `prov --renew-cert` wrapper (`app.admin mqtt-provision --out … --renew-cert`) and restart `mosquitto` ([deploy/mosquitto/README.md](../deploy/mosquitto/README.md)). External: renew it on the broker. |
 | `mqtt_env_password` — the broker password is set as `WEBTERM_MQTT_PASSWORD` | warning | A value in `.env` lands in the container's `Config.Env`, which Traefik can read through the Docker socket proxy. Put the password in a file (`WEBTERM_MQTT_PASSWORD_FILE`, a path inside the container such as one under `/run/webterm-mqtt`), empty `WEBTERM_MQTT_PASSWORD` and redeploy — or store the credential in the card. Shown even with publishing off. |
 | `mqtt_unclean_stop` | warning | The previous stop was not clean (a crash or `docker kill`): events queued at that moment were lost uncounted. Nothing to fix; it clears at the next clean stop. |
 | `mqtt_kinds_unreadable` | warning | The stored event-kind switches cannot be read, so no event kind is published. Open the card and **Save what is published**. |

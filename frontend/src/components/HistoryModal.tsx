@@ -123,7 +123,7 @@ export default function HistoryModal(props: { hosts: Host[]; onClose: () => void
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-slate-500">
                       {it.host_name && <span className="wt-link">{it.host_name}</span>}
                       {it.source === 'fleet' && <span className="rounded-md bg-ink-800 px-1 wt-accent">{t('history.fleet')}</span>}
-                      {it.exit_code != null && <span className={failed ? 'wt-danger' : ''}>exit {it.exit_code}</span>}
+                      {it.exit_code != null && <span className={failed ? 'wt-danger' : ''}>{t('common.exitCode', { code: it.exit_code })}</span>}
                       {it.cwd && <span className="truncate font-mono">{it.cwd}</span>}
                       <span className="tabular-nums">{rel(it.created)}</span>
                     </div>

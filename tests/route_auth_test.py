@@ -134,16 +134,18 @@ def main():
     check("orice rută ne-publică are o dependenţă de autentificare (SELF incluse)", not noauth,
           ", ".join(sorted(noauth)))
 
-    # 3. nicio rută nu mai foloseşte direct require_scope (tokenurile trec prin perm(tokens=…))
+    # 3. tokenurile de automatizare intră DOAR prin perm(tokens=…): nicio rută nu foloseşte o
+    # dependenţă-fabrică (închidere `<locals>`) din alt modul decât authz, cum era vechiul filtru de
+    # scope din security care accepta un token fără să treacă prin authz (oriunde ar reapărea)
     legacy = []
     for r in routes:
         dep = getattr(r, "dependant", None)
         for d in getattr(dep, "dependencies", []) or []:
             q = getattr(d.call, "__qualname__", "")
-            if q.startswith("require_scope"):
+            if getattr(d.call, "__module__", "") != "app.authz" and "<locals>" in q:
                 legacy.append(r.path)
-    check("nicio rută pe `security.require_scope` (înlocuit de perm(tokens=…))", not legacy,
-          str(legacy))
+    check("nicio rută pe o dependenţă-fabrică din afara authz (tokenurile trec prin perm(tokens=…))",
+          not legacy, str(legacy))
 
     # 4. motive nevide + nicio intrare orfană în PUBLIC/SELF
     paths = {r.path for r in routes}

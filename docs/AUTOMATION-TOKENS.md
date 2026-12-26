@@ -413,7 +413,8 @@ everything else depends on the browser session. In particular a token cannot:
 
 ## Maintenance notes
 
-- Backend: `gateway/app/security.py` (`TOKEN_PREFIX`, `api_token_principal`, `require_scope`),
+- Backend: `gateway/app/security.py` (`TOKEN_PREFIX`, `api_token_principal`, `token_scopes`),
+  `gateway/app/authz.py` (`perm(…, tokens="read"|"run")`, the token allowlist per route),
   `gateway/app/api.py` (`TOKEN_SCOPES`, `TOKEN_MAX_DAYS`, `/api/tokens*`, `host_run`), audit actor
   in `gateway/app/main.py` (`audit_log` middleware); table `api_tokens`.
 - UI: `frontend/src/components/settings/InfrastructureTab.tsx`.
