@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.13.2] — 2026-12-26 · agent (65)
+
 ### Changed
 
 - **Server messages now say EverShell.** The first-run log line, re-authentication prompts, SCIM
