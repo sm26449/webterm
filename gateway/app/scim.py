@@ -122,7 +122,7 @@ class _InactiveCreate(ScimError):
     created (re-review 3.6.11). Quiet: audited once an hour per email, no alert."""
 
     def __init__(self, email: str):
-        super().__init__(400, "WebTerm does not create an account for a user who is inactive in "
+        super().__init__(400, "EverShell does not create an account for a user who is inactive in "
                               "the identity provider (active=false); it is created when the user "
                               "is activated", "invalidValue")
         self.email = email
@@ -419,11 +419,11 @@ async def require_scim(request: Request) -> dict:
                         headers={"WWW-Authenticate": 'Bearer realm="WebTerm SCIM"'})
     if st.get("scim_enabled") != "1":
         await _note_error(403, "a request arrived while SCIM provisioning is turned off")
-        raise ScimError(403, "SCIM provisioning is turned off in WebTerm "
+        raise ScimError(403, "SCIM provisioning is turned off in EverShell "
                              "(Settings → People & roles → SSO groups → SCIM)")
     if not config.OIDC_ENABLED:
         await _note_error(403, "SSO (OIDC) is not configured")
-        raise ScimError(403, "SSO (OIDC) is not configured in WebTerm: an account created by "
+        raise ScimError(403, "SSO (OIDC) is not configured in EverShell: an account created by "
                              "SCIM could never sign in")
     if not _rate_ok(now):
         raise ScimError(429, "too many SCIM requests; retry later", headers={"Retry-After": "30"})
@@ -731,8 +731,8 @@ async def _alert_local_refused(email: str, ip: str) -> None:
 async def _email_free(email: str, uid: Optional[int]) -> None:
     row = await db.fetchone("SELECT id FROM users WHERE email=?", email)
     if row is not None and row["id"] != uid:
-        raise ScimError(400, "another WebTerm account already uses %s; WebTerm keeps one account "
-                             "per email — change it in the identity provider or in WebTerm"
+        raise ScimError(400, "another EverShell account already uses %s; EverShell keeps one account "
+                             "per email — change it in the identity provider or in EverShell"
                         % email, "invalidValue")
 
 
@@ -741,7 +741,7 @@ async def _ext_free(ext: Optional[str], uid: Optional[int]) -> None:
         return
     row = await db.fetchone("SELECT id FROM users WHERE scim_external_id=?", ext)
     if row is not None and row["id"] != uid:
-        raise ScimError(400, "another WebTerm account already has this externalId",
+        raise ScimError(400, "another EverShell account already has this externalId",
                         "invalidValue")
 
 
@@ -760,10 +760,10 @@ async def _guard_identity(u, f: dict) -> None:
     attributes and lets `active:false` through."""
     ext = f.get("externalId")
     if ext and u["scim_external_id"] and ext != u["scim_external_id"]:
-        raise ScimError(400, "externalId cannot change once set: it links the WebTerm account to "
+        raise ScimError(400, "externalId cannot change once set: it links the EverShell account to "
                              "the SSO identity. The whole request is refused, re-activation "
                              "included — if the person was re-created in the identity provider, "
-                             "delete the old WebTerm account (Settings → People & roles) so the new "
+                             "delete the old EverShell account (Settings → People & roles) so the new "
                              "one can be provisioned", "mutability")
     if f.get("email") and f["email"] != u["email"]:
         # review 3.6.11: SCIM changes the email only of accounts it CREATED — never of an
@@ -771,9 +771,9 @@ async def _guard_identity(u, f: dict) -> None:
         # WebTerm (the address is the recovery and sign-in channel)
         if not u["scim_created"]:
             raise ScimError(400, "this account existed before SCIM took it over: its email can "
-                                 "only be changed in WebTerm", "mutability")
+                                 "only be changed in EverShell", "mutability")
         if await authz.owner_level_given_in_webterm(u["id"]):
-            raise ScimError(403, "this account holds an Owner-level role given in WebTerm: its "
+            raise ScimError(403, "this account holds an Owner-level role given in EverShell: its "
                                  "email cannot be changed by SCIM")
     if f.get("email") and f["email"] != u["email"] and not u["sso_subject"]:
         manual = await db.fetchone("SELECT 1 FROM role_bindings WHERE user_id=? AND source<>'sso'",
@@ -788,8 +788,8 @@ async def _guard_identity(u, f: dict) -> None:
         await _ext_free(ext, u["id"])
 
 
-_OWNER_LEVEL_DETAIL = ("this account holds an Owner-level role given in WebTerm (not by an SSO "
-                       "group): only an Owner can %s it, in WebTerm (Settings → People & roles)")
+_OWNER_LEVEL_DETAIL = ("this account holds an Owner-level role given in EverShell (not by an SSO "
+                       "group): only an Owner can %s it, in EverShell (Settings → People & roles)")
 
 
 async def _owner_level_refused(uid: int, what: str, ip: str) -> ScimError:
@@ -797,11 +797,11 @@ async def _owner_level_refused(uid: int, what: str, ip: str) -> ScimError:
     once an hour per (account, action) — re-review 3.6.11: the IdP retries at every sync."""
     row = await db.fetchone("SELECT email FROM users WHERE id=?", uid)
     email = row["email"] if row else "#%d" % uid
-    log.error("SCIM: refused to %s %s — it holds an Owner-level role given in WebTerm", what, email)
+    log.error("SCIM: refused to %s %s — it holds an Owner-level role given in EverShell", what, email)
     if _first_this_hour("owner", uid, what):
         email_alerts.notify_security_change(
             "the identity provider tried to %s %s, which holds an Owner-level role given in "
-            "WebTerm; refused" % (what, email), ip, ACTOR, fleet=True, severity="critical",
+            "EverShell; refused" % (what, email), ip, ACTOR, fleet=True, severity="critical",
             what_key="scim_owner_refused", what_params={"account": email, "action": what})
     return ScimError(403, _OWNER_LEVEL_DETAIL % what)
 
@@ -827,7 +827,7 @@ async def _active_precheck(uid: int, active, ip: str = "-") -> None:
                 and await owners.owner_count(exclude_user=uid) < 1:
             await owners.report_last_owner_refused(row["email"], actor=ACTOR, ip=ip,
                                                    reason="SCIM active=false")
-            raise ScimError(403, "this account is the last permanent Owner of WebTerm and cannot "
+            raise ScimError(403, "this account is the last permanent Owner of EverShell and cannot "
                                  "be disabled; make another account a permanent Owner first")
         if await owners.last_break_glass(uid):
             await owners.report_last_break_glass_refused(uid, row["email"], actor=ACTOR, ip=ip,
@@ -843,7 +843,7 @@ def _last_break_glass_error() -> ScimError:
     `mutability` (`active` cannot change on this account), not 409: the same precheck runs
     inside POST /Users, where a 409 aborts Authentik's sync page ("never 409 on user create").
     The refusal is audited and alerted (critical) by `owners.report_last_break_glass_refused`."""
-    return ScimError(400, "this account is the last permanent Owner of WebTerm with a local "
+    return ScimError(400, "this account is the last permanent Owner of EverShell with a local "
                           "password (the break-glass account) and cannot be disabled by the "
                           "identity provider; make another account a permanent Owner with a local "
                           "password first", "mutability")
@@ -856,7 +856,7 @@ async def _enable_check(uid: int, ip: str) -> None:
     if row is None or not row["d"]:
         return
     if (row["disabled_by"] or "") not in ("scim", "scim-delete"):
-        raise ScimError(403, "this account was disabled in WebTerm, not by the identity provider: "
+        raise ScimError(403, "this account was disabled in EverShell, not by the identity provider: "
                              "only an Owner can re-enable it (Settings → People & roles)")
     if await authz.owner_level_given_in_webterm(uid):
         raise await _owner_level_refused(uid, "re-enable", ip)
@@ -873,7 +873,7 @@ async def _set_active(p: dict, uid: int, active: bool, path: str) -> None:
         await accounts.disable(uid, by="scim", actor=ACTOR, ip=p["ip"],
                                reason="SCIM active=false")
     except accounts.LastOwner:
-        raise ScimError(403, "this account is the last permanent Owner of WebTerm and cannot be "
+        raise ScimError(403, "this account is the last permanent Owner of EverShell and cannot be "
                              "disabled; make another account a permanent Owner first")
     except accounts.LastBreakGlass:
         raise _last_break_glass_error()
@@ -907,9 +907,9 @@ async def _identity_dropped(p: dict, u, e: ScimError, method: str, path: str) ->
     log.warning("SCIM: deactivating %s, ignored a refused identity change: %s", u["email"], e.detail)
     if _first_this_hour("identity", u["id"]):
         await _audit(p, method, path, 200, "SCIM deactivating %s: ignored the identity change "
-                     "WebTerm refuses (%s)" % (u["email"], e.detail), actor_id=u["id"])
+                     "EverShell refuses (%s)" % (u["email"], e.detail), actor_id=u["id"])
         email_alerts.notify_security_change(
-            "the identity provider deactivated %s and asked for an identity change WebTerm refuses "
+            "the identity provider deactivated %s and asked for an identity change EverShell refuses "
             "(%s); the account was deactivated, the change ignored" % (u["email"], e.detail),
             p["ip"], ACTOR, fleet=True, what_key="scim_identity_ignored",
             what_params={"account": u["email"]})
@@ -946,9 +946,9 @@ async def _apply_user(p: dict, u, f: dict, path: str, method: str) -> bool:
     return changed
 
 
-_UNLINKED_DETAIL = ("an existing WebTerm account matches this user's SSO identity (externalId) but "
+_UNLINKED_DETAIL = ("an existing EverShell account matches this user's SSO identity (externalId) but "
                     "has a different email: SCIM does not take it over. Because the user is "
-                    "inactive, WebTerm disabled that account without linking it to SCIM; only an "
+                    "inactive, EverShell disabled that account without linking it to SCIM; only an "
                     "Owner can re-enable it (Settings → People & roles)")
 
 
@@ -963,7 +963,7 @@ async def _disable_unlinked(p: dict, target, path: str) -> ScimError:
                                reason="SCIM active=false for a user matching only by externalId, "
                                       "email differs; not linked to SCIM")
     except accounts.LastOwner:
-        raise ScimError(403, "this account is the last permanent Owner of WebTerm and cannot be "
+        raise ScimError(403, "this account is the last permanent Owner of EverShell and cannot be "
                              "disabled; make another account a permanent Owner first")
     except accounts.LastBreakGlass:
         raise _last_break_glass_error()
@@ -977,13 +977,13 @@ async def _disable_unlinked(p: dict, target, path: str) -> ScimError:
                      "re-enable it" % target["email"], actor_id=target["id"])
         email_alerts.notify_security_change(
             "the identity provider deactivated a user whose SSO identity matches %s but whose "
-            "email differs; WebTerm disabled the account without letting SCIM manage it — only "
+            "email differs; EverShell disabled the account without letting SCIM manage it — only "
             "an Owner can re-enable it" % target["email"], p["ip"], ACTOR, fleet=True,
             severity="critical", what_key="scim_disabled_unlinked", what_params={"account": target["email"]})
     return ScimError(400, _UNLINKED_DETAIL, "invalidValue")
 
 
-_LOCAL_PW_DETAIL = ("a WebTerm account with this identity has a local password (a break-glass "
+_LOCAL_PW_DETAIL = ("an EverShell account with this identity has a local password (a break-glass "
                     "account); SCIM never manages it — keep it out of the SCIM provider's scope "
                     "in the identity provider")
 
@@ -1001,7 +1001,7 @@ async def create_user(request: Request, p=Depends(require_scim)):
                 if user_name and security.valid_email(user_name.strip().lower()):
                     email = user_name.strip().lower()
                 else:
-                    raise ScimError(400, "a WebTerm account needs an email address (emails)",
+                    raise ScimError(400, "an EverShell account needs an email address (emails)",
                                     "invalidValue")
             f["email"] = email
             ext = f.get("externalId")
@@ -1030,9 +1030,9 @@ async def create_user(request: Request, p=Depends(require_scim)):
                         cands = {r["id"]: r}
                         break
             if len(cands) > 1:
-                raise ScimError(400, "the externalId and the email belong to different WebTerm "
+                raise ScimError(400, "the externalId and the email belong to different EverShell "
                                      "accounts; fix the email in the identity provider or in "
-                                     "WebTerm", "invalidValue")
+                                     "EverShell", "invalidValue")
             target = next(iter(cands.values()), None)
             if target is not None:
                 if await ssomap.has_local_password(target["id"]):
@@ -1064,7 +1064,7 @@ async def create_user(request: Request, p=Depends(require_scim)):
                                         % (target["scim_id"], " (the account was deactivated "
                                            "as requested)" if f.get("active") is False else ""),
                                         "invalidValue")
-                    raise ScimError(400, "this WebTerm account is already linked to another "
+                    raise ScimError(400, "this EverShell account is already linked to another "
                                          "identity-provider user%s"
                                     % (" (the account was deactivated as requested)"
                                        if f.get("active") is False and _listable(target) else ""),
@@ -1078,13 +1078,13 @@ async def create_user(request: Request, p=Depends(require_scim)):
                     await _owner_level_refused(target["id"], "take over", p["ip"])
                     # no email in the detail: the match may be by `sub` alone, and the token
                     # holder must not learn the address of an Owner account that way
-                    raise ScimError(403, "the existing WebTerm account matching this user holds an "
-                                         "Owner-level role given in WebTerm; SCIM never takes it "
+                    raise ScimError(403, "the existing EverShell account matching this user holds an "
+                                         "Owner-level role given in EverShell; SCIM never takes it "
                                          "over (an Owner can give that role through an SSO group "
                                          "instead)")
                 if not target["scim_created"] and target["email"] != email:
                     if f.get("active") is not False:
-                        raise ScimError(400, "an existing WebTerm account matches this externalId "
+                        raise ScimError(400, "an existing EverShell account matches this externalId "
                                              "but has a different email; SCIM takes over an "
                                              "existing account only when its email matches too",
                                         "invalidValue")
@@ -1121,7 +1121,7 @@ async def create_user(request: Request, p=Depends(require_scim)):
                             "provider", email)
                 if not target["scim_created"]:
                     email_alerts.notify_security_change(
-                        "the identity provider took over the existing WebTerm account %s (SCIM): "
+                        "the identity provider took over the existing EverShell account %s (SCIM): "
                         "it can now disable it and its groups give its roles" % email,
                         p["ip"], ACTOR, fleet=True, severity="critical",
                         what_key="scim_account_adopted", what_params={"account": email})
@@ -1155,7 +1155,7 @@ async def create_user(request: Request, p=Depends(require_scim)):
                              "no role until a mapped group gives one)" % email, actor_id=uid)
                 log.warning("SCIM: account %s created by the identity provider", email)
                 email_alerts.notify_security_change(
-                    "a new WebTerm account was created by the identity provider (%s)" % email,
+                    "a new EverShell account was created by the identity provider (%s)" % email,
                     p["ip"], ACTOR, fleet=True, what_key="scim_account_created",
                     what_params={"account": email})
             if f.get("active") is False:
@@ -1357,7 +1357,7 @@ async def delete_user(scim_id: str, p=Depends(require_scim)):
                 await accounts.disable(u["id"], by="scim-delete", actor=ACTOR, ip=p["ip"],
                                        reason="SCIM delete")
             except accounts.LastOwner:
-                raise ScimError(403, "this account is the last permanent Owner of WebTerm and "
+                raise ScimError(403, "this account is the last permanent Owner of EverShell and "
                                      "cannot be removed; make another account a permanent Owner "
                                      "first")
             except accounts.LastBreakGlass:
@@ -1768,7 +1768,7 @@ def _attr(name, typ="string", **kw) -> dict:
 
 
 _SCHEMAS = [
-    {"schemas": [S_SCHEMA], "id": S_USER, "name": "User", "description": "WebTerm account",
+    {"schemas": [S_SCHEMA], "id": S_USER, "name": "User", "description": "EverShell account",
      "attributes": [
          _attr("userName", required=True, uniqueness="server"),
          _attr("externalId", caseExact=True),

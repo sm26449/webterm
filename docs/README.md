@@ -1,4 +1,4 @@
-# WebTerm documentation
+# EverShell documentation
 
 Start with the [main README](../README.md) for install and overview. This folder
 holds the user-facing guides and the internal architecture notes.
@@ -13,7 +13,7 @@ holds the user-facing guides and the internal architecture notes.
 - [RUNBOOK](RUNBOOK.md) — operations and recovery procedures, and what to do about each encryption-at-rest alarm in System health
 - [HOSTS](HOSTS.md) — connection types, tags, 2FA step-up, credential policies, install links, Wake-on-LAN, the OS-updates badge, agent client certificates (mTLS)
 - [AGENT-HANDSHAKE-LIMITS](AGENT-HANDSHAKE-LIMITS.md) — how `/agent/ws` resists floods: Traefik limits, the in-memory gate, allow/deny lists
-- [INTEGRATION-KOLOKAT](INTEGRATION-KOLOKAT.md) — an external control plane enrolls its new machines by itself: the `enroll` token, folders, `external_id`
+- [INTEGRATION-KOLOKAT](INTEGRATION-KOLOKAT.md) — for any external control plane (Kolokat, the author's hosting control plane, not public yet, was the first): the control plane enrolls its new machines by itself: the `enroll` token, folders, `external_id`
 - [AUTOMATION-TOKENS](AUTOMATION-TOKENS.md) — API tokens for cron/CI/monitoring: scopes, curl examples, what they can never do
 - [ALERTS](ALERTS.md) — email and webhook alerts: every event, resource thresholds, muting; event publishing over MQTT (3.9)
 - [GUARDRAIL](GUARDRAIL.md) — confirm/block rules for dangerous commands, and where they apply
@@ -43,6 +43,8 @@ Why the system is shaped the way it is. Written for someone about to change it.
 - [ENCRYPTION-AT-REST](design/ENCRYPTION-AT-REST.md) — encryption at rest (3.8): the key hierarchy and boot contract, the `WTS1` / `WTBK2` backup formats, encrypted recordings (`WTX1`), the erasure journal and quarantine (INV-14); the status table at the top says what 3.8.0 implements and what is planned
 - [AGENT-MTLS](design/AGENT-MTLS.md) — agent client certificates: the per-installation CA, issuance and renewal over the agent's connection, the per-host requirement (INV-12), rollback
 - [SIGNED-UPDATES](design/SIGNED-UPDATES.md) — how agent updates are signed, and how to rotate the key without touching a host
+- [SIGNED-LAUNCH](design/SIGNED-LAUNCH.md) — "Open terminal" from an external control plane (3.13): the signed assertion, hand-linked accounts only, never an Owner (INV-16)
+- [AGENT-63](design/AGENT-63.md) — agent 63: the outbound address check and the conditional idle close (`kill_if_quiet/2`), and why the version gate stayed at 62
 - [SESSION-LIFECYCLE](design/SESSION-LIFECYCLE.md) — session states, reconciliation, transcripts, and why the screen is not the source of truth
 - [SPLIT-VIEWS](design/SPLIT-VIEWS.md) — named multi-pane layouts, the "only the active view is mounted" invariant, and why the same session can appear in many places safely
 - [GIT-PANEL-SUPERVISION](design/GIT-PANEL-SUPERVISION.md) — the Git supervision lens: whose identity a read runs as, why reads run in full config isolation (can't execute repo code), and the access-diagnosis safety gate (the one fix we propose, and everything we refuse to)

@@ -402,9 +402,3 @@ async def set_prefs(uid: int, prefs: dict) -> list:
                 " ON CONFLICT(user_id, kind) DO UPDATE SET email=excluded.email, inapp=excluded.inapp",
                 uid, kind, int(email), int(inapp))
     return await get_prefs(uid)
-
-
-async def forget_user(uid: int) -> None:
-    """Ştergerea unui cont: istoricul şi preferinţele lui pleacă odată cu el."""
-    await db.execute("DELETE FROM alerts WHERE user_id=?", uid)
-    await db.execute("DELETE FROM alert_prefs WHERE user_id=?", uid)

@@ -74,6 +74,31 @@ mapped group starts with no access. Since 3.6.5 three optional variables add to 
 | `WEBTERM_SESSION_TTL_DAYS` | maximum life of a browser sign-in (default 30) |
 | `WEBTERM_SESSION_IDLE_HOURS` | a browser sign-in unused for this long expires (default 12) |
 | `WEBTERM_AUDIT_DAYS` | audit-log retention (default 120) |
+| `WEBTERM_LOG_FORMAT` | `json` writes every gateway log line as one JSON object, for a log collector; default `text`. Details: [INSTALL.md](INSTALL.md) "JSON logs" |
+
+<a id="bootstrap-owner"></a>
+### First Owner without the setup page (3.13)
+
+| Variable | Role |
+|---|---|
+| `WEBTERM_BOOTSTRAP_OWNER_EMAIL` | on an empty database, create the first Owner with this email at boot instead of opening the setup page |
+| `WEBTERM_BOOTSTRAP_OWNER_PASSWORD_FILE` | a path **inside the container** holding that Owner's password. Only a file is accepted |
+| `WEBTERM_BOOTSTRAP_OWNER_PASSWORD` | **refused**: a password in the environment would be readable through container inspection, so the gateway stops boot when it is set. The compose files never pass it |
+
+The rules (when the bootstrap runs, what happens on a non-empty database) are in
+[INSTALL.md](INSTALL.md) and [INTEGRATION-KOLOKAT.md](INTEGRATION-KOLOKAT.md).
+
+<a id="signed-launch"></a>
+### Signed launch from a control plane (3.13)
+
+| Variable | Role |
+|---|---|
+| `WEBTERM_LAUNCH_ISSUER` | the control plane's issuer; must equal the assertion's `iss`. Unset = signed launch off |
+| `WEBTERM_LAUNCH_PUBKEY` / `_FILE` | its Ed25519 public key(s), PEM; several keys allow rotation. Prefer the file |
+| `WEBTERM_LAUNCH_LINK_URL` / `_FILE` | the control-plane page where an account is linked by hand |
+
+Flow, rules and rotation: [INTEGRATION-KOLOKAT.md](INTEGRATION-KOLOKAT.md) and
+[design/SIGNED-LAUNCH.md](design/SIGNED-LAUNCH.md) (INV-16).
 
 <a id="email-alerts"></a>
 ### Email alerts (optional)
@@ -136,7 +161,7 @@ these tune it. All are read by the gateway from `.env` except `WEBTERM_DNS1`/`WE
 | `WEBTERM_DISK_WARN_PCT` / `WEBTERM_DISK_CRIT_PCT` | the gateway free-disk thresholds, as **percent free** (defaults 20 / 10): below warn → warning, below crit → critical |
 | `WEBTERM_AGENT_OUTDATED_DAYS` | how many days behind the current agent an online agent may be before "agents outdated" warns (default 7) |
 | `WEBTERM_CERT_CHECK` | `0` turns off the daily TLS certificate check entirely (default on) |
-| `WEBTERM_HEARTBEAT_URL` | opt-in dead-man switch: while the gateway is healthy it GETs this URL every few minutes, so an external monitor notices if it goes silent. Unset = off. Better kept as a file (`_FILE`, below) |
+| `WEBTERM_HEARTBEAT_URL` | opt-in dead-man switch: while the gateway is healthy it GETs this URL every few minutes, so an external monitor notices if it goes silent. Unset = off. Treated as a secret; see [Secrets as files](#secrets-as-files) for where a `_FILE` works |
 | `WEBTERM_HEARTBEAT_MINUTES` | heartbeat interval in minutes (default 5, clamped to 1–60) |
 | `WEBTERM_DNS1` / `WEBTERM_DNS2` | upstream DNS the `app` container uses for **external** names (the IdP, the SMTP relay, GitHub). Defaults `8.8.8.8` / `1.1.1.1`; point them at a resolver you control for an air-gapped or policy-restricted network. Docker's embedded resolver still does service discovery for `traefik`/`dockerproxy` — only the external hop uses these (3.6.21) |
 
@@ -153,23 +178,31 @@ these tune it. All are read by the gateway from `.env` except `WEBTERM_DNS1`/`WE
 ones you *do* set — `WEBTERM_AUTHENTIK_DOMAIN` (from `AUTHENTIK_DOMAIN`), `WEBTERM_FORWARD_DOMAIN`
 (from `FORWARD_DOMAIN`), `WEBTERM_COMPOSE_PROFILES` (from `COMPOSE_PROFILES`) and
 `WEBTERM_IMAGE_REF` (the running image tag). They are internal plumbing; set the source variable,
-not these.
+not these. The image itself sets `WEBTERM_AGENT_FILE` (where the agent the gateway serves lives).
+
+**Tests only.** `WEBTERM_ALLOW_LOOPBACK_TARGETS=1` lets the gateway dial loopback and its own
+addresses (see [HOSTS.md](HOSTS.md)). Never set it on a real install.
 
 <a id="secrets-as-files"></a>
 ## Secrets as files
 
 `WEBTERM_SETUP_TOKEN`, `WEBTERM_OIDC_CLIENT_SECRET`, `WEBTERM_SMTP_PASSWORD`,
 `WEBTERM_ALERT_WEBHOOK`, `WEBTERM_INTEGRATION_WEBHOOK_URL`, `WEBTERM_INTEGRATION_WEBHOOK_SECRET`,
-`WEBTERM_UPDATE_CHECK_TOKEN` and `WEBTERM_HEARTBEAT_URL` can also be read
-from a file named by the
-same variable with a `_FILE` suffix (e.g. `WEBTERM_SETUP_TOKEN_FILE=/run/secrets/webterm_setup_token`),
-so they stay out of the container's environment. A non-empty value in the environment wins; a missing
-or empty file means "not set". `docker-compose.prod.yml` uses this for the setup token, the OIDC
-secret and the SMTP password.
+`WEBTERM_UPDATE_CHECK_TOKEN`, `WEBTERM_LAUNCH_PUBKEY`, `WEBTERM_LAUNCH_LINK_URL` and
+`WEBTERM_HEARTBEAT_URL` can also be read from a file named by the same variable with a `_FILE`
+suffix (e.g. `WEBTERM_SETUP_TOKEN_FILE=/run/secrets/webterm_setup_token`), so they stay out of the
+container's environment. A non-empty value in the environment wins; a missing or empty file means
+"not set". Both compose files pass every `_FILE` variable through (`tests/compose_env_test.py`
+checks it), but **the path is read inside the container**, so the file must be mounted there.
 
-On an image deploy those files live in `/opt/webterm/secrets/` (0700), mounted at `/run/secrets`:
-Traefik reads Docker discovery metadata through the path allowlist in `deploy/docker-discovery.cfg`. Container inspection includes every
-container's environment. `deploy.sh` moves any secret it still finds in `.env` into its file.
+On the standard image deploy (`deploy.sh`), three of them are mounted for you: the setup token, the
+OIDC secret and the SMTP password live in `/opt/webterm/secrets/` (0700), mounted at `/run/secrets`,
+and `deploy.sh` moves any of the three it still finds in `.env` into its file. Traefik reads Docker
+discovery metadata through the path allowlist in `deploy/docker-discovery.cfg`, and container
+inspection includes every container's environment. That is why these three are files. `deploy.sh`
+renders only `docker-compose.prod.yml` (no override file), so on that deploy the other settings
+above stay in `.env`: a `_FILE` path for them points at nothing in the container and the gateway
+logs that it cannot read it.
 
 <a id="agent-side"></a>
 ## On the hosts (agent side)

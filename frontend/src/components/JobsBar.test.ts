@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { jobStatusParts, jobStatusText } from './JobsBar'
+import { jobStatusParts } from './JobsBar'
 import type { UploadJob } from '../lib/uploadStore'
 
 const t = (k: string, v?: Record<string, string | number>) => (v ? `${k}(${Object.values(v).join(',')})` : k)
@@ -31,6 +31,5 @@ describe('jobStatusParts', () => {
   it('upload simplu: totul pe o linie, fără a doua', () => {
     const p = jobStatusParts(job({ state: 'done', pct: 100 }), t)
     expect(p).toEqual({ head: '100% · jobs.stateDone', extra: '' })
-    expect(jobStatusText(job({ state: 'orphan' }), t)).toBe('40% · jobs.stateOrphan')
   })
 })

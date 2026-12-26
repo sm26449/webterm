@@ -81,10 +81,10 @@ flowchart TB
 ```
 
 > [!WARNING]
-> **Anyone who gets past the login gets, on every host, the access of the user its agent runs
-> as** — like handing over an SSH key for that user. Roles (3.6) limit **which hosts** an account
-> reaches and **whether it gets a shell** there, not what a shell can do; the gateway remains a
-> single point of total compromise.
+> **An account with a shell on a host gets the full access of the user its agent runs as there**,
+> like holding an SSH key for that user. Roles (3.6) limit **which hosts** an account reaches and
+> **whether it gets a shell**, not what a shell can do; an Owner or a fleet-wide role reaches every
+> host. The gateway remains a single point of total compromise.
 > Use a domain with HTTPS and passkeys, and keep the default unprivileged `webterm` agent user.
 > Read [Security](#security) and [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) before exposing it.
 

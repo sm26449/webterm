@@ -147,7 +147,7 @@ ask() { # ask <var> <prompt> [secret] [default]
   printf -v "$var" '%s' "$val"
 }
 
-say "── WebTerm · install on a clean server ──"
+say "── EverShell · install on a clean server ──"
 
 # ── 1) Docker (repo oficial) ─────────────────────────────────────────────
 if ! command -v docker >/dev/null 2>&1; then

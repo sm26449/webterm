@@ -213,8 +213,6 @@ async def main():
               gc2[0].locked and any(m.get("reason") == "owner" for m in g2.msgs("locked")),
               g2.texts[-3:])
         check("…fără să blocheze hub-ul (procesele, ceilalţi: neatinşi)", hub.locked is False)
-        await hub.handle_input(gc2[0], b"rm -rf /tmp/x\n")
-        check("…şi tastele lui nu mai ajung la PTY", src_inputs == [], str(src_inputs))
 
         # ── 4. operatorul revine (fereastră deschisă) → invitatul se deblochează ─────────────
         security.open_stepup_window(uid, hid)
@@ -233,6 +231,46 @@ async def main():
         await hub.sync_guests()
         await leave(op3, t_op3)
         await leave(g2, t_g2)
+
+        # ── 3b. kick pe un invitat al cărui transport s-a blocat (review A2-1) ──────────────
+        # Înainte: `await c.ws.close()` direct, fără termen — pe un transport blocat bucla
+        # owner-ului rămânea agăţată. Acum kick trece prin hub.drop_client: blocat, scos, iar
+        # handler-ul invitatului se încheie chiar dacă transportul nu se închide niciodată.
+        class Frozen(FakeWS):
+            frozen = False
+
+            async def send_text(self, t):
+                if self.frozen:
+                    await asyncio.Event().wait()
+                self.texts.append(t)
+
+            async def close(self, code=1000):
+                await asyncio.Event().wait()
+        security.open_stepup_window(uid, hid)
+        op4 = FakeWS(tok)
+        t_op4 = start(api.browser_ws(op4, sid))
+        await settle(lambda: any(x.is_owner and not x.locked for x in hub.clients))
+        g4 = Frozen(None)
+        t_g4 = start(api.shared_ws(g4, stok))
+        await settle(lambda: len(guests(hub)) == 1 and not guests(hub)[0].locked)
+        gk = guests(hub)[0]
+        g4.frozen = True
+        await op4.inbox.put({"type": "websocket.receive", "text": json.dumps({"type": "kick", "id": gk.id})})
+        await op4.inbox.put({"type": "websocket.receive", "text": json.dumps({"type": "rtt", "n": 7})})
+        await settle(lambda: gk not in hub.clients)
+        check("kick: invitatul cu transport blocat e scos, blocat şi marcat dropped",
+              gk not in hub.clients and gk.locked and gk.dropped)
+        try:
+            await asyncio.wait_for(t_g4, 2)
+            ended = True
+        except Exception:                                  # noqa: BLE001
+            ended = False
+        check("kick: handler-ul invitatului se încheie deşi close() nu se termină", ended)
+        check("kick: bucla owner-ului nu rămâne agăţată (răspunde la mesajul următor)",
+              await settle(lambda: any(m.get("n") == 7 for m in op4.msgs("rtt"))) and not t_op4.done())
+        await leave(op4, t_op4)
+        await hub.handle_input(gc2[0], b"rm -rf /tmp/x\n")
+        check("…şi tastele lui nu mai ajung la PTY", src_inputs == [], str(src_inputs))
 
         # ── 5b. ferestrele de ATAŞARE (review lot 1, F1 + F2). Output-ul care curge cât invitatul
         #    se ataşează (audit, roster, drum la agent) nu-i ajunge dacă nu e operator; iar un owner

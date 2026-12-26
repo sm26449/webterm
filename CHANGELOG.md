@@ -9,6 +9,64 @@ back.
 
 ## [Unreleased]
 
+### Changed
+
+- **Server messages now say EverShell.** The first-run log line, re-authentication prompts, SCIM
+  errors returned to the identity provider, account-created alerts and the `[EverShell]` notes
+  written into the terminal still used the old name. Compatibility identifiers keep it on purpose:
+  `WEBTERM_*` settings, `X-WebTerm-*` headers, the SCIM `realm`, the cloud-backup folder name and the
+  shell-integration line in `~/.bashrc`. `docs/ALERTS.md` now shows the `[EverShell]` subject prefix
+  that emails and webhooks have used since the rename.
+- **The product name in installers and key docs.** The `install.sh` and `setup.sh` banners, the titles
+  of the install guide, the docs index and the runbook, a backup download page and the
+  security-report email subject now say EverShell. The agent's systemd description and its
+  `~/.bashrc` line keep the old name until the next agent release, so that installer and agent
+  write the same text.
+- **`SECURITY.md` and the README said that anyone past the login reaches every host.** Roles limit
+  which hosts an account reaches. The text now says that the agent user's access applies on the
+  hosts where the account has a shell, and on every host only for an Owner, a fleet-wide role or a
+  compromised gateway (audit Q7-3).
+- **The Kolokat integration page says what Kolokat is**: the author's hosting control plane, not
+  public yet. Nothing in the integration is specific to it; any control plane can use it.
+
+### Fixed
+
+- **One stalled browser no longer freezes a shared terminal for everyone else.** Control messages
+  sent to all clients of a session (the roster, "someone attached", locked/unlocked) went out one
+  client at a time with no deadline. A browser that stopped reading could hold up the others,
+  including a second client trying to attach. Each client now gets its own 10-second deadline. A
+  client that misses it is dropped: locked at once, removed from the roster, its input refused, and
+  its connection handler ended even if the stalled connection never closes. It delays the others
+  once, by at most 10 seconds (audit A2-1). The same drop now applies to a client that stops
+  answering keepalives, and to a guest the owner kicks: kicking a stalled guest used to freeze the
+  owner's own terminal. Message order is unchanged.
+- **The install guide pointed to v3.6.25.** `docs/INSTALL.md` told new operators to check out, and
+  deploy, a release from October. It now names the current release. `scripts/check-version-pins.sh`
+  checks every `git checkout`, `deploy.sh` and `upgrade.sh` example in README, docs and the site
+  against `GATEWAY_VERSION`, in CI and in `ci-local.sh unit`.
+- **`_FILE` variants of secret settings reach the gateway.** Both compose files passed only
+  `WEBTERM_HEARTBEAT_URL`, the webhook URLs and secret, the update-check token and the launch link
+  URL, not their `_FILE` variants, so a setting written only as `_FILE` silently did nothing. Both
+  are passed now, and `tests/compose_env_test.py` checks every secret read through `_secret()`. The
+  docs now say where a `_FILE` path works: on the standard deploy, only the setup token, the OIDC
+  secret and the SMTP password are mounted as files. Keep the others in `.env`.
+- **`ci-local.sh lint` matches CI**: Node 24 and a single `npm ci` for eslint and vitest. Before, it
+  used Node 20 (npm 10) and installed twice, so a lockfile CI accepted could fail locally.
+- **Docs**:
+  - `docs/CONFIGURATION.md` now lists the first-Owner bootstrap, `WEBTERM_LOG_FORMAT` and the
+    signed-launch settings.
+  - `CONTRIBUTING.md` says gitleaks scans the working tree (`--no-git`), not the history.
+  - The ci-local step list includes `hscroll` and `mqtt`.
+  - The docs index links SIGNED-LAUNCH and AGENT-63.
+
+### Removed
+
+- Unused code found by the audit: `alert_history.forget_user` (account deletion already does the
+  same two deletes), `txhub.committed_at_db`, `core.fs_size`, `config.email_alerts_enabled`, and in
+  the frontend `CollapseLeftIcon`, `loadData`, `hasInsertTarget` and `jobStatusText`.
+- A second copy of the capped request-body reader. Login, the CSV host import and signed launch now
+  share `errors.read_capped_body`.
+
 ## [3.13.1] — 2026-12-24 · agent (65)
 
 ### Fixed

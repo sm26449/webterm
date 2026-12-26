@@ -169,16 +169,19 @@ fi
 
 # ── lint frontend (eslint) ──────────────────────────────────────────────────
 if want lint; then
-say "eslint (frontend)"
-docker run --rm -v "$REPO/frontend:/w" -w /w node:20-alpine \
-  sh -c 'npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 && npx eslint .' \
-  && ok "eslint" || no "eslint"
-say "vitest (frontend unit)"
-# testele unitare de lib (font.ts, termmodes.ts) — logica pe care tsc/eslint n-o
+say "eslint + vitest (frontend)"
+# Ca în CI: Node 24 şi O SINGURĂ instalare pentru ambele (auditul din 2026-12-26: aici era Node 20,
+# adică npm 10, cu `npm ci` rulat de două ori — un lockfile pe care CI îl accepta putea cădea local
+# la instalare, înainte de lint). Rezultatele se scriu pe linii separate, ca ok/no să rămână două.
+# vitest: testele unitare de lib (font.ts, termmodes.ts) — logica pe care tsc/eslint n-o
 # execută, iar e2e-ul de cale fericită n-o atinge; exact zona bug-urilor din 2.0.6–2.0.9
-docker run --rm -v "$REPO/frontend:/w" -w /w node:20-alpine \
-  sh -c 'npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 && npx vitest run --reporter=dot' \
-  && ok "vitest" || no "vitest"
+FE=$(docker run --rm -v "$REPO/frontend:/w" -w /w node:24-alpine sh -c '
+  npm ci --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 || { echo "FE install=fail"; exit 0; }
+  npx eslint . >/dev/null 2>&1 && echo "FE eslint=ok" || echo "FE eslint=fail"
+  npx vitest run --reporter=dot >/dev/null 2>&1 && echo "FE vitest=ok" || echo "FE vitest=fail"')
+case "$FE" in *"install=fail"*) no "npm ci (Node 24)";; esac
+case "$FE" in *"eslint=ok"*) ok "eslint";; *) no "eslint";; esac
+case "$FE" in *"vitest=ok"*) ok "vitest";; *) no "vitest";; esac
 fi
 
 # ── porţile din jobul `unit-tests` ──────────────────────────────────────────
@@ -187,12 +190,8 @@ fi
 if want unit; then
 say "unit-tests gates"
 V=$(grep -m1 '^GATEWAY_VERSION' "$REPO/gateway/app/config.py" | cut -d'"' -f2)
-grep -q "version-v$V-blue" "$REPO/README.md" && ok "badge ↔ GATEWAY_VERSION ($V)" || no "badge (aşteptat v$V)"
-# pinul de imagine de la instalare trebuie să urmeze release-ul; un pin rămas în urmă e mai
-# rău decât `:latest`, fiindcă arată deliberat
-PINS=$(cd "$REPO" && grep -rhn 'ghcr\.io/[^ }"]*/webterm:[^ }"]*' \
-         .env.prod.example docker-compose.yml docker-compose.prod.yml install.sh | grep -cv ":v$V" || true)
-[ "$PINS" = 0 ] && ok "pin de imagine ↔ GATEWAY_VERSION (v$V)" || no "$PINS pin(uri) de imagine != v$V"
+# badge, pinuri de imagine şi exemplele de instalare: acelaşi script ca jobul `unit-tests`
+VP=$("$REPO/scripts/check-version-pins.sh" 2>&1) && ok "versiune ↔ GATEWAY_VERSION ($V)" || no "versiune: $(echo "$VP" | grep -v '^version pins:' | tr '\n' ' ')"
 "$PY" "$REPO/scripts/check-reqs-lock.py" >/dev/null && ok "requirements.txt ↔ .lock" || no "requirements drift"
 # numerele din docs (suite, verificări e2e): până acum doar CI le verifica, deci un număr uitat
 # ieşea abia pe tag. Acelaşi script ca jobul `unit-tests`.

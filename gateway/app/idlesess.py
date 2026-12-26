@@ -29,8 +29,11 @@ Auditul Codex 3.7.1 (constatările 1–3, 5, 6, 8):
 Reziduul #3 (agentul 62): între ultima verificare şi momentul în care agentul execută kill-ul pot apărea
 output, input sau un om ataşat direct la tmux pe host — gateway-ul nu le vede. De aceea închiderea
 merge prin op-ul CONDIŢIONAT `kill_if_quiet`: gateway-ul spune cât timp n-a văzut nimic, iar agentul
-refuză (`active`) dacă el are dovezi de activitate în fereastra aceea. Doar sesiunile unui agent ≥ 62 pot
-fi închise automat; agenţii mai vechi, SSH, telnet şi serial primesc doar notificarea (fără termen).
+refuză (`active`) dacă el are dovezi de activitate în fereastra aceea. Doar sesiunile unui agent care
+are ŞI versiunea ≥ 62 ŞI capabilitatea `kill_if_quiet/2` pot fi închise automat (`can_kill_if_quiet` din
+core.py); în practică asta înseamnă agent 63+ (docs/FEATURES.md). Un 62 din 3.7.1 nu are capabilitatea,
+de aceea pragul numeric a rămas 62 şi distincţia o face capabilitatea — docs/design/AGENT-63.md §1.
+Agenţii mai vechi, SSH, telnet şi serial primesc doar notificarea (fără termen).
 """
 import asyncio
 import json
@@ -290,7 +293,9 @@ def _mono_grace_ok(hub, notified: float, deadline: float, mono: float) -> bool:
 
 
 def closing_source(row):
-    """Sursa prin care sesiunea poate fi închisă CONDIŢIONAT (AgentConnection, agent ≥ 62), sau None.
+    """Sursa prin care sesiunea poate fi închisă CONDIŢIONAT, sau None: o AgentConnection cu versiunea ≥ 62
+    ŞI capabilitatea `kill_if_quiet/2` (`AgentConnection.can_kill_if_quiet`; de ce amândouă:
+    docs/design/AGENT-63.md §1 — nu simplifica la doar versiunea).
     SINCRON (folosită şi în ultima verificare dinaintea kill-ului). Orice altă sursă — agent mai vechi,
     SSH, telnet, serial, host offline — nu poate dovedi că sesiunea e încă liniştită: doar notificare."""
     hub = core.hubs.get(row["id"])

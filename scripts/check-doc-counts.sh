@@ -21,4 +21,16 @@ if grep -q "e2e-session.mjs\`, $E checks" README.md; then
 else
   echo "README.md says a different number of e2e checks than the script ($E)"; rc=1
 fi
+# fiecare notă de design e în indexul docs/README.md: SIGNED-LAUNCH şi AGENT-63 lipseau deşi alte
+# pagini trimiteau la ele (audit 2026-12-26); fără index, un cititor nou nu le găseşte
+MISSING=""
+for f in docs/design/*.md; do
+  b=$(basename "$f")
+  grep -q "(design/$b)" docs/README.md || MISSING="$MISSING $b"
+done
+if [ -z "$MISSING" ]; then
+  echo "doc counts: every docs/design note is in docs/README.md"
+else
+  echo "docs/README.md does not link these design notes:$MISSING"; rc=1
+fi
 exit $rc

@@ -1,4 +1,4 @@
-# Runbook: recovering when WebTerm goes down
+# Runbook: recovering when EverShell goes down
 
 Written after the v1.0.11 incident (13 Jul 2026): a frontend bug shipped a
 white screen to production, and because the server was being administered

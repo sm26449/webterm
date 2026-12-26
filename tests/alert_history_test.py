@@ -82,7 +82,7 @@ async def main():
         # ── evenimente reale, prin fluxurile existente ─────────────────────────────────────
         adm1, adm2 = await _rows(u1, "admin_change"), await _rows(u2, "admin_change")
         check("cont nou = eveniment de flotă → câte o copie pentru FIECARE cont",
-              len(adm1) == 1 and len(adm2) == 1 and "new WebTerm account" in adm1[0]["title"],
+              len(adm1) == 1 and len(adm2) == 1 and "new EverShell account" in adm1[0]["title"],
               f"{[dict(x) for x in adm1]} {[dict(x) for x in adm2]}")
         r = await b.post("/api/login", json={"email": "doi@x.co", "password": PW2})
         check("login cont 2", r.status_code == 200, r.text[:120])

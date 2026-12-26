@@ -1,4 +1,4 @@
-# Installing and operating WebTerm
+# Installing and operating EverShell
 
 The short path is in the [main README](../README.md#quick-start). This page has the
 details: every install route, the image deploy, single sign-on, putting agents on hosts,
@@ -64,7 +64,7 @@ the same script, only one you can read first and pin to a release.
 ```sh
 git clone https://github.com/sm26449/webterm.git
 cd webterm
-git checkout v3.6.25           # the release tag (see the version badge); a tag cannot move under you, a branch can
+git checkout v3.13.1          # the release tag (see the version badge); a tag cannot move under you, a branch can
 less install.sh              # it is meant to be read
 sudo ./install.sh --domain term.example.com --email you@example.com
 ```
@@ -158,7 +158,7 @@ moves any value it still finds in `.env` into its file.
 Update with `./upgrade.sh` — it takes a backup, syncs the host-side scripts and hands off to
 `deploy.sh`. (`make pull` exists for a quick image swap, but it bypasses `deploy.sh`, so it
 records no rollback point and runs no health gate.) Deploy a specific version
-with a recorded rollback point: `./deploy.sh v3.6.25` (or a digest:
+with a recorded rollback point: `./deploy.sh v3.13.1` (or a digest:
 `./deploy.sh ghcr.io/sm26449/webterm@sha256:…`) — if the new container does
 not become healthy, the script rolls back automatically; any time afterwards,
 `./rollback.sh` returns you to the previous image with a single command.
@@ -411,7 +411,10 @@ Nothing inside WebTerm can report that WebTerm itself is down. Set `WEBTERM_HEAR
 `.env` to a ping URL of an outside monitor (healthchecks.io, Uptime Kuma "push", …) and the
 gateway sends a GET every `WEBTERM_HEARTBEAT_MINUTES` (default 5) while it is healthy (event
 loop and database answer). When the pings stop, the monitor alerts you. The URL is treated as a
-secret (`WEBTERM_HEARTBEAT_URL_FILE` works too) and never shown or logged. Apply with
+secret and never shown or logged. On the standard deploy keep it in `.env`:
+`WEBTERM_HEARTBEAT_URL_FILE` is read inside the container, and `deploy.sh` mounts files only for
+the setup token, the OIDC secret and the SMTP password (see
+[CONFIGURATION.md](CONFIGURATION.md#secrets-as-files)). Apply with
 `cd /opt/webterm && ./deploy.sh` (it renders and checks the compose plan before starting it; never
 `docker compose up` the app by hand).
 

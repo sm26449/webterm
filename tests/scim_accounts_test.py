@@ -851,7 +851,7 @@ async def test_audit_sc01(owner, c):
     r = await c.post("/scim/v2/Users", json=ak_user("eli", "bob@x.co", ext="sub-eli"))
     row = await db.fetchone("SELECT COALESCE(disabled,0) AS d, scim_id FROM users WHERE id=?", eli)
     check("POST {externalId al lui eli, email al lui bob} FĂRĂ active:false → 400, nimic schimbat",
-          r.status_code == 400 and "different WebTerm accounts" in r.text and row["d"] == 0
+          r.status_code == 400 and "different EverShell accounts" in r.text and row["d"] == 0
           and row["scim_id"] is None, "%s %s" % (r.status_code, r.text[:160]))
     r = await c.post("/scim/v2/Users", json=ak_user("eli", "bob@x.co", ext="sub-eli", active=False))
     row = await db.fetchone("SELECT email, COALESCE(disabled,0) AS d, disabled_by, scim_id,"
@@ -884,8 +884,8 @@ async def test_audit_sc01(owner, c):
     r = await c.post("/scim/v2/Users", json=ak_user("gus", "bob@x.co", ext="sub-gus"))
     row = await db.fetchone("SELECT email, COALESCE(disabled,0) AS d FROM users WHERE id=?", gus)
     check("re-POST {externalId al lui gus (provizionat), email al lui bob} FĂRĂ active:false → 400 "
-          "(different WebTerm accounts), nimic schimbat", r.status_code == 400
-          and "different WebTerm accounts" in r.text
+          "(different EverShell accounts), nimic schimbat", r.status_code == 400
+          and "different EverShell accounts" in r.text
           and row["d"] == 0 and row["email"] == "gus@x.co", "%s %s %s" % (r.status_code, r.text[:160], dict(row)))
     r = await c.post("/scim/v2/Users", json=ak_user("gus", "gus@x.co", ext="sub-gus"))
     check("re-POST cu emailul LUI, fără active:false → 400 already provisioned (se releagă prin discovery)",
@@ -1187,7 +1187,7 @@ async def test_flt03_recreated_in_idp(owner, c):
     check("PUT cu email nou pe cont ADOPTAT → 400 mutability, textul spune că se schimbă doar în WebTerm",
           r.status_code == 400 and r.json().get("scimType") == "mutability"
           and "existed before SCIM took it over" in r.json().get("detail", "")
-          and "only be changed in WebTerm" in r.json().get("detail", ""), r.text[:200])
+          and "only be changed in EverShell" in r.json().get("detail", ""), r.text[:200])
     check("…emailul vechi rămâne", await uid_of("old@x.co") == old and await uid_of("old.renamed@x.co") is None)
     r = await c.put("/scim/v2/Users/" + sid, json=ak_user("old", "old@x.co", ext="sub-old-v2"))
     check("PUT cu externalId NOU pe cont activ → 400 mutability", r.status_code == 400
@@ -1200,8 +1200,8 @@ async def test_flt03_recreated_in_idp(owner, c):
     d = r.json().get("detail", "")
     check("re-creat în IdP cu externalId nou → 400 mutability", r.status_code == 400
           and r.json().get("scimType") == "mutability", r.text[:160])
-    check("…eroarea spune ce e de făcut: „delete the old WebTerm account (Settings → Users & roles)”",
-          "delete the old WebTerm account" in d and "Settings" in d and "re-activation included" in d, d[:240])
+    check("…eroarea spune ce e de făcut: „delete the old EverShell account (Settings → Users & roles)”",
+          "delete the old EverShell account" in d and "Settings" in d and "re-activation included" in d, d[:240])
     row = await db.fetchone("SELECT disabled, scim_id, scim_external_id FROM users WHERE id=?", old)
     check("…contul vechi rămâne dezactivat, nelegat, cu externalId-ul vechi; niciun cont nou (fail closed)",
           row["disabled"] == 1 and row["scim_id"] is None and row["scim_external_id"] == "sub-old"

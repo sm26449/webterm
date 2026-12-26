@@ -282,7 +282,7 @@ SMTP_STARTTLS = _str("WEBTERM_SMTP_STARTTLS", "1").lower() in ("1", "true", "yes
 # `_str`, nu `get`: compose pasează `${WEBTERM_ALERT_FROM:-}`, deci variabila ajunge
 # PREZENTĂ şi GOALĂ, iar `get(name, default)` cade pe default doar când LIPSEŞTE. Aici
 # default-ul e altă valoare de config (`SMTP_USER`), deci rezultatul era "" — şi
-# `email_alerts_enabled()` devenea False. Operatorul care punea SMTP în `.env` fără
+# alertele pe email nu mai plecau. Operatorul care punea SMTP în `.env` fără
 # `WEBTERM_ALERT_FROM` nu mai primea alertele de lockout şi de login de pe IP nou,
 # fără nicio eroare. Exact capcana pentru care există `_str`.
 ALERT_FROM = _str("WEBTERM_ALERT_FROM", SMTP_USER)
@@ -363,10 +363,6 @@ AGENT_OUTDATED_DAYS = max(1, _num("WEBTERM_AGENT_OUTDATED_DAYS", 7))
 # in-app check can report. The URL usually embeds a secret id → `_FILE` accepted, never shown.
 HEARTBEAT_URL = _secret("WEBTERM_HEARTBEAT_URL")
 HEARTBEAT_MINUTES = min(60, max(1, _num("WEBTERM_HEARTBEAT_MINUTES", 5)))
-
-
-def email_alerts_enabled() -> bool:
-    return bool(SMTP_HOST and ALERT_TO and ALERT_FROM)
 
 
 def ws_public_url() -> str:

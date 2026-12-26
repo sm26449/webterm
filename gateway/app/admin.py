@@ -545,7 +545,7 @@ def _maint_lock(cmd: str):
 async def main() -> None:
     ap = argparse.ArgumentParser(
         prog="python3 -m app.admin",
-        description="WebTerm recovery from the server (see docs/RUNBOOK.md §5).")
+        description="EverShell recovery from the server (see docs/RUNBOOK.md §5).")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="accounts, their factors and live sessions")
     p = sub.add_parser("passwd", help="set a new password (prompts; never on the command line)")

@@ -56,7 +56,7 @@ async def _warn_if_sso_ungated() -> None:
     if config.OIDC_ENABLED and not config.OIDC_ALLOWED_GROUPS:
         log.warning(
             "SSO is on but WEBTERM_OIDC_ALLOWED_GROUPS is empty: WebTerm does not re-check the "
-            "group, so access control relies ENTIRELY on your IdP. Make sure the WebTerm "
+            "group, so access control relies ENTIRELY on your IdP. Make sure the EverShell "
             "application is bound to a group there (provision.sh binds `wt-access`), or set "
             "WEBTERM_OIDC_ALLOWED_GROUPS — otherwise anyone the IdP admits becomes a full admin.")
 
@@ -398,7 +398,7 @@ async def lifespan(app: FastAPI):
 # (rutele rămân păzite), dar e o hartă completă a suprafeţei de atac oferită gratis pe un
 # produs care e root-shell pe o flotă — şi nu apărea în niciun test, fiindcă rutele nu sunt
 # într-un router al nostru. Le stingem: schema se generează oricând local, din cod.
-app = FastAPI(title="WebTerm", lifespan=lifespan,
+app = FastAPI(title="EverShell", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 

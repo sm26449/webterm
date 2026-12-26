@@ -215,7 +215,7 @@ def describe_refusal(e: BaseException) -> str:
         hint = {
             "no-source": "new installations need a master key: mount a key file and set "
                          "WEBTERM_MASTER_KEY_FILE, or set WEBTERM_KEY_IN_VOLUME=1 (reduced protection)",
-            "locked": "another WebTerm process (or an admin command) holds the data directory",
+            "locked": "another EverShell process (or an admin command) holds the data directory",
             "wrong-key": "the configured master key is not the one this data was protected with",
             "legacy-key-unproven": "data/secret does not decrypt this database: restore the right "
                                    "data/secret, or start without a master key",

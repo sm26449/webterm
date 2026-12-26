@@ -517,16 +517,6 @@ def last_output_at(sid, hub):
     return max(vals) if vals else None
 
 
-async def committed_at_db(sid):
-    st = _store
-    if st is None:
-        return None
-    try:
-        return await st.last_output_at(sid)
-    except Exception:                            # noqa: BLE001 — indiciu, nu decizie
-        return None
-
-
 async def archive(sid) -> None:
     """Archiving is a database state (§12.11.0): `archived_at`, under the sid's lease."""
     st = _store

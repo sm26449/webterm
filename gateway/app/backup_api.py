@@ -727,7 +727,7 @@ async def cloud_callback(request: Request, code: str = "", state: str = "", erro
                                                 fleet=True, user_id=user["id"],
                                                 what_key="backup_destination_changed",
                                                 what_params={"provider": provider})
-    body = ("<!doctype html><meta charset=utf-8><title>WebTerm</title>"
+    body = ("<!doctype html><meta charset=utf-8><title>EverShell</title>"
             "<body style='font:15px system-ui;background:#0b1220;color:#e2e8f0;"
             "display:grid;place-items:center;height:100vh;margin:0'><div style='text-align:center'>"
             + ("<h1 style='font-size:18px'>Connected ✓</h1><p style='color:#94a3b8'>"

@@ -10,7 +10,7 @@ say()  { printf '\033[1;36m%s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m%s\033[0m\n' "$*"; }
 err()  { printf '\033[1;31m%s\033[0m\n' "$*" >&2; }
 
-say "── WebTerm · install ──"
+say "── EverShell · install ──"
 
 # 1) Prerequisites
 command -v docker >/dev/null 2>&1 || { err "Docker is missing. Install it: https://docs.docker.com/engine/install/"; exit 1; }

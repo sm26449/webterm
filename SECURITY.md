@@ -9,7 +9,7 @@ Report privately via **GitHub Security Advisories**: the *Security* tab → *Rep
 
 Include, if you can: the affected version, reproduction steps, the impact, and a proof of concept.
 
-**No GitHub account?** Email `stefan.maldaianu@gmail.com` with `WebTerm security` in the subject.
+**No GitHub account?** Email `stefan.maldaianu@gmail.com` with `EverShell security` in the subject.
 Advisories are preferred — they give us a private thread and a coordinated fix — but not having an
 account should never be the reason a problem goes unreported.
 
@@ -46,14 +46,16 @@ following are **deliberate decisions**, explained in [docs/THREAT-MODEL.md](docs
 not bugs:
 
 - **The agent runs with its user's privileges** on every host and never escalates; fs/command
-  operations are NOT sandboxed. Anyone who gets past login has that user's access across the whole
-  fleet — like holding an SSH key for it. The install command offered by default creates a dedicated
-  unprivileged `webterm` user; installing as the current user while root makes it root's.
+  operations are NOT sandboxed. An account with a shell-equivalent permission on a host has that
+  user's access **on that host**, like holding an SSH key for it. Which hosts an account reaches is
+  set by its role (next point). An Owner, an account whose role covers the whole fleet, or anyone who
+  takes over the gateway itself has it on every host. The install command offered by default creates
+  a dedicated unprivileged `webterm` user; installing as the current user while root makes it root's.
 - **Roles separate hosts, not people sharing a shell.** Since 3.6.0 accounts have roles (Owner /
   Admin / Operator / Viewer over all hosts, a folder, a tag or one host — see
   [docs/ROLES.md](docs/ROLES.md)). They enforce which hosts an account can reach and whether it
   gets a shell there. Inside a host where an account holds a shell-equivalent permission it has
-  the agent user's full power, and a shell on the host that runs WebTerm (or holds its backups) is
+  the agent user's full power, and a shell on the host that runs EverShell (or holds its backups) is
   equivalent to Owner. A role-check bypass — reaching a host outside your scope, getting a shell
   without a shell permission, or escalating your own role — **is** a vulnerability; please report
   it.

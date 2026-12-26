@@ -112,7 +112,8 @@ The `.github/workflows/docker-publish.yml` workflow **blocks image publishing** 
    error toast; agent hosts are created through the API, so it runs on a fresh instance with no
    fixtures — locally `scripts/ci-local.sh build jump`).
 5. **Housekeeping gates** that are easy to trip without touching anything you meant to:
-   `gitleaks` over the history, the README version badge and the image pins matching
+   `gitleaks` over the working tree (`--no-git`: the files as checked out, not the history), the README
+   version badge, the image pins and the install examples (`git checkout vX.Y.Z`) matching
    `GATEWAY_VERSION`, `requirements.txt` in sync with `requirements.lock`, `ruff --select F`,
    `npx eslint .`, and a bumped `AGENT_VERSION` whenever `agent/ptyd.py` changes.
 6. **`pip-audit --strict`** over the shipped dependencies. This one can turn your PR red for

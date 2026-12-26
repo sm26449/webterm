@@ -76,12 +76,6 @@ export function jobStatusParts(j: UploadJob, t: TFn): { head: string; extra: str
   return { head: jobStatusBase(j, t), extra: '' }
 }
 
-/** tot textul stării, pe un rând (titluri, anunţuri) */
-export function jobStatusText(j: UploadJob, t: TFn): string {
-  const { head, extra } = jobStatusParts(j, t)
-  return [head, extra].filter(Boolean).join(' · ')
-}
-
 function jobStatusBase(j: UploadJob, t: (k: string, v?: Record<string, string | number>) => string): string {
   switch (j.state) {
     case 'running': return `${j.pct}% · ${fmtRate(j.bytesPerSec)} · ${t('jobs.eta')} ${fmtEta(j.etaSec, t)}`

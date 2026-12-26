@@ -44,8 +44,5 @@ export function settleLoad<T>(cur: Load<T>, key: string, r: Outcome<T>): Load<T>
     dintre schimbarea hostului şi efectul care resetează), e „loading", fără datele vechi */
 export const loadFor = <T>(s: Load<T>, key: string): Load<T> => (s.key === key ? s : startLoad<T>(key))
 
-/** datele de afişat: ok → datele; error/loading → ultima versiune bună a aceleiaşi chei, dacă e */
-export const loadData = <T>(s: Load<T>): T | undefined => s.data
-
 /** datele afişate sunt vechi (refresh-ul a picat, arătăm ultima versiune bună) */
 export const isStale = <T>(s: Load<T>): boolean => s.status === 'error' && s.data !== undefined

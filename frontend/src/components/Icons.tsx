@@ -192,14 +192,6 @@ export const FullscreenIcon = ({ size = 16 }: IconProps) => (
   </Icon>
 )
 
-// închide split-ul: panoul „se strânge" spre margine (⇤)
-export const CollapseLeftIcon = ({ size = 16 }: IconProps) => (
-  <Icon size={size}>
-    <path d="M4 4v16" />
-    <path d="M20 12H8M13 7l-5 5 5 5" />
-  </Icon>
-)
-
 // ora din bara de stare (ceas simplu; ClockIcon e „istoric" — ceas cu săgeată înapoi)
 export const TimeIcon = ({ size = 12 }: IconProps) => (
   <Icon size={size}>

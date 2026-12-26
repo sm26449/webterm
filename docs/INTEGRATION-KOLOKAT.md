@@ -1,5 +1,13 @@
 # Integration with an external control plane (Kolokat)
 
+**What Kolokat is.** Kolokat is a hosting control plane made by the author of EverShell. It creates
+and runs servers (DNS, web and mail) on Proxmox nodes and physical machines, and it deploys
+EverShell so that every machine it creates can be reached from the browser. It is not public yet.
+It was the first system to use this integration, which is why its name appears on this page and in
+examples such as the `kolokat` root folder. **Nothing here is specific to Kolokat:** any control
+plane that creates servers can use the same enrollment tokens, host sync, webhook and signed
+launch.
+
 How a control plane that creates servers keeps EverShell in step with them. This page describes
 what exists today; the parts of the integration that are not built yet are listed at the end, so
 nothing here is a promise about them.

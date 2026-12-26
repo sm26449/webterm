@@ -54,6 +54,28 @@ def rate_limited(retry: int) -> ApiError:
                     headers={"Retry-After": str(retry)}, vars={"retry": int(retry)})
 
 
+async def read_capped_body(request, cap: int) -> bytes:
+    """Citeşte corpul cererii cu un PLAFON real, ÎNAINTE de orice parse (413 `req.tooLarge` la
+    depăşire). `Content-Length` e doar un indiciu (poate lipsi sau minţi), deci numărăm octeţii pe
+    măsură ce curg — un corp pre-auth mare nu trebuie să ajungă în memorie sau pe calea scumpă
+    (json.loads / argon2). Folosit de /api/login, importul CSV de hosturi şi lansarea semnată;
+    fiecare apelant îşi dă propriul plafon. Stătea copiat în api.py şi launch_api.py (audit 2026-12-26)."""
+    cl = request.headers.get("content-length")
+    if cl is not None:
+        try:
+            if int(cl) > cap:
+                raise ApiError(413, "req.tooLarge", "request body too large")
+        except ValueError:
+            pass
+    total, chunks = 0, []
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > cap:
+            raise ApiError(413, "req.tooLarge", "request body too large")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def runtime_api_error(e: Exception, default_code: str, status: int = 502) -> ApiError:
     """RuntimeError-urile din core (update de agent, telnet/serial/sesiune) poartă mesaje
     englezeşti cu instrucţiuni de meniu („unlock it from Settings → Security") — le dăm cod,

@@ -1,9 +1,9 @@
 # Signed launch: "Open terminal" from an external control plane
 
-Status: **built** (2026-12-22, `[Unreleased]`): `gateway/app/launch.py`, `launch_api.py`,
+Status: **built** (2026-12-22, released in 3.13.0): `gateway/app/launch.py`, `launch_api.py`,
 `frontend/src/lib/launch.ts`, rule [INV-16](INVARIANTS.md#inv-16), tests `tests/signed_launch_test.py`.
 User-facing description: [INTEGRATION-KOLOKAT.md](../INTEGRATION-KOLOKAT.md#open-terminal-from-another-system).
-Requested by Kolokat (brief 551, section B). The owner chose the signed launch over a plain deep
+Requested by Kolokat, the author's hosting control plane (not public yet; see [INTEGRATION-KOLOKAT.md](../INTEGRATION-KOLOKAT.md)), in its brief 551, section B. The owner chose the signed launch over a plain deep
 link on 2026-12-22.
 
 ## What it does

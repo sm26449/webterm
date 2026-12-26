@@ -258,7 +258,7 @@ One CI check has no local equivalent in `ci-local.sh`: **`AGENT_VERSION` bumped 
 the previous push).
 
 Run the same chain locally with `scripts/ci-local.sh` (steps: `unit sig lint build smoke e2e a11y
-fs fwd mobile sso backup features jump`, or `all` — about half an hour). `build` produces the image
+fs fwd mobile hscroll sso backup features jump mqtt`, or `all` — about half an hour). `build` produces the image
 the browser steps run against, so repeat it after a code change; `a11y` and `mobile` log in with
 the account that `e2e` creates, so run them together with it (`ci-local.sh build e2e mobile`).
 Only one gate with containers runs at a time per clone (a lock in the shared git dir); a second

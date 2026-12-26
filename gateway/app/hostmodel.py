@@ -402,7 +402,7 @@ def ssh_dial_error(e: BaseException, row) -> ApiError:
     if isinstance(e, core.HostKeyUnverified) and not e.new_fp:
         # serverul n-a prezentat o cheie pe care s-o putem arăta: nimic de confirmat, nimic trimis
         return ApiError(502, "ssh.hostKeyUnreadable",
-                        "the server did not present a host key WebTerm can show — nothing was sent")
+                        "the server did not present a host key EverShell can show — nothing was sent")
     if isinstance(e, core.HostKeyUnverified):
         return ApiError(409, "ssh.hostKeyUnverified",
                         "first connection: confirm the host key fingerprint %s before signing in"

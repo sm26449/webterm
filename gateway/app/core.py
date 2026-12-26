@@ -989,6 +989,11 @@ class BrowserClient:
         self.buffered = 0
         self.guest_input_task: Optional[asyncio.Task] = None
         self.sender_task: Optional[asyncio.Task] = None
+        # scos de hub (blocat la un mesaj de control, pong timeout, kick): rămâne BLOCAT pentru
+        # totdeauna, iar `gone` încheie bucla handler-ului WS chiar dacă transportul blocat nu se
+        # mai închide (review A2-1: altfel un client scos rămânea viu, deblocat şi invizibil)
+        self.dropped = False
+        self.gone = asyncio.Event()
         self.last_interaction = 0.0
         # identitate pt. roster + kick (setate de handler-ul WS): owner = clientul
         # autentificat; guest = vizitator prin link de share (writable sau read-only)
@@ -1092,8 +1097,18 @@ class BrowserClient:
         self._missed_while_paused = False
         self._drain_queue()             # nu lăsa output vechi în coadă cât e blocat
 
+    def drop(self) -> None:
+        """Scos definitiv: blocat ACUM (sincron, înainte de orice await), sender oprit, iar `gone`
+        trezeşte handler-ul WS ca să-şi încheie bucla. Nu se mai deblochează (`unlock` refuză)."""
+        self.dropped = True
+        self.lock()
+        self.gone.set()
+        t = self.sender_task
+        if t is not None and not t.done() and t is not asyncio.current_task():
+            t.cancel()
+
     def unlock(self) -> None:
-        if not self.locked:
+        if not self.locked or self.dropped:
             return
         self.locked = False
         self._request_resync(RESYNC_FULL)  # resync din transcript ce s-a pierdut cât era blocat
@@ -1126,8 +1141,17 @@ class BrowserClient:
             self._pong_fut.set_result(None)
 
     async def send_text(self, s: str) -> None:
-        async with self._send_lock:
-            await self.ws.send_text(s)
+        # cu termen (review A2-1): un răspuns pe un socket care nu mai drenează ţinea handler-ul WS
+        # la nesfârşit, fără ca `gone` să-l mai poată încheia. La depăşire clientul e scos (blocat,
+        # handler trezit), iar excepţia ajunge la apelant: bucla lui se încheie şi `finally` rulează.
+        try:
+            async with asyncio.timeout(FANOUT_SEND_TIMEOUT):
+                async with self._send_lock:
+                    await self.ws.send_text(s)
+        except TimeoutError:
+            if self.hub is not None and hasattr(self.hub, "drop_client"):
+                self.hub.drop_client(self, "stalled on send")
+            raise
 
     async def send_bytes(self, b: bytes, gate=None) -> bool:
         """`gate` (sincron) se verifică DUPĂ lock, imediat înainte de predarea către transport:
@@ -1298,16 +1322,9 @@ class BrowserClient:
             try:
                 await asyncio.wait_for(asyncio.shield(self._pong_fut), PONG_HARD_TIMEOUT)
             except asyncio.TimeoutError:
-                self.hub.clients.discard(self)      # stop fanning output to it
-                self.hub.note_presence()
-                # dacă era operatorul verificat, invitaţii prin share nu-l aşteaptă pe `finally`-ul
-                # handler-ului (care depinde de închiderea transportului): blocaţi acum
-                if self.is_owner:
-                    bgtasks.spawn(self.hub.sync_guests(), "sync share guests")
-                try:
-                    await self.ws.close(code=4408)
-                except Exception:
-                    pass
+                # acelaşi drum ca un client blocat la fan-out: blocat, scos, handler-ul trezit,
+                # închiderea transportului pe fundal, cu termen (review A2-1, LOW pre-existent)
+                self.hub.drop_client(self, "pong timeout")
                 raise RuntimeError("client pong timeout")   # unwind the sender
             # FULL, nu lossy: clientul ăsta a supraviețuit attach-ului și ciclurilor de
             # ping la mărimea sesiunii — niciun motiv „lossy" (mărime străină, buclă de
@@ -1371,6 +1388,14 @@ ATTACH_BUFFER_FRAMES = 65536
 REVOKE_NOTIFY_TIMEOUT = 3.0
 REVOKE_NOTIFY_WORKERS = 32
 REVOKE_ROSTER_TIMEOUT = 1.0
+# Audit 2 (2026-12-25), A2-1: cât poate ţine UN client un mesaj de control trimis tuturor (roster,
+# anunţ de ataşare, locked/unlocked). Trimiterea era secvenţială şi fără termen: un browser care nu
+# mai citea (transport blocat, lock-ul de trimitere ţinut de output) bloca toţi ceilalţi clienţi ai
+# sesiunii — inclusiv ataşarea unui al doilea client, care aştepta roster-ul înainte de bucla lui.
+# Acum fiecare client are termenul lui; cine îl depăşeşte e scos ca la pong timeout.
+# 10 s, nu mai puţin: keepalive-ul tolerează 40 s de pauză, iar un telefon pe o reţea care se
+# opreşte câteva secunde (tunel, schimbare de antenă) nu trebuie scos de un simplu roster.
+FANOUT_SEND_TIMEOUT = 10.0
 
 
 async def notify_revoked_socket(sender, ws, sid) -> None:
@@ -2154,15 +2179,58 @@ class SessionHub:
 
     # -- browser side ---------------------------------------------------------
 
+    def drop_client(self, client, why: str) -> None:
+        """Scoate un client din sesiune: blocat şi marcat `dropped` SINCRON (input refuzat, nicio
+        deblocare), scos din fan-out, handler-ul WS trezit prin `client.gone`; închiderea
+        transportului merge pe fundal, cu termen — un transport blocat nu ţine pe nimeni.
+        Folosit la mesaj de control blocat (A2-1), pong timeout şi kick."""
+        first = not getattr(client, "dropped", False)
+        if hasattr(client, "drop"):
+            client.drop()
+        else:                            # clienţi de test minimali
+            client.locked = True
+        was_in = client in self.clients
+        self.clients.discard(client)
+        if not first and not was_in:
+            return
+        log.warning("session %s: client %s dropped (%s)", self.sid, getattr(client, "id", "?"), why)
+        self.note_presence()
+        if getattr(client, "is_owner", False):
+            bgtasks.spawn(self.sync_guests(), "sync share guests")
+
+        async def _close():
+            try:
+                await asyncio.wait_for(client.ws.close(code=4408), FANOUT_SEND_TIMEOUT)
+            except Exception:            # noqa: BLE001 — oricum e scos din fan-out
+                pass
+        bgtasks.spawn(_close(), "close dropped client")
+
+    async def _send_bounded(self, client, payload: str) -> None:
+        if client not in self.clients:
+            return                       # scos între timp (ex. blocat la un mesaj anterior)
+        try:
+            # Termenul e în `send_text` (FANOUT_SEND_TIMEOUT, apoi drop_client). Fără `gather`/task:
+            # trimiterea rulează în task-ul APELANTULUI, deci lock-ul per-client se ia imediat dacă e
+            # liber, exact ca înainte. Cu task-uri, `resync` trimis de sender ajungea înaintea lui
+            # `unlocked` (ordinea 3.6.13, sec_stepup_cap_test).
+            await client.send_text(payload)   # prin lock-ul per-client: nu se întreţese cu sender()
+        except TimeoutError:
+            # send_text l-a scos deja; un client minimal (teste) fără hub propriu e scos aici
+            self.drop_client(client, "stalled on a control message")
+        except Exception:                # noqa: BLE001 — un client mort nu opreşte restul
+            pass
+
+    async def _fanout(self, pairs) -> None:
+        """Trimite (client, payload) pe rând, fiecare cu termenul lui (A2-1). Un client blocat costă
+        cel mult FANOUT_SEND_TIMEOUT o singură dată: e scos din `clients`, deci mesajele următoare
+        nu-l mai aşteaptă. Secvenţial, ca ordinea mesajelor faţă de restul hub-ului să rămână."""
+        for c, p in list(pairs):
+            await self._send_bounded(c, p)
+
     async def broadcast_json(self, obj: dict, *, owners_only: bool = False) -> None:
         payload = json.dumps(obj)
-        for client in list(self.clients):
-            if owners_only and not client.is_owner:
-                continue
-            try:
-                await client.send_text(payload)   # prin lock-ul per-client: nu se întreţese cu sender()
-            except Exception:
-                pass
+        await self._fanout((c, payload) for c in list(self.clients)
+                           if not owners_only or c.is_owner)
 
     def roster(self) -> list:
         """Who is attached to the session (for the owner's UI: roster + kick)."""
@@ -2180,13 +2248,8 @@ class SessionHub:
             "id": joining.id, "label": joining.label, "owner": joining.is_owner,
             "writable": joining.writable, "ip": joining.remote_addr,
             "agent": joining.user_agent[:120], "known": joining.known}})
-        for c in list(self.clients):
-            if c is joining or not c.is_owner:
-                continue
-            try:
-                await c.send_text(msg)
-            except Exception:            # noqa: BLE001 — un client mort nu opreşte anunţul
-                pass
+        await self._fanout((c, msg) for c in list(self.clients)
+                           if c is not joining and c.is_owner)
 
     async def broadcast_roster(self) -> None:
         await self.broadcast_json({"type": "roster", "clients": self.roster()}, owners_only=True)
@@ -2307,11 +2370,7 @@ class SessionHub:
             elif present and c.locked:
                 c.unlock()
                 changed.append((c, {"type": "unlocked"}))
-        for c, msg in changed:
-            try:
-                await c.send_text(json.dumps(msg))
-            except Exception:            # noqa: BLE001 — un invitat mort nu opreşte restul
-                pass
+        await self._fanout((c, json.dumps(msg)) for c, msg in changed)
 
     def note_authorized(self, ts: Optional[float]) -> None:
         """Un factor prezentat la `ts` autorizează terminalul (doar avansează, nu dă înapoi)."""
@@ -2337,11 +2396,7 @@ class SessionHub:
         for c in freed:
             c.unlock()
         payload = json.dumps({"type": "unlocked"})
-        for c in freed:
-            try:
-                await c.send_text(payload)
-            except Exception:
-                pass
+        await self._fanout((c, payload) for c in freed)
         log.info("session %s: unlocked (passkey re-auth)", self.sid)
 
     def _source(self):
@@ -2355,6 +2410,8 @@ class SessionHub:
         if self.closed:
             return                     # sesiune terminată/teardown: cast_f e închis →
                                        # _cast_event ar arunca ValueError și ar crăpa WS-ul
+        if getattr(client, "dropped", False):
+            return                     # scos de hub (A2-1): nimic nu mai ajunge în PTY
         if not getattr(client, "writable", True):
             # 3.6: un client read-only (invitat read-only SAU un cont cu doar `session.watch`) nu
             # scrie niciodată în PTY — handler-ele WS filtrează deja; asta e plasa din hub.
@@ -6482,14 +6539,6 @@ async def fs_read_all(host_id: int, path: str, start: int = 0, limit: Optional[i
         offset += len(chunk)
         if resp.get("eof") or not chunk or (remaining is not None and remaining <= 0):
             break
-
-
-async def fs_size(host_id: int, path: str) -> Optional[int]:
-    """Dimensiunea unui fişier de pe host, O(1) (agent v50+ `fs_stat`). Pentru download-ul resumabil
-    cu Range: clientul are nevoie de total ca să ceară felii şi să arate progresul. Întoarce None pe
-    agenţi mai vechi (fără fs_stat) → endpoint-ul cade pe streaming fără Range (ca înainte)."""
-    st = await fs_stat_file(host_id, path)
-    return st[0] if st else None
 
 
 async def fs_stat_file(host_id: int, path: str) -> Optional[tuple]:

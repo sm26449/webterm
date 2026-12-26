@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ValidationError
 
 from . import audit, authz, config, db, email_alerts, launch, security, stepup
-from .errors import ApiError, rate_limited
+from .errors import ApiError, rate_limited, read_capped_body
 
 router = APIRouter(dependencies=[Depends(authz.declared)])
 
@@ -32,23 +32,6 @@ def _invalid() -> ApiError:
     greşit. Motivul real merge doar în audit."""
     return ApiError(401, "launch.invalid", "this launch link is no longer valid; sign in to EverShell")
 
-
-async def _read_capped(request: Request, cap: int) -> bytes:
-    """Corpul cu plafon REAL, numărat pe măsură ce curge (ca /api/login): rută publică, pre-auth."""
-    cl = request.headers.get("content-length")
-    if cl is not None:
-        try:
-            if int(cl) > cap:
-                raise ApiError(413, "req.tooLarge", "request body too large")
-        except ValueError:
-            pass
-    total, chunks = 0, []
-    async for chunk in request.stream():
-        total += len(chunk)
-        if total > cap:
-            raise ApiError(413, "req.tooLarge", "request body too large")
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 class LaunchIn(BaseModel):
@@ -74,7 +57,7 @@ class LinkStartIn(BaseModel):
 
 
 async def _parse(request: Request, model):
-    raw = await _read_capped(request, BODY_MAX)
+    raw = await read_capped_body(request, BODY_MAX)
     try:
         return model.model_validate_json(raw or b"{}")
     except ValidationError:

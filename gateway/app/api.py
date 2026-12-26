@@ -24,7 +24,7 @@ from starlette.routing import Match
 from typing import Optional
 
 
-from .errors import ApiError, rate_limited
+from .errors import ApiError, rate_limited, read_capped_body
 from . import gitpanel, owners
 from . import webauthn_api
 from . import (accounts, alert_history, audit, authz, backup, certmon, cmdguard, config,
@@ -109,7 +109,7 @@ async def init_setup_token() -> None:
         # vechi lângă tokenul configurat.
         _clear_setup_token_file()
         log.warning(
-            "WebTerm: no account yet. Setup is open using the configured WEBTERM_SETUP_TOKEN "
+            "EverShell: no account yet. Setup is open using the configured WEBTERM_SETUP_TOKEN "
             "(not logged — you already have it). Create the account and setup closes itself.")
         return
     # Token GENERAT de noi: trebuie recuperabil, dar NU prin log. Îl punem în fişierul 0600 şi
@@ -118,7 +118,7 @@ async def init_setup_token() -> None:
     # vede o valoare evident redactată, nu secretul real.
     _write_setup_token_file(_setup_token)
     log.warning(
-        "\n%s\n  WebTerm: no account yet. A setup token was generated (prefix %s…).\n"
+        "\n%s\n  EverShell: no account yet. A setup token was generated (prefix %s…).\n"
         "  Get the full token with:  make token\n"
         "  or read the owner-only file:  %s\n\n"
         "  WEBTERM_SETUP_TOKEN=<redacted — run `make token`>\n\n"
@@ -300,32 +300,11 @@ def _signing_value_error(e: Exception) -> ApiError:
 LOGIN_MAX_BODY = 4096   # 4 KiB: un corp de login legitim are ~200 B; peste atât e abuz pre-auth
 
 
-async def _read_capped_body(request: Request, cap: int) -> bytes:
-    """Citeşte corpul cererii cu un PLAFON real, ÎNAINTE de orice parse. `Content-Length` e doar
-    un indiciu (poate lipsi sau minţi), deci numărăm octeţii pe măsură ce curg şi tăiem la
-    depăşire (413) — un corp pre-auth mare, neautentificat (deci nelimitat de altceva), nu trebuie
-    să ajungă în memorie sau pe calea scumpă (json.loads / argon2)."""
-    cl = request.headers.get("content-length")
-    if cl is not None:
-        try:
-            if int(cl) > cap:
-                raise ApiError(413, "req.tooLarge", "request body too large")
-        except ValueError:
-            pass
-    total, chunks = 0, []
-    async for chunk in request.stream():
-        total += len(chunk)
-        if total > cap:
-            raise ApiError(413, "req.tooLarge", "request body too large")
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
 @router.post("/api/login")
 async def login(request: Request, response: Response):
     # fix 9: plafon pe corp ÎNAINTE de parse (Credentials nu mai e parametru de corp, altfel
     # FastAPI ar fi citit+parsat corpul înainte să ajungem aici). Un 5 MB pre-auth → 413 rapid.
-    raw = await _read_capped_body(request, LOGIN_MAX_BODY)
+    raw = await read_capped_body(request, LOGIN_MAX_BODY)
     try:
         creds = Credentials.model_validate_json(raw or b"{}")
     except ValidationError:
@@ -572,9 +551,9 @@ async def update_account(body: AccountUpdate, request: Request, user=Depends(sec
         await _refuse_last_break_glass(user)     # RB-01: before the second factor, clear message
     if body.new_password or body.remove_password \
             or (body.email and body.email.strip().lower() != user["email"]):
-        what = ("remove your local WebTerm password" if body.remove_password
-                else "change your WebTerm password" if body.new_password
-                else "change your WebTerm email")
+        what = ("remove your local EverShell password" if body.remove_password
+                else "change your EverShell password" if body.new_password
+                else "change your EverShell email")
         await webauthn_api.second_gate(user, request, body, what)
     email = user["email"]
     if body.email and body.email.strip().lower() != email:
@@ -939,7 +918,7 @@ async def create_user(body: UserIn, request: Request, user=Depends(authz.perm('u
         await authz.check_can_grant(grants, role, kind, value)
         await authz.check_grant_lifetime(grants, role, kind, value, expires)
         await authz.check_crown(role, kind, value, body.confirm_crown_jewel)
-    await stepup.reauth_for_access_change(user, request, body, "create a new WebTerm account")
+    await stepup.reauth_for_access_change(user, request, body, "create a new EverShell account")
     email = body.email.strip().lower()
     if not security.valid_email(email):
         raise ApiError(400, "account.badEmail", "invalid email")
@@ -971,12 +950,12 @@ async def create_user(body: UserIn, request: Request, user=Depends(authz.perm('u
     if role is not None and authz.role_owner_level(role):
         # 3.9: un cont nou care se naşte deja cu un rol de nivel Owner = o acordare de Owner (critic)
         email_alerts.notify_security_change(
-            "a new WebTerm account was created (%s) holding %s" % (email, rdesc),
+            "a new EverShell account was created (%s) holding %s" % (email, rdesc),
             security.client_ip(request), user["email"], fleet=True, user_id=user["id"], severity="critical",
             what_key="owner_granted", what_params={"account": email, "role": _role_label(role),
                                                    "scope": authz.scope_label(kind, value)})
     else:
-        email_alerts.notify_security_change("a new WebTerm account was created (%s)" % email,
+        email_alerts.notify_security_change("a new EverShell account was created (%s)" % email,
                                             security.client_ip(request), user["email"], fleet=True,
                                             user_id=user["id"], what_key="account_created",
                                             what_params={"account": email})
@@ -1000,7 +979,7 @@ async def delete_user(uid: int, body: ReauthOnly, request: Request,
     if await authz.is_owner_user(uid) and not grants.is_owner():
         raise ApiError(403, "authz.ownerOnly", "only an Owner can delete an Owner")
     await _check_can_strip(grants, uid)
-    await stepup.reauth_for_access_change(user, request, body, "delete a WebTerm account")
+    await stepup.reauth_for_access_change(user, request, body, "delete an EverShell account")
     async with authz.bindings_lock, authz.access_change():   # 3.8: gard înainte de commit
         # drepturile celui care şterge, pe starea de ACUM (o retrogradare concurentă contează)
         authz.forget_cached(user["id"])
@@ -1106,7 +1085,7 @@ async def add_binding(uid: int, body: BindingIn, request: Request,
     # 3.6.10: ⚑ peste un host crown-jewel — refuzat fără confirmare, ÎNAINTE de re-auth (al doilea
     # factor nu se consumă pe o cerere care oricum se întoarce cu 409)
     await authz.check_crown(role, kind, value, body.confirm_crown_jewel)
-    await stepup.reauth_for_access_change(user, request, body, "change a WebTerm account's access")
+    await stepup.reauth_for_access_change(user, request, body, "change an EverShell account's access")
     async with authz.bindings_lock, authz.access_change():   # 3.8: gard înainte de commit
         # 3.6 (cursă): între verificare şi scriere au trecut re-auth-ul şi al doilea factor — un
         # Admin retrogradat între timp nu are voie să-şi vadă acordarea aterizând. Re-verificăm
@@ -1183,7 +1162,7 @@ async def remove_binding(uid: int, bid: int, body: ReauthOnly, request: Request,
     # 3.6.2: şi pentru rolurile custom (înainte erau sărite: nu existau)
     info = (await authz.role_by_id(row["role_id"])) or _UNKNOWN_ROLE
     await authz.check_can_grant(grants, info, row["scope_kind"], row["scope_value"], removing=True)
-    await stepup.reauth_for_access_change(user, request, body, "change a WebTerm account's access")
+    await stepup.reauth_for_access_change(user, request, body, "change an EverShell account's access")
     async with authz.bindings_lock, authz.access_change():   # 3.8: gard înainte de commit
         await _recheck_granter(user, info, row["scope_kind"], row["scope_value"], uid,
                                removing=True)
@@ -1282,7 +1261,7 @@ async def set_binding_expiry(uid: int, bid: int, body: BindingExpiryIn, request:
         # un host crown-jewel cere confirmarea explicită, ca la o legătură nouă (înainte de re-auth)
         await authz.check_grant_lifetime(grants, info, row["scope_kind"], row["scope_value"], new)
         await authz.check_crown(info, row["scope_kind"], row["scope_value"], body.confirm_crown_jewel)
-    await stepup.reauth_for_access_change(user, request, body, "change a WebTerm account's access")
+    await stepup.reauth_for_access_change(user, request, body, "change an EverShell account's access")
     async with authz.bindings_lock, authz.access_change():   # 3.8: gard înainte de commit
         # revizuirea 3.6.10: re-auth-ul a fost un punct de suspendare — legătura s-a putut schimba
         # (alt sfârşit, scoasă, expirată). Totul se decide din nou pe rândul de ACUM: „mai scurt"
@@ -1510,7 +1489,7 @@ async def _check_config_map_role(rid: int, perms) -> None:
         raise ApiError(409, "role.usedByConfigMap",
                        "this role is mapped from WEBTERM_OIDC_ROLE_MAP (%s), which never grants "
                        "Owner-only permissions; remove it from WEBTERM_OIDC_ROLE_MAP and restart "
-                       "WebTerm first" % ", ".join(maps)[:200],
+                       "EverShell first" % ", ".join(maps)[:200],
                        vars={"groups": ", ".join(maps)[:200]})
 
 
@@ -1691,7 +1670,7 @@ def _check_not_config(row) -> None:
     if "source" in row.keys() and row["source"] == "config":
         raise ApiError(409, "ssoMap.fromConfig",
                        "this mapping comes from WEBTERM_OIDC_ROLE_MAP in the server's .env; "
-                       "change it there and restart WebTerm")
+                       "change it there and restart EverShell")
 
 
 @router.get("/api/settings/oidc-roles")
@@ -3240,7 +3219,7 @@ async def import_hosts(request: Request, user=Depends(authz.perm("hosts.create")
     # Corpul NU e parametru de model: FastAPI l-ar citi şi parsa înainte de `authz.perm`, deci un
     # necunoscut ar putea face serverul să ţină 8 MiB pentru fiecare cerere. Îl citim aici, după
     # autentificare (revizuirea plafonului general, 2026-12-16).
-    raw_body = await _read_capped_body(request, HOSTS_IMPORT_BODY_MAX)
+    raw_body = await read_capped_body(request, HOSTS_IMPORT_BODY_MAX)
     try:
         body = HostImportIn.model_validate_json(raw_body or b"{}")
     except ValidationError:
@@ -3441,11 +3420,11 @@ async def cert_renew_session(host_id: int, body: CertRenewIn, request: Request,
         raise ApiError(409, "certs.wrongRenewHost", "this is not the host picked for renewals")
     domain = (body.domain or "").strip()
     if domain not in certmon.renew_domains(fwddomain.forward_domain()):
-        raise ApiError(400, "certs.badDomain", "not a certificate name WebTerm monitors")
+        raise ApiError(400, "certs.badDomain", "not a certificate name EverShell monitors")
     try:
         command = certmon.renew_command(domain)
     except ValueError:
-        raise ApiError(400, "certs.badDomain", "not a certificate name WebTerm monitors")
+        raise ApiError(400, "certs.badDomain", "not a certificate name EverShell monitors")
     result = await _open_gateway_terminal(
         host_id, user, body, command, "TLS renew: %s" % domain[:60], sessctl.CERT_RENEW_ORIGIN,
         certmon.HEADER_CERT)
@@ -3705,7 +3684,7 @@ async def health_terminal(host_id: int, body: HealthTerminalIn, request: Request
     spec = stored[body.index]
     if spec.get("t") == "cert_renew" and (spec.get("p") or {}).get("domain") not in \
             certmon.renew_domains(fwddomain.forward_domain()):
-        raise ApiError(400, "certs.badDomain", "not a certificate name WebTerm monitors")
+        raise ApiError(400, "certs.badDomain", "not a certificate name EverShell monitors")
     try:
         command = healthcmd.render(spec.get("t"), spec.get("p") or {})["text"]
     except healthcmd.CommandError:
@@ -4024,9 +4003,9 @@ def _connection_command(row) -> str:
     # injecţie greşită, posibil în transcript. Fără client => mesaj + sesiunea se încheie (pw nu se
     # injectează niciodată într-un shell). Pt. `ask` (fără parolă) păstrăm shell-ul, util ca să instaleze clientul. (audit v53)
     if (row["cred_policy"] or "ask") == "stored":
-        return ('command -v %s >/dev/null 2>&1 || { printf "\\n[WebTerm] %s is not installed on this host.\\n\\n"; '
+        return ('command -v %s >/dev/null 2>&1 || { printf "\\n[EverShell] %s is not installed on this host.\\n\\n"; '
                 'exit 0; }; exec %s') % (q(eng["bin"]), eng["bin"], inner)
-    return ('command -v %s >/dev/null 2>&1 || { printf "\\n[WebTerm] %s is not installed on this host.\\n\\n"; '
+    return ('command -v %s >/dev/null 2>&1 || { printf "\\n[EverShell] %s is not installed on this host.\\n\\n"; '
             'exec "${SHELL:-/bin/sh}"; }; exec %s') % (q(eng["bin"]), eng["bin"], inner)
 
 
@@ -5500,7 +5479,7 @@ async def create_session(host_id: int, body: SessionIn, request: Request,
         mgr_bin = {"apt": "apt-get", "dnf": "dnf"}.get(mgr, "apt-get")
         guide = (
             'u=$(whoami); echo; '
-            'echo "[WebTerm] OS upgrade needs root. This agent runs as $u, without passwordless sudo."; '
+            'echo "[EverShell] OS upgrade needs root. This agent runs as $u, without passwordless sudo."; '
             'echo; echo "Your options — your call:"; '
             'echo "  1) Run it now as root yourself:"; '
             'echo "       sudo sh -c ' + qbase.replace('"', '\\"') + '"; '
@@ -6426,6 +6405,30 @@ async def _guest_still_valid(sid: str, token_hash: str) -> bool:
                              sid, token_hash, time.time()) is not None
 
 
+async def _receive_or_gone(ws: WebSocket, client) -> dict:
+    """`ws.receive()`, dar încheiat ca o deconectare când hub-ul a scos clientul (`client.gone`,
+    review A2-1): un transport blocat nu mai livrează nimic şi nici nu se închide, iar fără asta
+    bucla handler-ului rămânea vie — cu senderul, slotul şi o cale de input deschise."""
+    gone = getattr(client, "gone", None)
+    if gone is None:
+        return await ws.receive()
+    if gone.is_set():
+        return {"type": "websocket.disconnect"}
+    recv = asyncio.ensure_future(ws.receive())
+    waiter = asyncio.ensure_future(gone.wait())
+    try:
+        await asyncio.wait((recv, waiter), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in (recv, waiter):
+            if not t.done():
+                t.cancel()
+    if recv.done() and not recv.cancelled():
+        if not gone.is_set():
+            return recv.result()
+        recv.exception()                 # consumată: fără „Task exception was never retrieved"
+    return {"type": "websocket.disconnect"}
+
+
 @router.websocket("/ws/shared/{token}")
 async def shared_ws(ws: WebSocket, token: str):
     """Vizitator prin link de share. `share_writable` → poate și TASTA (opt-in la
@@ -6650,7 +6653,7 @@ async def shared_ws(ws: WebSocket, token: str):
 
     async def receive_guest():
         while True:
-            msg = await ws.receive()
+            msg = await _receive_or_gone(ws, client)
             if msg["type"] == "websocket.disconnect":
                 break
             # writable: input-ul vizitatorului merge la PTY (dimensiunea rămâne a
@@ -7037,8 +7040,8 @@ async def browser_ws(ws: WebSocket, sid: str):
     reval_task = asyncio.create_task(_revalidate())
     try:
         while True:
-            msg = await ws.receive()
-            if msg["type"] == "websocket.disconnect":
+            msg = await _receive_or_gone(ws, client)
+            if msg["type"] == "websocket.disconnect" or (client is not None and client.dropped):
                 break
             if not hub:
                 # Sesiune ÎNCHISĂ pe host 2FA (fără hub): singurul control relevant e `unlock` —
@@ -7102,6 +7105,8 @@ async def browser_ws(ws: WebSocket, sid: str):
                         await client.send_text(json.dumps(
                             {"type": "unlock_failed", "code": getattr(e, "code", "")}))
                     else:
+                        if client.dropped:
+                            break        # scos de hub cât se verifica factorul (review A2-1)
                         opened = stepup.real_factor_opened_at(user["id"], row["host_id"])
                         if hub.locked and not client.writable:
                             # hub-ul s-a blocat CÂT se verifica factorul: regula de mai sus se
@@ -7137,10 +7142,10 @@ async def browser_ws(ws: WebSocket, sid: str):
                         tid = ctl.get("id", "")
                         for c in list(hub.clients):
                             if c.id == tid and not c.is_owner:
-                                try:
-                                    await c.ws.close(code=4408)
-                                except Exception:
-                                    pass
+                                # blocat + scos SINCRON, închiderea pe fundal cu termen: un
+                                # `ws.close` direct pe un transport blocat ţinea bucla owner-ului
+                                # la nesfârşit (review A2-1)
+                                hub.drop_client(c, "kicked")
                                 break
                 elif ctl.get("type") == "pause":
                     # tab inactiv: nu mai trimite output live acestui client

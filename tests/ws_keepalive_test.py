@@ -173,6 +173,71 @@ async def agent_concurrent_writes():
 adepth = asyncio.run(agent_concurrent_writes())
 check("AgentConnection: send_ctrl/data/fwd concurente se serializează (adâncime ≤ 1)", adepth == 1)
 
+# ── A2-1 (audit 2, 2026-12-25): un client blocat nu ţine mesajele de control ale celorlalţi ──
+# Transportul fals blochează ŞI close(), ca websockets sans-io din uvicorn pe un socket care nu mai
+# drenează (review A2-1: un test cu close() instant trecea din motivul greşit).
+class StallWs(FakeWs):
+    def __init__(self):
+        super().__init__()
+        self.release = asyncio.Event()
+        self.texts = []
+
+    async def send_text(self, s):
+        await self.release.wait()
+        self.texts.append(s)
+
+    async def close(self, code=1000):
+        await self.release.wait()
+        self.closed = code
+
+    async def receive(self):
+        await self.release.wait()
+        return {"type": "websocket.disconnect"}
+
+
+class RecWs(FakeWs):
+    def __init__(self):
+        super().__init__()
+        self.texts = []
+
+    async def send_text(self, s):
+        self.texts.append(s)
+
+
+async def stalled_fanout():
+    from app import api
+    core.FANOUT_SEND_TIMEOUT = 0.2             # accelerat pentru test
+    h = core.SessionHub(dict(row, id="c" * 32))
+    h.stepup_cap = True
+    owner, guest = core.BrowserClient(RecWs(), h), core.BrowserClient(StallWs(), h)
+    owner.is_owner, owner.id = True, "o"
+    guest.is_owner, guest.id, guest.writable = False, "g", True
+    h.clients.add(owner)
+    h.clients.add(guest)
+    loop_ended = asyncio.ensure_future(api._receive_or_gone(guest.ws, guest))
+    t0 = time.monotonic()
+    await asyncio.wait_for(h.broadcast_json({"type": "resize", "rows": 30, "cols": 100}), 3)
+    took = time.monotonic() - t0
+    msg = await asyncio.wait_for(loop_ended, 1)
+    # input-ul clientului scos: hub-ul îl refuză (dropped), oricât ar mai trimite
+    before = h.last_interaction
+    await h.handle_input(guest, b"id\r")
+    guest.unlock()                              # o deblocare ulterioară nu-l reînvie
+    return dict(h=h, owner=owner, guest=guest, took=took, msg=msg,
+                touched=h.last_interaction != before)
+
+
+r = asyncio.run(stalled_fanout())
+check("A2-1: owner-ul primeşte mesajul deşi invitatul e blocat", len(r["owner"].ws.texts) == 1)
+check("A2-1: fan-out-ul se termină în termen (nu aşteaptă clientul blocat)", r["took"] < 1.0)
+check("A2-1: clientul blocat e scos din sesiune (şi din roster)",
+      r["guest"] not in r["h"].clients and [c["id"] for c in r["h"].roster()] == ["o"])
+check("A2-1: clientul scos e BLOCAT şi marcat dropped", r["guest"].locked and r["guest"].dropped)
+check("A2-1: bucla handler-ului se încheie deşi transportul nu se închide",
+      r["msg"] == {"type": "websocket.disconnect"} and r["guest"].ws.closed is None)
+check("A2-1: input-ul clientului scos nu atinge sesiunea", not r["touched"])
+check("A2-1: unlock nu deblochează un client scos", r["guest"].locked)
+
 failed = [n for n, ok in results if not ok]
 print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
 sys.exit(1 if failed else 0)

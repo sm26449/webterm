@@ -30,7 +30,7 @@ optional (no `login` when it is empty). Mail goes out through a plain SMTP conne
 (15 s timeout), upgraded with `STARTTLS` when the box is ticked — and STARTTLS **verifies
 the server certificate** (hostname + CA), so a self-signed relay fails. **Port 465** uses
 implicit TLS (SMTPS) instead — the connection is TLS from the first byte, with the same
-certificate check, and the STARTTLS box is ignored (since 3.5.2). The subject is prefixed `[WebTerm] `.
+certificate check, and the STARTTLS box is ignored (since 3.5.2). The subject is prefixed `[EverShell] `.
 
 **Webhook.** One URL, independent of SMTP (works with no mail server at all). It must be
 `http://` or `https://`; private-network addresses (a Mattermost in your LAN) are fine,
@@ -40,8 +40,8 @@ application/json`, `User-Agent: WebTerm`, 10 s timeout):
 
 ```json
 {
-  "text":    "[WebTerm] <subject>\n<body>",
-  "content": "**[WebTerm] <subject>**\n<body>",
+  "text":    "[EverShell] <subject>\n<body>",
+  "content": "**[EverShell] <subject>**\n<body>",
   "subject": "<subject>",
   "body":    "<body>"
 }
@@ -72,7 +72,7 @@ months ago — delivery itself is best-effort and never blocks the action that t
 Every alert goes to both channels (whichever are configured). Throttles are in memory, per
 key, so a gateway restart resets them.
 
-| Subject (after `[WebTerm] `) | Fires when | Throttle |
+| Subject (after `[EverShell] `) | Fires when | Throttle |
 |---|---|---|
 | IP blocked after failed login attempts | An IP reaches the failed-auth cap and is locked out (15 min lockout). Only real IPs, not per-account internal counters. | 1 per IP / 15 min |
 | New login on your account | Successful login from an IP never seen for this account. | none (first time per IP only) |

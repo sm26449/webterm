@@ -205,7 +205,6 @@ export function canTypeInto(sid: string | undefined): boolean {
 export function registerInsertTarget(sid: string, target: InsertTarget | null): void {
   if (target) targets.set(sid, target); else targets.delete(sid)
 }
-export const hasInsertTarget = (sid: string | undefined): boolean => !!sid && targets.has(sid)
 /** Terminalul cu focus rulează un program în prim-plan (review 3.6.15, L4 + R1)? Atunci o
     scurtătură globală pe Alt+literă (Alt+E) NU se declanşează: tasta e a programului (nano M-E,
     emacs M-e, mc). Semnalele: ecranul alternativ (fără tmux) SAU o comandă pornită după shell

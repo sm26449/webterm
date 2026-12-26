@@ -57,20 +57,11 @@ jobs:
       # ran whatever the registry held that minute and `.prev-image` recorded nothing you
       # could roll back to. It is pinned now, which only helps if the pin follows the release:
       # a stale pin ships an old gateway to every new install, silently.
-      - name: Version badge + image pins ↔ GATEWAY_VERSION
-        run: |
-          V=$(grep -m1 '^GATEWAY_VERSION' gateway/app/config.py | cut -d'"' -f2)
-          for f in README.md; do
-            grep -q "version-v$V-blue" "$f" || {
-              echo "$f: the badge does not show v$V (run: sed -i 's|version-v[0-9.]*-blue|version-v$V-blue|' $f)"; exit 1; }
-          done
-          BAD=$(grep -rn 'ghcr\.io/[^ }"]*/webterm:[^ }"]*' \
-                  .env.prod.example docker-compose.yml docker-compose.prod.yml install.sh \
-                | grep -v ":v$V" || true)
-          [ -z "$BAD" ] || {
-            echo "image pin drifted from GATEWAY_VERSION ($V):"; echo "$BAD"
-            echo "fix: sed -i 's|/webterm:[^ }\"]*|/webterm:v$V|g' .env.prod.example docker-compose.yml docker-compose.prod.yml install.sh"
-            exit 1; }
+      # Since 2026-12-26 it also checks the install examples (`git checkout vX.Y.Z`, `deploy.sh`,
+      # `upgrade.sh`) in README, docs/ and site/: docs/INSTALL.md had pointed to v3.6.25 for months.
+      - name: Version badge + image pins + install examples ↔ GATEWAY_VERSION
+        # aceeaşi verificare rulează local în `ci-local.sh unit` (o singură sursă)
+        run: scripts/check-version-pins.sh
 
       # Numerele din documentaţie derivă exact ca badge-ul de versiune (care rămăsese 14 patch-uri
       # în urmă): nimeni nu le actualizează pentru că nimic nu le verifică. Un audit extern a

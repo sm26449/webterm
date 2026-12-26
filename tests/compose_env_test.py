@@ -65,12 +65,37 @@ def main():
         "docker-compose.yml": NEVER_PASSED,
     }
 
+    # `_secret(NAME)` citeşte şi `NAME_FILE`, dar sufixul se construieşte la rulare, deci regexul
+    # de mai sus nu-l vede. Auditul din 2026-12-26: `WEBTERM_HEARTBEAT_URL_FILE` era documentat
+    # drept funcţional, însă niciun compose nu-l pasa — monitorizarea rămânea oprită în tăcere.
+    secret_vars = set(re.findall(r'_secret\(\s*["\'](WEBTERM_[A-Z_]+)["\']', cfg))
+    check("config.py are secrete citite prin _secret() (testul nu e gol)", len(secret_vars) >= 5,
+          str(sorted(secret_vars)))
+
+    # Referinţa de configurare se prezintă drept COMPLETĂ: o variabilă nouă fără rând în ea e
+    # invizibilă pentru operator. Auditul din 2026-12-26 a găsit bootstrap-ul primului Owner,
+    # `WEBTERM_LOG_FORMAT` şi lansarea semnată documentate doar în alte ghiduri. Citim tot ce
+    # citeşte gateway-ul: literalii din config.py plus `os.environ`/`getenv` din orice modul.
+    import glob
+    env_reads = set(read_vars)
+    for py in glob.glob(os.path.join(ROOT, "gateway", "app", "*.py")):
+        with open(py, encoding="utf-8") as f:
+            env_reads |= set(re.findall(
+                r'(?:environ(?:\.get)?\(|environ\[|getenv\()\s*["\'](WEBTERM_[A-Z_]+)["\']', f.read()))
+    conf_doc = _read("docs/CONFIGURATION.md")
+    undocumented = sorted(v for v in env_reads if v not in conf_doc)
+    check("docs/CONFIGURATION.md are un rând pentru fiecare variabilă citită de gateway",
+          not undocumented, "lipsesc: " + ", ".join(undocumented))
+
     for compose in ("docker-compose.yml", "docker-compose.prod.yml"):
         txt = _read(compose)
         passed = set(re.findall(r"^\s+(WEBTERM_[A-Z_]+):", txt, re.M))
         missing = sorted(read_vars - passed - from_env - ALLOWED.get(compose, set()))
         check("%s pasează tot ce citeşte config.py" % compose, not missing,
               "lipsesc: " + ", ".join(missing))
+        no_file = sorted(v + "_FILE" for v in secret_vars if v + "_FILE" not in passed)
+        check("%s pasează şi varianta _FILE a fiecărui secret" % compose, not no_file,
+              "lipsesc: " + ", ".join(no_file))
 
     # `WEBTERM_IMAGE` înseamnă IMAGINEA GATEWAY-ULUI: aşa e scrisă în `.env`, aşa o rescriu
     # `deploy.sh` şi `rollback.sh`, aşa o citeşte compose. `backup.sh` şi `restore.sh` o
