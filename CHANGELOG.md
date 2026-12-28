@@ -9,6 +9,22 @@ back.
 
 ## [Unreleased]
 
+### Changed
+
+- **The agent and its installer say EverShell.** Agent 66 writes `Description=EverShell agent (ptyd)`
+  into the systemd unit it creates when you turn on starting at boot, and its `info` and `uninstall`
+  messages use the new name. The installer the gateway serves writes the same unit
+  description and an `# EverShell shell integration` comment into `~/.bashrc` / `~/.zshrc`. Nothing
+  that finds these files changes: the unit is recognised by its `ExecStart`, the shell line by its
+  path, so units and rc lines written by older versions keep working and are not rewritten.
+
+### Removed
+
+- **The agent's `shutdown` operation.** No gateway version has ever sent it (audit 2026-12-25,
+  D7-6), so it was an untested way to stop an agent remotely. Agent 66 answers it with `bad_op`,
+  like the other unused operations removed in agent 57. Stopping an agent stays local
+  (`ptyd.py stop`, `systemctl --user stop webterm-agent`) or goes through Uninstall.
+
 ## [3.13.2] — 2026-12-26 · agent (65)
 
 ### Changed

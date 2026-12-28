@@ -442,6 +442,8 @@ finally:
 # ───────────────────────── 3. KillMode=process self-heal ─────────────────────────
 unit = os.path.join(tmp, "webterm-agent.service")
 me = os.path.join(tmp, "home", ".webterm", "ptyd.py")
+# Descrierea veche e VOITĂ: fixture-ul imită un unit scris de un instalator mai vechi, deja pe host.
+# Self-heal-ul recunoaşte unit-ul după ExecStart, nu după Description (v66 scrie „EverShell").
 UNIT = ("[Unit]\nDescription=WebTerm agent (ptyd)\nAfter=network-online.target\n\n[Service]\nType=simple\n"
         "ExecStart=/usr/bin/python3 %s run\nRestart=always\nRestartSec=3\nWatchdogSec=45\n\n"
         "[Install]\nWantedBy=default.target\n")

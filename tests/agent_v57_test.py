@@ -12,7 +12,7 @@ Acoperă:
      unit existent nerescris, `enable`/`disable` FĂRĂ `--now`, cron citit-verificat-filtrat
      (liniile străine rămân; crontab ilizibil = neatins), hint de linger;
   3. op-ul prin handle_ctrl (validare, worker, lock, reply cu starea nouă);
-  4. op-urile moarte (`list`, `detach`, `serial_close`) au dispărut; `shutdown`/`fs_write` rămân;
+  4. op-urile moarte (`list`, `detach`, `serial_close`, din v66 şi `shutdown`) au dispărut; `fs_write` rămâne;
   5. tmux: `new-session -e WEBTERM_SESSION=<sid>` doar pe tmux ≥ 3.1;
   6. gateway: `supervision_summary` (listă albă), coloana, `_host_json`, endpoint-ul
      `POST /api/hosts/{id}/autostart` (step-up, gate pe v57, stocare imediată).
@@ -426,7 +426,7 @@ finally:
     restore()
 
 # ═════════════════════════ 4. op-uri moarte scoase ═════════════════════════
-for dead in ("list", "detach", "serial_close"):
+for dead in ("list", "detach", "serial_close", "shutdown"):
     ag = object.__new__(ptyd.Agent)
     ag.replies = []
     ag.send_ctrl = ag.replies.append
@@ -434,7 +434,6 @@ for dead in ("list", "detach", "serial_close"):
     ptyd.Agent.handle_ctrl(ag, {"op": dead, "id": 9, "sid": "x" * 32, "stream": "y" * 32})
     check("op mort `%s` → bad_op" % dead, ag.replies and ag.replies[0].get("code") == "bad_op", ag.replies)
 src = open(ptyd.SELF_PATH, encoding="utf-8").read()
-check("`shutdown` rămâne (păstrat intenţionat)", 'op == "shutdown"' in src)
 check("`fs_write` rămâne (fallback pt. agenţi mai vechi / gateway mai vechi)", 'op == "fs_write"' in src)
 
 # ═════════════════════════ 5. tmux: WEBTERM_SESSION per sesiune ═════════════════════════

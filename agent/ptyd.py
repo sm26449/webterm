@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""ptyd - WebTerm host agent.
+"""ptyd - EverShell host agent (formerly WebTerm).
 
 Single-file, Python 3.6+ stdlib-only daemon that keeps pty sessions alive on
-this host and bridges them to the WebTerm gateway over an outbound WebSocket
+this host and bridges them to the EverShell gateway over an outbound WebSocket
 connection authenticated with a per-host token.
 
 Usage:
@@ -47,7 +47,7 @@ import termios
 import threading
 import time
 
-AGENT_VERSION = 65
+AGENT_VERSION = 66
 
 # v62: ce ştie agentul, anunţat în `hello` (docs/design/AGENT-63.md §1). Gateway-ul decide după
 # capabilitate, nu după versiune: build-urile 62 abandonate în 3.7.1 (feat/agent62-autoclose) raportau
@@ -2946,7 +2946,7 @@ def _pick_addr(infos):
 # instalatorului (ExecStart arată spre acest ptyd.py) şi DOAR dacă nu are deja un KillMode.
 _UNIT_NAME = "webterm-agent.service"
 _KILLMODE_BLOCK = (
-    "# WebTerm agent: the tmux server that holds every session is started by the agent and so\n"
+    "# EverShell agent: the tmux server that holds every session is started by the agent and so\n"
     "# lives in this unit's cgroup. With the default KillMode (control-group) any stop, restart\n"
     "# or watchdog kill of the agent would also kill tmux -- and every session with it.\n"
     "KillMode=process\n")
@@ -3143,7 +3143,7 @@ def _cron_remove_webterm():
         return None                 # crontab poate lipsi — nu e o eroare
     readable, lines = rd
     if not readable:
-        return "cron (nu am putut citi crontab-ul; liniile WebTerm au rămas)"
+        return "cron (nu am putut citi crontab-ul; liniile EverShell au rămas)"
     kept = [ln for ln in lines if not _cron_is_ours(ln)]
     if len(kept) == len(lines):
         return None
@@ -3211,7 +3211,7 @@ def _diag_supervision():
 # cunoaşte, de aceea un unit EXISTENT nu se rescrie niciodată (ar pierde NoNewPrivileges).
 _UNIT_TEMPLATE = """\
 [Unit]
-Description=WebTerm agent (ptyd)
+Description=EverShell agent (ptyd)
 After=network-online.target
 
 [Service]
@@ -4837,15 +4837,6 @@ class Agent:
                         ok(deferred=False)
                         self._reexec()
 
-            elif op == "shutdown":
-                mode = msg.get("mode", "idle")
-                live = any(s.alive for s in self.sessions.values())
-                if mode == "force" or not live:
-                    ok()
-                    self.stop_requested = True
-                else:
-                    err("busy")
-
             elif op == "uninstall":
                 # dezinstalare completă de pe host: scoate supravegherea (systemd/cron) +
                 # serverul tmux + fișierele din ~/.webterm/, apoi IES DEFINITIV (nu repornesc,
@@ -5965,7 +5956,7 @@ def print_info():
                if "systemd" in _detect_supervision()
                else "python3 %s start" % SELF_PATH)
     print("""\
-WebTerm agent (ptyd) v%d
+EverShell agent (ptyd) v%d
 ────────────────────────────────────────────────────────
 State:            %s
 User / shell:     %s  (%s)
@@ -6016,11 +6007,11 @@ def _cli_uninstall(assume_yes: bool = False) -> None:
     iar dacă ar fi declanşată de aici, oricine are shell pe maşina asta ar putea face hostul
     să dispară din tabloul operatorului. De pe host poţi scoate agentul — nu te opreşte
     nimeni; ce rămâne în evidenţă e o decizie autentificată, luată în UI."""
-    print("This removes the WebTerm agent from THIS host:")
+    print("This removes the EverShell agent from THIS host:")
     print("  · stops the agent and its supervision (systemd --user / cron)")
-    print("  · kills the WebTerm tmux server — sessions on this host end")
+    print("  · kills the EverShell tmux server — sessions on this host end")
     print("  · deletes %s" % WEBTERM_DIR)
-    print("The host stays in WebTerm until you confirm there (or reinstall).")
+    print("The host stays in EverShell until you confirm there (or reinstall).")
     if not assume_yes:
         try:
             if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
@@ -6057,10 +6048,10 @@ def _cli_uninstall(assume_yes: bool = False) -> None:
         print("warning: could not clean up %s" % w)
     print("Agent removed from this host.")
     if notified:
-        print("WebTerm was notified — confirm there whether to remove the host,")
+        print("EverShell was notified — confirm there whether to remove the host,")
         print("or just reinstall the agent and the notice clears by itself.")
     else:
-        print("Could not reach WebTerm — the host will show as offline there.")
+        print("Could not reach EverShell — the host will show as offline there.")
 
 
 def _notify_uninstalled() -> bool:

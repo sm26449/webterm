@@ -6115,7 +6115,7 @@ async def shell_integration_command(user=Depends(security.require_user)):
         "for f in ~/.bashrc ~/.zshrc; do "
         "[ -f \"$f\" ] || [ \"$f\" = \"$HOME/.bashrc\" ] && touch \"$f\"; "
         "[ -f \"$f\" ] && ! grep -q 'webterm/shell-integration' \"$f\" && "
-        "printf '\\n# WebTerm shell integration (OSC 133)\\n"
+        "printf '\\n# EverShell shell integration (OSC 133)\\n"
         "[ -f ~/.webterm/shell-integration.sh ] && . ~/.webterm/shell-integration.sh\\n' >> \"$f\"; "
         "done"
     )

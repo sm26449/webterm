@@ -579,7 +579,7 @@ for _ in range(30):
     op({"op": "fs_delete", "path": os.path.join(mine, "leak"), "recursive": True})
 time.sleep(0.3)
 check("operaţiile nu lasă descriptori deschişi", fds() <= before + 1, "%d -> %d" % (before, fds()))
-check("versiunea agentului e 65", ptyd.AGENT_VERSION == 65)
+check("versiunea agentului e cel puţin 65", ptyd.AGENT_VERSION >= 65, ptyd.AGENT_VERSION)
 
 shutil.rmtree(base, ignore_errors=True)
 shutil.rmtree(os.environ["HOME"], ignore_errors=True)

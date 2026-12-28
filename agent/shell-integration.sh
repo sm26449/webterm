@@ -1,4 +1,4 @@
-# WebTerm — integrare shell (OSC 133 „semantic prompts").
+# EverShell — integrare shell (OSC 133 „semantic prompts").
 #
 # Marchează în fluxul terminalului unde începe promptul (A), unde începe
 # comanda tastată (B), unde începe execuția (C) și unde s-a terminat, cu exit

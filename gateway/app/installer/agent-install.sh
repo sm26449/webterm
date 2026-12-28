@@ -1162,7 +1162,7 @@ install_shell_integration() {
     for f in "$HOME/.bashrc" "$HOME/.zshrc"; do
       [ -f "$f" ] || [ "$f" = "$HOME/.bashrc" ] && touch "$f"
       if [ -f "$f" ] && ! grep -q 'webterm/shell-integration' "$f"; then
-        printf '\n# WebTerm shell integration (OSC 133)\n[ -f ~/.webterm/shell-integration.sh ] && . ~/.webterm/shell-integration.sh\n' >> "$f"
+        printf '\n# EverShell shell integration (OSC 133)\n[ -f ~/.webterm/shell-integration.sh ] && . ~/.webterm/shell-integration.sh\n' >> "$f"
         echo "Shell integration enabled in $f (remove the line to turn it off)."
       fi
     done
@@ -1232,7 +1232,7 @@ NoNewPrivileges=true"
   # turns on start-at-boot from the UI (the `autostart` op). Keep them semantically in sync.
   if ! cat > "$UNITF" 2>/dev/null <<UNIT
 [Unit]
-Description=WebTerm agent (ptyd)
+Description=EverShell agent (ptyd)
 After=network-online.target
 
 [Service]

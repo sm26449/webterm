@@ -29,9 +29,11 @@ so you know exactly what runs on your server). The command:
 2. appends to `~/.bashrc` / `~/.zshrc` (idempotent — running it repeatedly doesn't
    duplicate):
    ```sh
-   # WebTerm shell integration (OSC 133)
+   # EverShell shell integration (OSC 133)
    [ -f ~/.webterm/shell-integration.sh ] && . ~/.webterm/shell-integration.sh
    ```
+   (Hosts set up by an older installer have `# WebTerm shell integration` as the comment; only the
+   `shell-integration` path is checked, so the old line counts and is not added twice.)
 3. activates it immediately in the current session.
 
 **On new hosts it is installed with the agent** (since v1.0.125): the enrollment
