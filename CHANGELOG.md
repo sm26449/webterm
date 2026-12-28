@@ -9,6 +9,8 @@ back.
 
 ## [Unreleased]
 
+## [3.13.3] — 2026-12-28 · agent (66)
+
 ### Changed
 
 - **The agent and its installer say EverShell.** Agent 66 writes `Description=EverShell agent (ptyd)`
