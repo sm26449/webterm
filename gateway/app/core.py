@@ -4384,16 +4384,18 @@ async def purge_host(host_id: int, *, by: str = "person", _depth: int = 0) -> No
         # The record a control plane reads afterwards (`GET /api/integration/hosts/retired`),
         # written with the delete: the id is reused, so its absence proves nothing. Only hosts
         # that have an external id; `by` says whether a token or a person did it, never who.
-        left = await db.fetchone("SELECT external_id, folder, connection_type FROM hosts WHERE id=?",
-                                 host_id)
-        if left is not None and left["external_id"]:
-            now = time.time()
-            await db.execute("DELETE FROM retired_hosts WHERE retired<?", now - RETIRED_KEEP)
-            await db.execute(
-                "INSERT INTO retired_hosts(host_id, external_id, folder, connection_type, retired, by)"
-                " VALUES(?,?,?,?,?,?)", host_id, left["external_id"], left["folder"] or "",
-                conntypes.of(left), now, "token" if by == "token" else "person")
-        await db.execute("DELETE FROM hosts WHERE id=?", host_id)
+        # ONE transaction (`db.execute_atomic`): the record is copied from the very row that is
+        # deleted, and neither exists without the other. Written apart, a crash between the two
+        # would leave proof of a retirement for a host that is still there.
+        now = time.time()
+        await db.execute_atomic([
+            ("DELETE FROM retired_hosts WHERE retired<?", (now - RETIRED_KEEP,)),
+            ("INSERT INTO retired_hosts(host_id, external_id, folder, connection_type, retired, by)"
+             " SELECT id, external_id, COALESCE(folder, ''), COALESCE(NULLIF(connection_type, ''), ?), ?, ?"
+             " FROM hosts WHERE id=? AND COALESCE(external_id, '')<>''",
+             (conntypes.AGENT, now, "token" if by == "token" else "person", host_id)),
+            ("DELETE FROM hosts WHERE id=?", (host_id,)),
+        ])
         authz.bump_epoch()
 
     if gone is not None:

@@ -2379,15 +2379,13 @@ async def enroll_host_with_token(gid: int, body: EnrollHostIn, request: Request,
         raise ApiError(409, "host.externalIdTaken",
                        "a host with this external_id is already enrolled; retire it first")
     host_name = probe["host_name"] or hostmodel.norm_host_name(body.host_name)
-    # one serialized write checks and counts the use: two calls cannot both pass max_uses=1
-    grp = await db.execute_returning(
-        "UPDATE enroll_groups SET uses = uses + 1 "
-        "WHERE id=? AND api_token_id=? AND revoked=0 AND expires>? AND (max_uses=0 OR uses<max_uses) "
-        "RETURNING *", gid, tok["id"], now)
-    if not grp:
+    # the use is checked and counted in the same transaction that creates the host
+    made = await _enrol_group_host(probe, ext, host_name, request)
+    if made is None:
         raise ApiError(409, "enroll.tokenSpent",
                        "this enrollment token was revoked, has expired or has no use left")
-    host_id, agent_token = await _enrol_group_host(grp, ext, host_name, request)
+    host_id, agent_token = made
+    grp = probe
     audit.detail(request, "host #%d enrolled by integration (enrollment token '%s'%s)" % (
         host_id, grp["name"], ", external_id " + ext if ext else ""))
     # the agent token is returned ONCE; only its hash (and the encrypted copy the re-enrol
@@ -5882,42 +5880,54 @@ async def group_install_script(group_token: str, request: Request):
             raise ApiError(403, "enroll.badPass",
                            "this enrollment link needs its password (X-Enroll-Pass header)")
         security.record_login_success(key)
-    # atomic, TOCTOU-safe ca la per-host: verificăm valid + incrementăm `uses` într-o SINGURĂ
-    # scriere serializată, ca două instalări concurente să nu poată trece amândouă de un max_uses=1.
-    grp = await db.execute_returning(
-        "UPDATE enroll_groups SET uses = uses + 1 "
-        "WHERE token_hash=? AND revoked=0 AND expires>? AND (max_uses=0 OR uses<max_uses) "
-        "RETURNING *", th, time.time())
-    if not grp:
+    # atomic, TOCTOU-safe ca la per-host: verificăm valid + incrementăm `uses` în ACEEAŞI tranzacţie
+    # care creează hostul, ca două instalări concurente să nu poată trece amândouă de un max_uses=1
+    # şi ca o cădere între cele două să nu ardă o utilizare fără host.
+    grp = await db.fetchone("SELECT * FROM enroll_groups WHERE id=?", probe["id"])
+    made = await _enrol_group_host(grp, ext, host_name, request) if grp else None
+    if made is None:
         raise _as_unknown_path()
-    host_id, token = await _enrol_group_host(grp, ext, host_name, request)
+    host_id, token = made
     await audit.record(time.time(), "group:" + grp["name"], security.client_ip(request), "POST",
                        "/install/group", 200, "host #%d auto-enrolled (group '%s')" % (host_id, grp["name"]))
     return _install_script_for(token)
 
 
 async def _enrol_group_host(grp, ext, host_name, request: Request):
-    """One use of a group token, already counted by the caller, becomes one host with its OWN
-    permanent agent token → (host id, that token). Shared by the install script
-    (`/install/group/<token>`) and the integration route that answers with data
-    (`POST /api/enroll-tokens/{gid}/hosts`), so both create exactly the same host, raise the same
-    alert and lose the same race. The audit entry is the caller's: the two are different requests."""
+    """One use of the group token `grp` (the row the caller read) becomes one host with its OWN
+    permanent agent token → (host id, that token), or None when the token has no use left, was
+    revoked or has expired meanwhile. Shared by the install script (`/install/group/<token>`)
+    and the integration route that answers with data (`POST /api/enroll-tokens/{gid}/hosts`), so
+    both create exactly the same host, raise the same alert and lose the same race.
+
+    The use is counted and the host is created in ONE transaction (`db.execute_atomic`): two
+    calls cannot both pass `max_uses=1`, and a failure or a crash while the host is written
+    leaves the use unspent, not a single-use token burnt for a host that does not exist. The
+    audit entry is the caller's: the two are different requests."""
     # host nou cu token PROPRIU; numele e placeholder până raportează agentul hostname-ul (name_auto)
     token = security.new_token()
+    token_hash = security.sha256_hex(token)
+    now = time.time()
     try:
-        host_id = await db.execute(
-            "INSERT INTO hosts(name, note, folder, token_hash, token_encrypted, created,"
-            " connection_type, require_2fa, credential_policy, name_auto, external_id)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            host_name or "(enrolling…)", "", grp["folder"] or "", security.sha256_hex(token),
-            security.encrypt_secret(token), time.time(), "agent", int(grp["require_2fa"]), "stored",
-            0 if host_name else 1, ext)
+        await db.execute_atomic([
+            ("UPDATE enroll_groups SET uses = uses + 1 "
+             "WHERE id=? AND revoked=0 AND expires>? AND (max_uses=0 OR uses<max_uses)",
+             (grp["id"], now)),
+            ("INSERT INTO hosts(name, note, folder, token_hash, token_encrypted, created,"
+             " connection_type, require_2fa, credential_policy, name_auto, external_id)"
+             " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+             (host_name or "(enrolling…)", "", grp["folder"] or "", token_hash,
+              security.encrypt_secret(token), now, "agent", int(grp["require_2fa"]), "stored",
+              0 if host_name else 1, ext)),
+        ], require=(0,))
+    except db.NoChange:
+        return None
     except sqlite3.IntegrityError:
-        # două instalări simultane cu acelaşi id extern: indexul unic a oprit-o pe a doua; îi dăm
-        # utilizarea înapoi, ca o cursă pierdută să nu ardă un token cu o singură utilizare
-        await db.execute("UPDATE enroll_groups SET uses = uses - 1 WHERE id=? AND uses>0", grp["id"])
+        # două înrolări simultane cu acelaşi id extern: indexul unic a oprit-o pe a doua, iar
+        # tranzacţia s-a derulat înapoi cu tot cu utilizare — o cursă pierdută nu arde nimic
         raise ApiError(409, "host.externalIdTaken",
                        "a host with this external_id is already enrolled; retire it first")
+    host_id = (await db.fetchone("SELECT id FROM hosts WHERE token_hash=?", token_hash))["id"]
     inthook.mark_enrolled({"id": host_id, "external_id": ext, "name": host_name or "(enrolling…)",
                            "folder": grp["folder"] or ""})
     log.info("host #%d auto-enrolled via group token '%s' from %s",

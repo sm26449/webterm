@@ -345,6 +345,34 @@ async def main():
         check("the third call on two uses → 409 enroll.tokenSpent", r.status_code == 409
               and r.json().get("code") == "enroll.tokenSpent", r.text)
 
+        # the use and the host are ONE transaction: a host that cannot be written leaves the use
+        # unspent, on the data route and on the install URL alike
+        ga = (await t.post("/api/enroll-tokens", json={"max_uses": 2})).json()
+        # (the write fails with an error that is NOT the unique-index one the code answers 409 to:
+        # nothing compensates for it, only the transaction's rollback gives the use back)
+        await db.execute("CREATE TRIGGER t_no_host BEFORE INSERT ON hosts "
+                         "BEGIN INSERT INTO tabela_inexistenta VALUES(1); END")
+        na = await nhosts()
+
+        async def refused(call):
+            try:
+                x = await call
+                return x.status_code >= 500 and "agent_token" not in x.text
+            except Exception:           # noqa: BLE001 — the test transport re-raises a server error
+                return True
+        bad1 = await refused(t.post("/api/enroll-tokens/%d/hosts" % ga["id"], json={}))
+        bad2 = await refused(anon.get("/install/group/%s.sh" % ga["token"]))
+        uses = (await db.fetchone("SELECT uses FROM enroll_groups WHERE id=?", ga["id"]))["uses"]
+        await db.execute("DROP TRIGGER t_no_host")
+        check("a host that cannot be written: no host, no answer with a token, and NO use spent (both ways)",
+              bad1 and bad2 and await nhosts() == na and uses == 0, (bad1, bad2, uses))
+        r = await t.post("/api/enroll-tokens/%d/hosts" % ga["id"], json={})
+        ru = await anon.get("/install/group/%s.sh" % ga["token"])
+        uses = (await db.fetchone("SELECT uses FROM enroll_groups WHERE id=?", ga["id"]))["uses"]
+        check("…and afterwards both uses are still there to spend, one each way",
+              r.status_code == 200 and ru.status_code == 200 and uses == 2 and await nhosts() == na + 2,
+              (r.status_code, ru.status_code, uses))
+
         g3 = (await t.post("/api/enroll-tokens", json={})).json()
         n1 = await nhosts()
         two = await asyncio.gather(t.post("/api/enroll-tokens/%d/hosts" % g3["id"], json={}),

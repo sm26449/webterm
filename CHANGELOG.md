@@ -27,11 +27,14 @@ back.
   token as data, once. A control plane that installs the agent from its own release no longer
   has to run a script the gateway produced, put the enrollment token in a URL, or cut the agent
   token out of a shell script. It is the same host, alert and limits as one run of the install
-  URL; both now go through one function.
+  URL; both now go through one function, which counts the use and creates the host in one
+  transaction: a failure while the host is written no longer burns a use (it did on the
+  install URL, where only the unique-index refusal was compensated).
 - **Retired hosts can be read.** `GET /api/integration/hosts/retired` (scope `hosts`) lists the
   hosts with an external id that were deleted under the token's root, by a token or by a person,
   for two years. Retiring deletes the host and host ids are reused, so "that id answers 404"
-  never proved a retirement, and the `host.retired` webhook event is lost on a restart.
+  never proved a retirement, and the `host.retired` webhook event is lost on a restart. The
+  record is written in the same transaction as the delete, from the row that is deleted.
 
 ## [3.13.3] — 2026-12-28 · agent (66)
 

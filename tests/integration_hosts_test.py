@@ -314,6 +314,28 @@ async def main():
             twice = (await t.get("/api/integration/hosts/retired?external_id=k:host/1/1")).json()
             check("retired twice under one external id → two records, newest first",
                   [x["host_id"] for x in twice] == [z2, r1], repr(twice))
+        # the record and the delete are ONE transaction: a delete that fails leaves no proof of a
+        # retirement for a host that is still there; the delete that then works leaves exactly one
+        at = await mk2("atomic", "kolokat", "k:host/11/1")
+        await db.execute("CREATE TRIGGER t_no_delete BEFORE DELETE ON hosts WHEN OLD.id=%d "
+                         "BEGIN SELECT RAISE(ABORT, 'refused by the test'); END" % at)
+        try:
+            await _core.purge_host(at)
+            failed = False
+        except Exception:               # noqa: BLE001
+            failed = True
+        check("a delete that fails: the host is still there and NO retirement is recorded",
+              failed and (await host(at)) is not None and not await db.fetchone(
+                  "SELECT 1 FROM retired_hosts WHERE external_id='k:host/11/1'"),
+              repr((failed, await db.fetchall("SELECT * FROM retired_hosts WHERE external_id='k:host/11/1'"))))
+        async with bearer(tok) as t:
+            r = await t.get("/api/integration/hosts/retired?external_id=k:host/11/1")
+            check("…and the token reads nothing retired for it", r.json() == [], r.text)
+        await db.execute("DROP TRIGGER t_no_delete")
+        await _core.purge_host(at)
+        n = (await db.fetchone("SELECT COUNT(*) AS n FROM retired_hosts WHERE external_id='k:host/11/1'"))["n"]
+        check("the delete that works: the host is gone and exactly ONE record exists",
+              (await host(at)) is None and n == 1, n)
         # kept two years, then dropped at the next retirement
         await db.execute("INSERT INTO retired_hosts(host_id, external_id, folder, connection_type, retired, by)"
                          " VALUES(1, 'k:vechi', 'kolokat', 'agent', ?, 'person')", time.time() - 3 * 365 * 86400)
