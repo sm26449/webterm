@@ -345,6 +345,22 @@ Agents and people can use different names. `WEBTERM_PUBLIC_URL` is what browsers
 resolve to a private (VPN) address. The install script is downloaded from the public URL, so
 machines that only have the VPN must be able to resolve and reach that name too.
 
+## Enrolling without running the installer
+
+A control plane that ships the agent in its own release (a fixed version, under its own
+signature) does not need the install URL at all. After step 2 it calls
+`POST /api/enroll-tokens/<id>/hosts` with the automation token and receives the host's id and
+its agent token as data, once
+([AUTOMATION-TOKENS.md](AUTOMATION-TOKENS.md#enrolling-new-machines-scope-enroll)). It then writes
+`~/.webterm/agent.json` (`url`, `token`, `insecure`, mode 0600) for the agent's user on the
+machine and starts the agent. The enrollment token never leaves the control plane, the machine
+runs nothing the gateway produced, and the control plane knows the pair (its id, the EverShell
+host id) before the agent has connected.
+
+To **read** that a host is gone, ask `GET /api/integration/hosts/retired?external_id=<your id>`
+(scope `hosts`). A `404` on the host's old id proves nothing: it is the same answer as for a
+host outside the root, and the id is reused by a later host.
+
 ## Running the installer from automation
 
 Run the install URL with `--json` from cloud-init or Ansible:
@@ -399,12 +415,19 @@ its version:
 ```json
 {"version": "3.13.0", "db": "ok", "agents_online": 3, "agents_total": 4,
  "webhook": {"configured": true, "queue": 0},
- "token": {"expires_at": "2027-03-22T10:00:00Z", "days_left": 89}, "started_at": 1767000000.0}
+ "token": {"id": 12, "scopes": ["hosts"], "root": "kolokat", "created_at": "2026-12-22T10:00:00Z",
+           "expires_at": "2027-03-22T10:00:00Z", "days_left": 89}, "started_at": 1767000000.0}
 ```
 
-`token` describes only the token making the call: when it expires (RFC 3339, UTC) and how many
-whole days are left. Watch `days_left` and renew in time. Renewal is manual: create a new token
-in Settings → Access & automation and swap it in.
+`token` describes only the token making the call: its id, **every scope it holds**, its root
+folder exactly as stored, when it was created and when it expires (RFC 3339, UTC), and how many
+whole days are left. A person creates the token and hands it over, so check it here before using
+it: refuse one that has a scope you did not ask for (`remote`, or `enroll` and `hosts` on one
+token when you keep two) or another root. A 200 or a 403 on some route does not tell you that.
+Watch `days_left` and renew in time. Renewal is manual: create a new token in Settings → Access &
+automation and swap it in; then read that the old one is gone with
+`GET /api/integration/tokens/<old id>`
+([AUTOMATION-TOKENS.md](AUTOMATION-TOKENS.md#expiry-revocation-and-auditing)).
 
 `agents_online` and `agents_total` count the agent hosts under the token's root folder that the
 token's creator can see, the same set as `GET /api/integration/hosts`. A token without the

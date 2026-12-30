@@ -3,7 +3,7 @@
 API keys for scripts that have no browser and no passkey: a cron job that checks which hosts are
 offline, a CI step that runs one command on a host after a deploy, a monitoring probe that reads
 the gateway's status. A token is **not an account**: it opens a small, explicit whitelist of
-endpoints (four for `read`/`run`, seven more for the separate `enroll` and `hosts` integration
+endpoints (four for `read`/`run`, ten more for the separate `enroll` and `hosts` integration
 scopes) and nothing else, it always expires, and it can never reach a host marked
 *Require 2FA*.
 
@@ -63,8 +63,8 @@ carry no ambient cookie.
 |---|---|---|
 | `read` | `GET /api/status`, `GET /api/hosts`, `GET /api/sessions` | `/api/sessions` hides **every** session of a host marked *Require 2FA* when called with a token. |
 | `run` | `POST /api/hosts/{id}/run` | One command, one host, non-interactive. |
-| `enroll` | `POST /api/enroll-tokens`, `GET /api/enroll-tokens`, `DELETE /api/enroll-tokens/{id}`, `GET /api/integration/health` (no host counts) | Adds **new** machines only, under a root folder fixed on the token. Cannot be combined with `read`/`run` or a role. See [Enrolling new machines](#enrolling-new-machines-scope-enroll). |
-| `hosts` | `GET`/`PATCH`/`DELETE /api/integration/hosts…`, `GET /api/integration/health` | Keeps the hosts under the same root folder in step and retires them. May share a token with `enroll`, not with `read`/`run`. See [Keeping hosts in step](#keeping-hosts-in-step-scope-hosts). |
+| `enroll` | `POST /api/enroll-tokens`, `GET /api/enroll-tokens`, `DELETE /api/enroll-tokens/{id}`, `POST /api/enroll-tokens/{id}/hosts`, `GET /api/integration/health` (no host counts), `GET /api/integration/tokens/{id}` | Adds **new** machines only, under a root folder fixed on the token. Cannot be combined with `read`/`run` or a role. See [Enrolling new machines](#enrolling-new-machines-scope-enroll). |
+| `hosts` | `GET`/`PATCH`/`DELETE /api/integration/hosts…`, `GET /api/integration/hosts/retired`, `GET /api/integration/health`, `GET /api/integration/tokens/{id}` | Keeps the hosts under the same root folder in step and retires them. May share a token with `enroll`, not with `read`/`run`. See [Keeping hosts in step](#keeping-hosts-in-step-scope-hosts). |
 | `remote` | `POST /api/integration/hosts`, `PUT /api/integration/hosts/{id}/credential` | Creates SSH and telnet hosts (switches, PDUs, machines without an agent) under the same root folder and replaces their credentials, which it can never read back. May share a token with `enroll` and `hosts`, not with `read`/`run`. See [Creating SSH and telnet hosts](#creating-ssh-and-telnet-hosts-scope-remote). |
 
 A token used on a whitelisted endpoint without the matching scope gets
@@ -141,6 +141,31 @@ when its creator loses `hosts.create` or `hosts.enroll`. They are not listed und
 Settings → Access & automation (that list shows the group tokens people created); the audit log
 records each one issued and each machine enrolled.
 
+**Enrolling without the install script.** A control plane that installs the agent from its own
+release does not have to run a script the gateway produced, nor put the enrollment token in a
+URL. `POST /api/enroll-tokens/{id}/hosts`, with the automation token in the header, spends one
+use of an enrollment token **this automation token issued** and answers with data:
+
+```json
+{"host_id": 42, "name": null, "folder": "kolokat/project-x/nodes", "external_id": "kolokat:node/17",
+ "require_2fa": false, "agent_token": "…", "agent_url": "wss://webterm.example/agent/ws",
+ "insecure": false}
+```
+
+It is the same enrollment as one run of the install URL: one host with its own permanent agent
+token, the same folder, *Require 2FA* flag, limits, audit entry and *host enrolled* alert. The
+body may carry `external_id` and `host_name` when the enrollment token does not fix them. The
+agent token is returned **once**; write it, with `agent_url` and `insecure`, into the agent's
+`~/.webterm/agent.json` (`url`, `token`, `insecure`; mode 0600) on the machine. The enrollment
+token itself never has to leave the control plane.
+
+| Status | Code | When |
+|---|---|---|
+| 404 | `enrollgroup.missing` | No such enrollment token, or one that another automation token (or a person) issued. |
+| 409 | `enroll.tokenSpent` | It was revoked, has expired or has no use left. No host is created. |
+| 409 | `host.externalIdTaken` | A host with this `external_id` exists. No use is spent. |
+| 400 | `host.badExternalId`, `integration.badName` | Invalid input. No use is spent. |
+
 **If this token is stolen:** the thief can register machines *they* control under the root
 folder, at most 500 an hour, and each one raises an alert. They can also learn whether a given
 `external_id` is already in use (the 409 above) and register an id before the real machine does,
@@ -164,6 +189,7 @@ letter case included). A host anywhere else, and a crown-jewel host even inside 
 | `GET /api/integration/hosts` | The hosts under the root: `id`, `name`, `note`, `folder`, `tags`, `external_id`, `external_url`, `require_2fa`, `online`, `last_heartbeat`, `hostname`, `agent_version`. `?external_id=<id>` returns the match or `[]`. |
 | `GET /api/integration/hosts/{id}` | One host. |
 | `PATCH /api/integration/hosts/{id}` | Any of `name` (1–120), `note`, `folder` (a subfolder **under the root**, `""` = the root itself; same rules as for enrollment), `tags` (comma-separated), `external_id`, `external_url` (`""` clears either), `require_2fa` (`true` only). Only the fields you send are written. Answers the host plus `changed`. |
+| `GET /api/integration/hosts/retired` | The hosts with an `external_id` that were deleted while under the root, newest first: `external_id`, `host_id` (the id it had), `folder` (at deletion), `retired_at` (Unix seconds), `by` (`token` or `person`). `?external_id=<id>` returns the matches or `[]`. Kept two years. This is how a retirement is **read**: a deleted host's id answers 404 like any id outside the root, and the id is reused by a later host. A host a person deleted in the browser (a *Require 2FA* one, for example) is here too. |
 | `DELETE /api/integration/hosts/{id}` | Retires the host: the agent is disconnected and the host is deleted with everything that refers to it; its agent token and client certificate no longer match any host. The audit log is kept. `?dry_run=true` answers `would_retire`, `live_sessions`, `jump_targets`, `online` and changes nothing. Idempotent: a host that does not exist (or is outside the token's reach, which looks the same) answers `{"retired": false}`. |
 
 What it refuses, on purpose:
@@ -395,6 +421,14 @@ everything else depends on the browser session. In particular a token cannot:
   that uses it. Nothing renews or rotates a token by itself.
 - **Revoke** (the *revoke* link on the row, after a confirm dialog) deletes the token. It is
   checked on every request, so the next call fails.
+- **Reading a revocation.** For a token with an integration scope the gateway keeps, after it is
+  gone, its id, its root folder and when it stopped existing (never its hash, name or creator).
+  Another token with the **same root folder** reads that with
+  `GET /api/integration/tokens/{id}`: `{"id", "state": "active" | "expired" | "revoked",
+  "expires_at", "revoked_at"}`. `revoked` covers every way a token stops existing: revoked by a
+  person, its creator's account deleted, a restore. A token with another root, a token without
+  one and an id never issued all answer the same `404 token.missing`. A token learns its own id
+  from `GET /api/integration/health` (`token.id`).
 - **Deleting an account** also deletes every token that account created, and the server log
   records how many.
 - **last_used** — the list shows *last used* (or *never used*). It is updated at most once a

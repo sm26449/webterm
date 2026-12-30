@@ -185,6 +185,7 @@ const en: Lang = {
     'err.enroll.externalIdSingleUse': "An external ID on the enrollment token needs max_uses=1; for several machines pass ?external_id= on each install URL.",
     'err.enroll.notAllowed': "This token can no longer act: it has no root folder, or its creator lost the permission behind it.",
     'err.enroll.rateLimited': "This automation token reached its hourly limit ({tokens} enrollment tokens or {hosts} machines in an hour).",
+    'err.enroll.tokenSpent': "This enrollment token was revoked, has expired or has no use left.",
     'err.enroll.tokenOnly': "This route is for automation tokens with the enroll, hosts or remote scope. In the browser use the normal host actions.",
     'err.token.enrollNeedsAll': "A token with the enroll, hosts or remote scope cannot be limited to a folder, tag or host; its root folder is the limit.",
     'err.token.enrollRootRequired': "The enroll, hosts and remote scopes need a root folder: letters, digits, . _ - and spaces, parts separated by /, at most 60 characters.",

@@ -229,6 +229,32 @@ CREATE TABLE IF NOT EXISTS enroll_groups (
     revoked INTEGER NOT NULL DEFAULT 0
 );
 
+-- Integration tokens (a root folder on them) that no longer exist: revoked, their creator
+-- deleted, or dropped by a restore. Written by the trigger `note_gone_integration_tokens`, so
+-- every delete lands here. Lets a control plane READ that the token it replaced is gone
+-- (`GET /api/integration/tokens/{id}`) instead of keeping the old secret to try it. No hash, no
+-- name, no creator. `api_tokens.id` is AUTOINCREMENT, so an id here never names another token.
+CREATE TABLE IF NOT EXISTS gone_tokens (
+    token_id INTEGER PRIMARY KEY,
+    enroll_root TEXT NOT NULL,
+    expires REAL NOT NULL,
+    gone REAL NOT NULL
+);
+-- Hosts with an external id that were deleted (`core.purge_host`), by a token or by a person.
+-- `hosts.id` is REUSED after a delete, so "that id answers 404" proves nothing to a control
+-- plane; this row does: `GET /api/integration/hosts/retired`. Key: `external_id`. The folder
+-- and the connection type are the ones at deletion; they decide which token may read the row.
+CREATE TABLE IF NOT EXISTS retired_hosts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    host_id INTEGER NOT NULL,
+    external_id TEXT NOT NULL,
+    folder TEXT NOT NULL DEFAULT '',
+    connection_type TEXT NOT NULL DEFAULT 'agent',
+    retired REAL NOT NULL,
+    by TEXT NOT NULL DEFAULT 'person'         -- token | person
+);
+CREATE INDEX IF NOT EXISTS idx_retired_hosts_ext ON retired_hosts(external_id, retired);
+
 -- Lansatoare de conexiuni DB: o conexiune salvată → o sesiune care rulează CLI-ul potrivit
 -- (psql/mysql/mongosh/clickhouse-client/redis-cli) pe HOSTUL agentului, cu ţinta pre-completată.
 -- Lansator, nu client. `cred_policy`='ask' (implicit, clientul cere parola — zero secrete stocate)
@@ -975,6 +1001,12 @@ POST_MIGRATION_DDL = (
     "CREATE TRIGGER IF NOT EXISTS revoke_local_api_tokens AFTER UPDATE OF local_password ON users "
     "WHEN OLD.local_password=1 AND NEW.local_password=0 BEGIN "
     "DELETE FROM api_tokens WHERE created_by_id=NEW.id; END",
+    # every way an integration token stops existing (revoke, account deletion, the trigger above)
+    # leaves its id, root and expiry behind; see the table `gone_tokens`
+    "CREATE TRIGGER IF NOT EXISTS note_gone_integration_tokens AFTER DELETE ON api_tokens "
+    "WHEN COALESCE(OLD.enroll_root, '')<>'' BEGIN "
+    "INSERT OR REPLACE INTO gone_tokens(token_id, enroll_root, expires, gone) "
+    "VALUES(OLD.id, OLD.enroll_root, OLD.expires, CAST(strftime('%s','now') AS REAL)); END",
     "CREATE INDEX IF NOT EXISTS idx_audit_actor_denied ON audit_log(actor_id,ts) WHERE status BETWEEN 400 AND 499",
     "CREATE INDEX IF NOT EXISTS idx_sessions_share ON sessions(share_token) "
     "WHERE share_token IS NOT NULL",

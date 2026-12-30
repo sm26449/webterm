@@ -2349,6 +2349,55 @@ async def revoke_enroll_token(gid: int, request: Request,
     return {"ok": True}
 
 
+class EnrollHostIn(BaseModel):
+    external_id: str = ""         # only when the enrollment token does not fix one
+    host_name: str = ""           # idem ("" = the machine's hostname, when the agent connects)
+
+
+@router.post("/api/enroll-tokens/{gid}/hosts")
+async def enroll_host_with_token(gid: int, body: EnrollHostIn, request: Request,
+                                 user=Depends(authz.perm('hosts.enroll', tokens='enroll'))):
+    """Spend one use of an enrollment token this automation token issued, and answer with DATA:
+    the new host's id and its agent token, once. The same host, alert and limits as one run of
+    the install script (`/install/group/<token>`), for a control plane that installs the agent
+    from its own release and must not run a script the gateway produced, nor carry the
+    enrollment token in a URL. The enrollment token is named by its id and never leaves the
+    control plane; the machine receives only its own agent token (`~/.webterm/agent.json`)."""
+    tok = await hostmodel.integration_token(request, user, "enroll")
+    now = time.time()
+    probe = await db.fetchone("SELECT * FROM enroll_groups WHERE id=? AND api_token_id=?", gid, tok["id"])
+    if not probe:
+        # another token's, or none: the same answer (as for DELETE)
+        raise ApiError(404, "enrollgroup.missing", "no such enrollment token")
+    if probe["revoked"] or probe["expires"] <= now or (
+            probe["max_uses"] and probe["uses"] >= probe["max_uses"]):
+        raise ApiError(409, "enroll.tokenSpent",
+                       "this enrollment token was revoked, has expired or has no use left")
+    # as on the install URL: fixed on the token, or given per machine; checked BEFORE a use is spent
+    ext = probe["external_id"] or hostmodel.norm_external_id(body.external_id)
+    if ext and await db.fetchone("SELECT 1 FROM hosts WHERE external_id=?", ext):
+        raise ApiError(409, "host.externalIdTaken",
+                       "a host with this external_id is already enrolled; retire it first")
+    host_name = probe["host_name"] or hostmodel.norm_host_name(body.host_name)
+    # one serialized write checks and counts the use: two calls cannot both pass max_uses=1
+    grp = await db.execute_returning(
+        "UPDATE enroll_groups SET uses = uses + 1 "
+        "WHERE id=? AND api_token_id=? AND revoked=0 AND expires>? AND (max_uses=0 OR uses<max_uses) "
+        "RETURNING *", gid, tok["id"], now)
+    if not grp:
+        raise ApiError(409, "enroll.tokenSpent",
+                       "this enrollment token was revoked, has expired or has no use left")
+    host_id, agent_token = await _enrol_group_host(grp, ext, host_name, request)
+    audit.detail(request, "host #%d enrolled by integration (enrollment token '%s'%s)" % (
+        host_id, grp["name"], ", external_id " + ext if ext else ""))
+    # the agent token is returned ONCE; only its hash (and the encrypted copy the re-enrol
+    # route uses) stays here
+    return {"host_id": host_id, "name": host_name or None, "folder": grp["folder"] or "",
+            "external_id": ext or None, "require_2fa": bool(grp["require_2fa"]),
+            "agent_token": agent_token, "agent_url": config.ws_public_url() + "/agent/ws",
+            "insecure": bool(config.AGENT_INSECURE)}
+
+
 # ── [totp] TOTP setup / activate / disable / recovery codes ───────────────────────────────────────
 
 async def _confirm_totp_enrollment(user, request: Request, body: TotpSetup):
@@ -5841,6 +5890,18 @@ async def group_install_script(group_token: str, request: Request):
         "RETURNING *", th, time.time())
     if not grp:
         raise _as_unknown_path()
+    host_id, token = await _enrol_group_host(grp, ext, host_name, request)
+    await audit.record(time.time(), "group:" + grp["name"], security.client_ip(request), "POST",
+                       "/install/group", 200, "host #%d auto-enrolled (group '%s')" % (host_id, grp["name"]))
+    return _install_script_for(token)
+
+
+async def _enrol_group_host(grp, ext, host_name, request: Request):
+    """One use of a group token, already counted by the caller, becomes one host with its OWN
+    permanent agent token → (host id, that token). Shared by the install script
+    (`/install/group/<token>`) and the integration route that answers with data
+    (`POST /api/enroll-tokens/{gid}/hosts`), so both create exactly the same host, raise the same
+    alert and lose the same race. The audit entry is the caller's: the two are different requests."""
     # host nou cu token PROPRIU; numele e placeholder până raportează agentul hostname-ul (name_auto)
     token = security.new_token()
     try:
@@ -5861,10 +5922,8 @@ async def group_install_script(group_token: str, request: Request):
                            "folder": grp["folder"] or ""})
     log.info("host #%d auto-enrolled via group token '%s' from %s",
              host_id, grp["name"], security.client_ip(request))
-    await audit.record(time.time(), "group:" + grp["name"], security.client_ip(request), "POST",
-                       "/install/group", 200, "host #%d auto-enrolled (group '%s')" % (host_id, grp["name"]))
     email_alerts.notify_host_enrolled(grp["name"], security.client_ip(request), host_id=host_id)
-    return _install_script_for(token)
+    return host_id, token
 
 
 # ── [agent] Agent-facing HTTP: uninstall marker, portable Python, ptyd.py, shell integration ──────

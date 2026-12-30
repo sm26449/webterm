@@ -1083,6 +1083,41 @@ async def integration_list_hosts(request: Request, external_id: Optional[str] = 
             await _integration_rows(tok["enroll_root"], vis, external_id, _remote_reach(request, tok))]
 
 
+# Declared BEFORE `/api/integration/hosts/{host_id}`: the path is matched in order, and "retired"
+# is not a host id.
+RETIRED_LIST_MAX = 500
+
+
+@router.get("/api/integration/hosts/retired")
+async def integration_retired_hosts(request: Request, external_id: Optional[str] = None,
+                                    user=Depends(authz.perm('hosts.sync', tokens='hosts'))):
+    """The hosts with an external id that were deleted while under the token's root, newest
+    first: by this token, by another one or by a person in the browser (a *Require 2FA* host is
+    only ever retired by a person). A deleted host leaves nothing else to read: its id answers 404
+    like any id outside the root, and the id is REUSED by a later host. So a control plane asks
+    here, by its own id. The folder and the connection type are those the host had when it was
+    deleted; an SSH or telnet host shows only to a token that also has `remote`, as in the list
+    of live hosts. Who deleted it is not said, only whether it was a token or a person."""
+    tok = await hostmodel.integration_token(request, user, "hosts")
+    root, remote = tok["enroll_root"], _remote_reach(request, tok)
+    sql, args = "SELECT * FROM retired_hosts", []
+    if external_id is not None:
+        sql += " WHERE external_id=?"
+        args.append(external_id.strip())
+    rows = await db.fetchall(sql + " ORDER BY retired DESC, id DESC", *args)
+    out = []
+    for r in rows:
+        kind_ok = conntypes.of(r["connection_type"]) == conntypes.AGENT or (
+            remote and conntypes.of(r["connection_type"]) in conntypes.NETWORK)
+        if not kind_ok or not authz.folder_in_subtree(r["folder"] or "", root):
+            continue
+        out.append({"external_id": r["external_id"], "host_id": r["host_id"],
+                    "folder": r["folder"] or "", "retired_at": r["retired"], "by": r["by"]})
+        if len(out) >= RETIRED_LIST_MAX:
+            break
+    return out
+
+
 @router.get("/api/integration/hosts/{host_id}")
 async def integration_get_host(host_id: int, request: Request,
                                user=Depends(authz.perm('hosts.sync', tokens='hosts'))):
@@ -1232,7 +1267,7 @@ async def integration_retire_host(host_id: int, request: Request, dry_run: bool 
             await conn.disconnect()
         except Exception:
             pass
-    await _purge_host_rows(host_id)
+    await _purge_host_rows(host_id, by="token")
     audit.detail(request, "host #%d '%s' retired by integration%s" % (
         host_id, (row["name"] or "")[:80],
         " (external_id %s)" % row["external_id"] if row["external_id"] else ""))
@@ -1271,13 +1306,51 @@ async def integration_health(request: Request,
     # manuală). Doar tokenul care întreabă, nu altele: nimic despre tokenurile altcuiva.
     exp = tok.get("expires") or None
     days_left = max(0, int((exp - time.time()) // 86400)) if exp else None
-    expires_at = (datetime.fromtimestamp(exp, tz=timezone.utc).isoformat(timespec="seconds")
-                  .replace("+00:00", "Z")) if exp else None
+    # Also what this token IS: its id, its exact scopes and its root folder, as stored. A control
+    # plane that was handed a token by a person checks here that it is the narrow one it asked
+    # for (one scope, its own root) before it uses it: a 200 or a 403 on some route does not say
+    # what else the token can do. Only the asking token; never its value, hash, name or creator.
     return {"version": config.GATEWAY_VERSION, "db": "ok",
             "agents_online": online, "agents_total": total,
             "webhook": {"configured": inthook.enabled(), "queue": inthook.queue_len()},
-            "token": {"expires_at": expires_at, "days_left": days_left},
+            "token": {"id": tok["id"], "scopes": sorted(scopes), "root": tok["enroll_root"],
+                      "created_at": _iso_utc(tok.get("created") or None),
+                      "expires_at": _iso_utc(exp), "days_left": days_left},
             "started_at": config.STARTED_AT}
+
+
+def _iso_utc(ts) -> Optional[str]:
+    if not ts:
+        return None
+    return (datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(timespec="seconds")
+            .replace("+00:00", "Z"))
+
+
+@router.get("/api/integration/tokens/{token_id}")
+async def integration_token_state(token_id: int, request: Request,
+                                  user=Depends(authz.perm(('hosts.sync', 'hosts.enroll'),
+                                                          tokens=('hosts', 'enroll')))):
+    """Whether an automation token WITH THE SAME ROOT FOLDER as the asking one still works:
+    `active`, `expired` or `revoked`. After a rotation the control plane reads here that the
+    token it replaced is gone, by the id it learned from the health probe, without keeping the old
+    value to try it. `revoked` covers every way a token stops existing (revoked by a person, its
+    creator deleted, a restore). A token with another root, or an id never issued, is the same
+    404: nothing is said about tokens outside the root."""
+    tok_row = await db.fetchone("SELECT scopes FROM api_tokens WHERE id=?",
+                                user.get("token_id") if isinstance(user, dict) else None)
+    scopes = security.token_scopes(dict(tok_row)) if tok_row else set()
+    tok = await hostmodel.integration_token(request, user, "hosts" if "hosts" in scopes else "enroll")
+    root = tok["enroll_root"]
+    row = await db.fetchone("SELECT id, expires, enroll_root FROM api_tokens WHERE id=?", token_id)
+    if row is not None and (row["enroll_root"] or "") == root:
+        state = "expired" if row["expires"] < time.time() else "active"
+        return {"id": row["id"], "state": state, "expires_at": _iso_utc(row["expires"]),
+                "revoked_at": None}
+    gone = await db.fetchone("SELECT * FROM gone_tokens WHERE token_id=?", token_id)
+    if gone is not None and gone["enroll_root"] == root:
+        return {"id": gone["token_id"], "state": "revoked",
+                "expires_at": _iso_utc(gone["expires"]), "revoked_at": _iso_utc(gone["gone"])}
+    raise ApiError(404, "token.missing", "no such token")
 
 
 # ── [hosts] Integration: SSH / telnet hosts created by a token (scope `remote`) ──────────────────
@@ -1608,10 +1681,11 @@ async def delete_host(host_id: int, user=Depends(authz.perm("host.admin", host="
     return {"ok": True}
 
 
-async def _purge_host_rows(host_id: int) -> None:
-    """`core.purge_host` tradus în răspuns HTTP: copiii jump persistenţi → 409 cu cod stabil."""
+async def _purge_host_rows(host_id: int, by: str = "person") -> None:
+    """`core.purge_host` tradus în răspuns HTTP: copiii jump persistenţi → 409 cu cod stabil.
+    `by` ("token" from the integration route, else "person") goes into the retired-hosts record."""
     try:
-        await core.purge_host(host_id)
+        await core.purge_host(host_id, by=by)
     except core.HostHasDependents as e:
         raise ApiError(409, "host.hasJumpChildren",
                        "saved jump targets are routed through this host (ids %s); re-route or "

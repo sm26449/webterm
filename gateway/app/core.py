@@ -4284,7 +4284,10 @@ class HostHasDependents(Exception):
 _PURGE_MAX_DEPTH = 8    # adâncimea de cuibărire efemeră tolerată (în practică 1)
 
 
-async def purge_host(host_id: int, *, _depth: int = 0) -> None:
+RETIRED_KEEP = 730 * 86400      # the record of a retired host is kept two years
+
+
+async def purge_host(host_id: int, *, by: str = "person", _depth: int = 0) -> None:
     """Şterge un host şi TOT ce îl referenţiază — singura cale de ştergere (delete, uninstall,
     reaper-ul efemer trec toate pe aici).
 
@@ -4309,7 +4312,7 @@ async def purge_host(host_id: int, *, _depth: int = 0) -> None:
         raise HostHasDependents(host_id, persistent)
     gone = await db.fetchone("SELECT id, name, folder, external_id FROM hosts WHERE id=?", host_id)
     for c in children:
-        await purge_host(c["id"], _depth=_depth + 1)
+        await purge_host(c["id"], by=by, _depth=_depth + 1)
 
     # sesiuni: hub-urile rămase (nu ar trebui să fie — doar closed/lost) se demontează, iar
     # transcripturile se ARHIVEAZĂ ca pe calea normală de ştergere (delete_session), nu se lasă
@@ -4378,6 +4381,18 @@ async def purge_host(host_id: int, *, _depth: int = 0) -> None:
                          str(host_id))
         await db.execute("UPDATE audit_log SET host_id=? WHERE host_id=?", -host_id, host_id)
         security.clear_stepup_for_host(host_id)
+        # The record a control plane reads afterwards (`GET /api/integration/hosts/retired`),
+        # written with the delete: the id is reused, so its absence proves nothing. Only hosts
+        # that have an external id; `by` says whether a token or a person did it, never who.
+        left = await db.fetchone("SELECT external_id, folder, connection_type FROM hosts WHERE id=?",
+                                 host_id)
+        if left is not None and left["external_id"]:
+            now = time.time()
+            await db.execute("DELETE FROM retired_hosts WHERE retired<?", now - RETIRED_KEEP)
+            await db.execute(
+                "INSERT INTO retired_hosts(host_id, external_id, folder, connection_type, retired, by)"
+                " VALUES(?,?,?,?,?,?)", host_id, left["external_id"], left["folder"] or "",
+                conntypes.of(left), now, "token" if by == "token" else "person")
         await db.execute("DELETE FROM hosts WHERE id=?", host_id)
         authz.bump_epoch()
 

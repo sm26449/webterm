@@ -187,12 +187,20 @@ def main():
                     # scurte, sub folderul-rădăcină al tokenului; nimic despre hosturi existente
                     ("POST", "/api/enroll-tokens"), ("GET", "/api/enroll-tokens"),
                     ("DELETE", "/api/enroll-tokens/{gid}"),
+                    # …and spends one: the new host's id and agent token as data, for a control
+                    # plane that installs the agent itself (no install script, no token in a URL)
+                    ("POST", "/api/enroll-tokens/{gid}/hosts"),
                     # scope-ul `hosts`: ţine în pas şi retrage hosturile de sub rădăcina tokenului
                     ("GET", "/api/integration/hosts"), ("GET", "/api/integration/hosts/{host_id}"),
                     ("PATCH", "/api/integration/hosts/{host_id}"),
                     ("DELETE", "/api/integration/hosts/{host_id}"),
                     # 3.13: sonda de sănătate a orchestratorului (scope `hosts` sau `enroll`)
                     ("GET", "/api/integration/health"),
+                    # what is gone, read instead of inferred from a 404: the hosts retired under
+                    # the root (scope `hosts`), and whether another token of the same root still
+                    # works (scope `hosts` or `enroll`)
+                    ("GET", "/api/integration/hosts/retired"),
+                    ("GET", "/api/integration/tokens/{token_id}"),
                     # scope-ul `remote` (3.13): creează hosturi SSH/telnet sub rădăcină, cu cheia de
                     # host pinată, şi le înlocuieşte credenţialul (write-only)
                     ("POST", "/api/integration/hosts"),

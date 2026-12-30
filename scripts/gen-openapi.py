@@ -22,7 +22,8 @@ os.environ.setdefault("WEBTERM_DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("WEBTERM_PUBLIC_URL", "https://webterm.example")
 sys.path.insert(0, os.path.join(ROOT, "gateway"))
 
-PATHS = ("/api/enroll-tokens", "/api/enroll-tokens/{gid}", "/api/integration/hosts",
+PATHS = ("/api/enroll-tokens", "/api/enroll-tokens/{gid}", "/api/enroll-tokens/{gid}/hosts",
+         "/api/integration/hosts", "/api/integration/hosts/retired", "/api/integration/tokens/{token_id}",
          "/api/integration/hosts/{host_id}", "/api/integration/hosts/{host_id}/credential",
          "/install/group/{group_token}", "/healthz",
          "/api/launch", "/api/integration/health")
@@ -205,6 +206,19 @@ OPS = {
     ("delete", "/api/enroll-tokens/{gid}"): (
         "Revoke an enrollment token (idempotent)", "enroll",
         {"type": "object", "properties": {"ok": {"type": "boolean"}}}, {"404": "`enrollgroup.missing`"}),
+    ("post", "/api/enroll-tokens/{gid}/hosts"): (
+        "Spend one use of an enrollment token and receive the new host's id and agent token "
+        "(once); for a control plane that installs the agent itself", "enroll",
+        {"$ref": "#/components/schemas/EnrolledHost"},
+        {"400": "`host.badExternalId`, `integration.badName`", "404": "`enrollgroup.missing`",
+         "409": "`host.externalIdTaken` (no use is spent), `enroll.tokenSpent`"}),
+    ("get", "/api/integration/hosts/retired"): (
+        "List the hosts with an external id that were deleted while under the token's root, "
+        "newest first (`?external_id=` filters)", "hosts",
+        {"type": "array", "items": {"$ref": "#/components/schemas/RetiredHost"}}, {}),
+    ("get", "/api/integration/tokens/{token_id}"): (
+        "Whether another automation token with the same root folder still works", "hosts` or `enroll",
+        {"$ref": "#/components/schemas/TokenState"}, {"404": "`token.missing`"}),
     ("get", "/api/integration/hosts"): (
         "List the hosts under the token's root folder (agent hosts; SSH/telnet too when the token "
         "also has `remote`)", "hosts",
@@ -278,11 +292,38 @@ HEALTH = {"type": "object", "required": ["version", "db", "webhook", "token", "s
         "queue": {"type": "integer", "description": "Events waiting for delivery (in memory)."}}},
     "token": {"type": "object", "description": "The calling token only; renewal is manual (Settings).",
               "properties": {
+                  "id": {"type": "integer", "description": "The token's id; ids are never reused."},
+                  "scopes": {"type": "array", "items": {"type": "string"},
+                             "description": "Every scope the token holds, sorted."},
+                  "root": {"type": "string", "description": "The root folder fixed on the token, as stored."},
+                  "created_at": {"type": ["string", "null"], "format": "date-time"},
                   "expires_at": {"type": ["string", "null"], "format": "date-time",
                                  "description": "RFC 3339 UTC, or null if the token has no expiry."},
                   "days_left": {"type": ["integer", "null"],
                                 "description": "Whole days until expiry (0 on the last day), or null."}}},
     "started_at": {"type": "number", "description": "Unix seconds when the gateway process started."}}}
+
+ENROLLED = {"type": "object", "properties": {
+    "host_id": {"type": "integer"}, "name": {"type": ["string", "null"],
+                                             "description": "null: the machine's hostname, once the agent connects."},
+    "folder": {"type": "string"}, "external_id": {"type": ["string", "null"]},
+    "require_2fa": {"type": "boolean"},
+    "agent_token": {"type": "string", "description": "The host's permanent agent token. Returned once."},
+    "agent_url": {"type": "string", "description": "The `url` of the agent's `agent.json`."},
+    "insecure": {"type": "boolean", "description": "The `insecure` of the agent's `agent.json`."}}}
+
+RETIRED_HOST = {"type": "object", "properties": {
+    "external_id": {"type": "string"},
+    "host_id": {"type": "integer", "description": "The id it had. Ids are reused by later hosts."},
+    "folder": {"type": "string", "description": "Its folder when it was deleted."},
+    "retired_at": {"type": "number", "description": "Unix seconds."},
+    "by": {"type": "string", "enum": ["token", "person"]}}}
+
+TOKEN_STATE = {"type": "object", "properties": {
+    "id": {"type": "integer"}, "state": {"type": "string", "enum": ["active", "expired", "revoked"]},
+    "expires_at": {"type": ["string", "null"], "format": "date-time"},
+    "revoked_at": {"type": ["string", "null"], "format": "date-time",
+                   "description": "When the token stopped existing (revoked, its creator deleted, a restore)."}}}
 
 
 def build() -> dict:
@@ -313,7 +354,8 @@ def build() -> dict:
         "Error": ERROR, "Host": HOST, "EnrollToken": ENROLL_ROW, "EnrollTokenIssued": ENROLL_NEW,
         "RetireResult": RETIRE, "HostEvent": EVENT, "AgentUpdateFailedEvent": UPDATE_FAILED_EVENT,
         "SecurityEvent": SECURITY_EVENT, "TokenExpiringEvent": TOKEN_EXPIRING_EVENT,
-        "LaunchAssertion": LAUNCH_ASSERTION, "LaunchResult": LAUNCH_RESULT, "IntegrationHealth": HEALTH})
+        "LaunchAssertion": LAUNCH_ASSERTION, "LaunchResult": LAUNCH_RESULT, "IntegrationHealth": HEALTH,
+        "EnrolledHost": ENROLLED, "RetiredHost": RETIRED_HOST, "TokenState": TOKEN_STATE})
     comp["securitySchemes"] = {"automationToken": {
         "type": "http", "scheme": "bearer",
         "description": "An automation token (`wt_…`) created in Settings → Access & automation "

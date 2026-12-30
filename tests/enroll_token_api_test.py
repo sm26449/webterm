@@ -290,6 +290,107 @@ async def main():
         authz.bump_epoch()
         check("dreptul revenit → înrolează din nou", (await anon.get(u)).status_code == 200)
 
+    # ── the same enrolment answered with DATA: no script to run, no token in a URL ─────────────
+    # For a control plane that installs the agent from its own release. What must stay true: it is
+    # exactly one use of an enrollment token THIS automation token issued; the host is the one
+    # the install script would have made; the agent token is returned once and stored hashed.
+    async def nhosts():
+        return (await db.fetchone("SELECT COUNT(*) AS n FROM hosts"))["n"]
+    async with bearer(etok) as t:
+        g1 = (await t.post("/api/enroll-tokens", json={
+            "external_id": "kolokat:node/41", "folder": "date", "require_2fa": True,
+            "host_name": "nod-date"})).json()
+        n0 = await nhosts()
+        r = await t.post("/api/enroll-tokens/%d/hosts" % g1["id"], json={})
+        j = r.json()
+        check("data enrolment → 200 with the documented shape", r.status_code == 200 and set(j) == {
+            "host_id", "name", "folder", "external_id", "require_2fa", "agent_token", "agent_url",
+            "insecure"}, r.text)
+        row = await db.fetchone("SELECT * FROM hosts WHERE id=?", j.get("host_id"))
+        check("…one host, as the enrollment token says (folder under the root, 2FA, id, name)",
+              await nhosts() == n0 + 1 and row is not None and row["folder"] == "kolokat/date"
+              and row["require_2fa"] == 1 and row["external_id"] == "kolokat:node/41"
+              and row["name"] == "nod-date" and (row["connection_type"] or "agent") == "agent", repr(j))
+        check("…the agent token is this host's, stored as a hash",
+              row is not None and row["token_hash"] == security.sha256_hex(j.get("agent_token") or "")
+              and j.get("agent_token") != g1["token"], "token mismatch")
+        check("…the enrollment token is not echoed, and the agent's address is the gateway's",
+              g1["token"] not in r.text and j.get("agent_url") == "ws://localhost:8000/agent/ws"
+              and j.get("insecure") is False, r.text[:200])
+        check("…and the answer that carries a credential is not to be stored (Cache-Control: no-store)",
+              r.headers.get("cache-control") == "no-store", repr(r.headers.get("cache-control")))
+        r = await t.post("/api/enroll-tokens/%d/hosts" % g1["id"], json={})
+        check("a spent enrollment token → 409 enroll.tokenSpent, no host", r.status_code == 409
+              and r.json().get("code") == "enroll.tokenSpent" and await nhosts() == n0 + 1, r.text)
+        check("…and its install URL is dead too (one use, whichever way it was spent)",
+              (await anon.get("/install/group/%s.sh" % g1["token"])).status_code == 404)
+
+        g2 = (await t.post("/api/enroll-tokens", json={"max_uses": 2})).json()
+        r = await t.post("/api/enroll-tokens/%d/hosts" % g2["id"],
+                         json={"external_id": "kolokat:node/42", "host_name": "n42"})
+        check("several machines: the id and the name come with each call", r.status_code == 200
+              and r.json().get("external_id") == "kolokat:node/42" and r.json().get("name") == "n42", r.text)
+        r = await t.post("/api/enroll-tokens/%d/hosts" % g2["id"], json={"external_id": "kolokat:node/42"})
+        uses = (await db.fetchone("SELECT uses FROM enroll_groups WHERE id=?", g2["id"]))["uses"]
+        check("an external_id already taken → 409, and no use is spent", r.status_code == 409
+              and r.json().get("code") == "host.externalIdTaken" and uses == 1, r.text)
+        r = await t.post("/api/enroll-tokens/%d/hosts" % g2["id"], json={"external_id": "srv 1"})
+        check("a bad external_id → 400, and no use is spent", r.status_code == 400
+              and r.json().get("code") == "host.badExternalId" and (await db.fetchone(
+                  "SELECT uses FROM enroll_groups WHERE id=?", g2["id"]))["uses"] == 1, r.text)
+        r = await t.post("/api/enroll-tokens/%d/hosts" % g2["id"], json={})
+        check("without an id or a name: a host named when its agent connects", r.status_code == 200
+              and r.json().get("external_id") is None and r.json().get("name") is None, r.text)
+        r = await t.post("/api/enroll-tokens/%d/hosts" % g2["id"], json={})
+        check("the third call on two uses → 409 enroll.tokenSpent", r.status_code == 409
+              and r.json().get("code") == "enroll.tokenSpent", r.text)
+
+        g3 = (await t.post("/api/enroll-tokens", json={})).json()
+        n1 = await nhosts()
+        two = await asyncio.gather(t.post("/api/enroll-tokens/%d/hosts" % g3["id"], json={}),
+                                   t.post("/api/enroll-tokens/%d/hosts" % g3["id"], json={}))
+        check("two calls at once on one use: one host, one refusal",
+              sorted(x.status_code for x in two) == [200, 409] and await nhosts() == n1 + 1,
+              repr([x.text[:80] for x in two]))
+
+        g4 = (await t.post("/api/enroll-tokens", json={})).json()
+        await t.delete("/api/enroll-tokens/%d" % g4["id"])
+        r = await t.post("/api/enroll-tokens/%d/hosts" % g4["id"], json={})
+        check("a revoked enrollment token → 409 enroll.tokenSpent", r.status_code == 409
+              and r.json().get("code") == "enroll.tokenSpent", r.text)
+        g5 = (await t.post("/api/enroll-tokens", json={})).json()
+        await db.execute("UPDATE enroll_groups SET expires=? WHERE id=?", time.time() - 1, g5["id"])
+        r = await t.post("/api/enroll-tokens/%d/hosts" % g5["id"], json={})
+        check("an expired enrollment token → 409 enroll.tokenSpent", r.status_code == 409
+              and r.json().get("code") == "enroll.tokenSpent", r.text)
+        ui = await db.fetchone("SELECT id FROM enroll_groups WHERE api_token_id IS NULL")
+        r = await t.post("/api/enroll-tokens/%d/hosts" % ui["id"], json={})
+        r9 = await t.post("/api/enroll-tokens/999999/hosts", json={})
+        check("a group token a person made, or no token at all: the same 404, no host",
+              r.status_code == r9.status_code == 404 and r.json() == r9.json()
+              and r.json().get("code") == "enrollgroup.missing", (r.text, r9.text))
+        g6 = (await t.post("/api/enroll-tokens", json={})).json()
+    async with bearer(rtok) as t:
+        r = await t.post("/api/enroll-tokens/%d/hosts" % g6["id"], json={})
+        check("a `read` token cannot spend an enrollment token", r.status_code == 403
+              and r.json().get("code") == "token.missingScope", r.text)
+    r = await anon.post("/api/enroll-tokens/%d/hosts" % g6["id"], json={})
+    check("without a token → 401", r.status_code == 401, str(r.status_code))
+    async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30, headers=_ORIGIN) as c:
+        await c.post("/api/login", json={"email": "a@b.co", "password": PW})
+        r = await c.post("/api/enroll-tokens/%d/hosts" % g6["id"], json={})
+        check("from the browser (cookie) → 403 enroll.tokenOnly", r.status_code == 403
+              and r.json().get("code") == "enroll.tokenOnly", r.text)
+        r = await c.post("/api/tokens", json={"name": "alt", "scopes": ["enroll"], "enroll_root": "kolokat",
+                                              "current_password": PW})
+        other = r.json()["token"]
+    async with bearer(other) as t:
+        r = await t.post("/api/enroll-tokens/%d/hosts" % g6["id"], json={})
+        check("another automation token's enrollment token → 404, even with the same root",
+              r.status_code == 404 and r.json().get("code") == "enrollgroup.missing", r.text)
+    check("…and that one is still unspent", (await db.fetchone(
+        "SELECT uses FROM enroll_groups WHERE id=?", g6["id"]))["uses"] == 0)
+
     async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30, headers=_ORIGIN) as c:
         await c.post("/api/login", json={"email": "a@b.co", "password": PW})
         r = await c.post("/api/tokens/%d/revoke" % tid)

@@ -492,7 +492,7 @@ These routes return data about more than one host. Each one filters with
   - tokens are accepted only on routes whose `perm()` says `tokens=True`. That stays a short
     explicit allowlist: status, hosts, sessions, run, plus later what Q12 decides.
 - Scope `enroll` (integration with an external control plane): opens only `/api/enroll-tokens`
-  (issue, list, revoke short enrollment tokens). Its ceiling is the single permission
+  (issue, list, revoke short enrollment tokens, and spend one for a host's id and agent token). Its ceiling is the single permission
   `hosts.enroll`; `TOKEN_NEVER` is unchanged, so such a token still cannot create, edit, move or
   delete a host through any host route. Creating it needs `hosts.create` and `hosts.enroll` at scope `all` and a
   **root folder**, stored on the token: every host it enrolls lands in that folder or below it.
@@ -505,7 +505,10 @@ These routes return data about more than one host. Each one filters with
   reaches the browser's host routes (credentials, connection, step-up, uninstall).
 - Both integration scopes also open `GET /api/integration/health` (3.13), the readiness and
   version probe for the orchestrator. It reveals the version only to a token holder; agent counts
-  need scope `hosts` (an `enroll`-only token sees no existing hosts, so it gets `null`).
+  need scope `hosts` (an `enroll`-only token sees no existing hosts, so it gets `null`). It also
+  says what the asking token is (id, exact scopes, root folder), and
+  `GET /api/integration/tokens/{id}` says whether another token of the same root still works:
+  a control plane verifies a token it was handed, and a rotation, by reading.
 - Scope `remote` (3.13, same integration and root folder, may share a token with `enroll` and
   `hosts`): opens `POST /api/integration/hosts` (create an SSH or telnet host under the root) and
   `PUT /api/integration/hosts/{id}/credential` (replace its credential, write-only). Ceiling: the
@@ -1796,11 +1799,14 @@ describe the pre-3.6 state this design started from.
 | `/api/enroll-tokens` | POST | `hosts.enroll` | G | automation token with scope `enroll` only (a cookie gets 403 `enroll.tokenOnly`); ≤ 60 min, 1–500 uses, 500 machines per hour, folder under the token's root; the creator must still hold `hosts.create` and `hosts.enroll` |
 | `/api/enroll-tokens` | GET | `hosts.enroll` | G | only the tokens this automation token issued |
 | `/api/enroll-tokens/{gid}` | DELETE | `hosts.enroll` | G | own only; idempotent |
+| `/api/enroll-tokens/{gid}/hosts` | POST | `hosts.enroll` | G | automation token with scope `enroll` only; spends one use of an enrollment token it issued and answers with the new host's id and agent token, once; the same host, alert and limits as one run of the install script; 409 `enroll.tokenSpent` when revoked, expired or used up |
 | `/api/integration/hosts` | GET | `hosts.sync` | G | automation token with scope `hosts` only; agent hosts under the token's root that its creator sees |
 | `/api/integration/hosts/{host_id}` | GET | `hosts.sync` | G | 404 outside the root, identical to a missing host |
 | `/api/integration/hosts/{host_id}` | PATCH | `hosts.sync` | G | creator needs `host.edit` on the host (`host.admin` to turn Require 2FA on, never off); folder stays under the root; a Require 2FA host is refused (INV-06), a crown-jewel one is a 404 |
 | `/api/integration/hosts/{host_id}` | DELETE | `hosts.sync` | G | creator needs `host.admin`; refused for Require 2FA hosts and while sessions are live; `?dry_run=true`; idempotent |
-| `/api/integration/health` | GET | `hosts.sync` ∪ `hosts.enroll` | G | readiness/version probe for an orchestrator (3.13); automation token with scope `hosts` or `enroll` only (a cookie gets 403 `enroll.tokenOnly`); version, DB, webhook queue, the calling token's own expiry; agent counts only with scope `hosts`, under the token's root and limited to hosts its creator sees (`null` for an `enroll`-only token). `/healthz` stays anonymous and says nothing about the product |
+| `/api/integration/health` | GET | `hosts.sync` ∪ `hosts.enroll` | G | readiness/version probe for an orchestrator (3.13); automation token with scope `hosts` or `enroll` only (a cookie gets 403 `enroll.tokenOnly`); version, DB, webhook queue, the calling token's own id, scopes, root folder and expiry; agent counts only with scope `hosts`, under the token's root and limited to hosts its creator sees (`null` for an `enroll`-only token). `/healthz` stays anonymous and says nothing about the product |
+| `/api/integration/hosts/retired` | GET | `hosts.sync` | G | automation token with scope `hosts` only; the hosts with an external id deleted while under the token's root (by a token or a person), kept two years; a deleted host's id is reused, so this is the only proof of a retirement |
+| `/api/integration/tokens/{token_id}` | GET | `hosts.sync` ∪ `hosts.enroll` | G | automation token with scope `hosts` or `enroll` only; whether a token with the SAME root folder is `active`, `expired` or `revoked`; any other id is a 404 |
 | `/api/integration/hosts` | POST | `hosts.remote` | G | automation token with scope `remote` only (3.13); creates an SSH/telnet host under the token's root with the browser's validation; SSH needs `host_key`, pinned at creation (INV-03); never Require 2FA (INV-06); jump only via an agent host under the root (creator needs `forward.manage`); 120 per token per hour |
 | `/api/integration/hosts/{host_id}/credential` | PUT | `hosts.remote` | G | creator needs `host.edit`; SSH/telnet hosts under the root only; write-only; no re-pin of an existing host key; refused on Require 2FA hosts; conditional on the target read (INV-01) |
 

@@ -9,6 +9,30 @@ back.
 
 ## [Unreleased]
 
+### Added
+
+- **A control plane can check the token it was handed.** `GET /api/integration/health` now says,
+  about the token that asks, its id, every scope it holds, its root folder and when it was
+  created, next to the expiry it already gave. A person creates the token in the browser; until
+  now the other side could only try a route and see a 200 or a 403, which says nothing about a
+  second scope or another root. Never the value, the hash, the name or the creator.
+- **A rotation can be read.** `GET /api/integration/tokens/{id}` answers `active`, `expired` or
+  `revoked` for a token with the same root folder as the asking one, and the same 404 for
+  anything else. Revoking deletes the token, so there was nothing to ask; a control plane had to
+  keep the old secret to learn that it no longer worked. The gateway now keeps the id, the root
+  and the time of every integration token that stops existing (table `gone_tokens`, written by a
+  trigger so account deletion and a restore are covered too).
+- **Enrolling without the install script.** `POST /api/enroll-tokens/{id}/hosts` (scope
+  `enroll`) spends one use of an enrollment token and returns the new host's id and its agent
+  token as data, once. A control plane that installs the agent from its own release no longer
+  has to run a script the gateway produced, put the enrollment token in a URL, or cut the agent
+  token out of a shell script. It is the same host, alert and limits as one run of the install
+  URL; both now go through one function.
+- **Retired hosts can be read.** `GET /api/integration/hosts/retired` (scope `hosts`) lists the
+  hosts with an external id that were deleted under the token's root, by a token or by a person,
+  for two years. Retiring deletes the host and host ids are reused, so "that id answers 404"
+  never proved a retirement, and the `host.retired` webhook event is lost on a restart.
+
 ## [3.13.3] — 2026-12-28 · agent (66)
 
 ### Changed

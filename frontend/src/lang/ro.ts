@@ -183,6 +183,7 @@ const ro: Lang = {
     'err.enroll.externalIdSingleUse': "Un ID extern pe tokenul de înrolare cere max_uses=1; pentru mai multe mașini trimiteți ?external_id= în URL-ul fiecărei instalări.",
     'err.enroll.notAllowed': "Acest token nu mai poate acționa: nu are folder-rădăcină sau creatorul lui a pierdut permisiunea din spatele lui.",
     'err.enroll.rateLimited': "Acest token de automatizare a atins limita pe oră ({tokens} tokenuri de înrolare sau {hosts} mașini într-o oră).",
+    'err.enroll.tokenSpent': "Acest token de înrolare a fost revocat, a expirat sau nu mai are nicio utilizare.",
     'err.enroll.tokenOnly': "Ruta aceasta e pentru tokenuri de automatizare cu domeniul enroll, hosts sau remote. În browser folosiți acțiunile obișnuite de host.",
     'err.token.enrollNeedsAll': "Un token cu domeniul enroll, hosts sau remote nu poate fi limitat la un folder, o etichetă sau un host; limita lui e folderul-rădăcină.",
     'err.token.enrollRootRequired': "Domeniile enroll, hosts și remote cer un folder-rădăcină: litere, cifre, . _ - și spații, părți separate prin /, cel mult 60 de caractere.",

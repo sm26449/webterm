@@ -230,6 +230,100 @@ async def main():
             await db.execute("UPDATE role_bindings SET role_id=? WHERE id=?", bnd["role_id"], bnd["id"])
         authz.bump_epoch()
 
+    # ── retired hosts, READ: a deleted host's id answers 404 like any other and is reused ──────
+    from app import core as _core
+    async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30, headers=_ORIGIN) as c:
+        await c.post("/api/login", json={"email": "a@b.co", "password": PW})
+
+        async def mk2(name, folder, ext, **kw):
+            hid = (await c.post("/api/hosts", json={"name": name, "folder": folder, **kw})).json()["id"]
+            if ext:
+                await db.execute("UPDATE hosts SET external_id=? WHERE id=?", ext, hid)
+            return hid
+        r1 = await mk2("r1", "kolokat", "k:host/1/1")
+        r2 = await mk2("r2", "kolokat/x", "k:host/2/1")
+        r3 = await mk2("r3", "productie", "k:host/3/1")
+        r4 = await mk2("r4", "kolokat", "k:node/4/1", require_2fa=True)
+        r5 = await mk2("r5", "kolokat", "k:switch/5", connection_type="ssh", hostname="10.0.0.19",
+                       ssh_username="admin", auth_method="password", credential="x")
+        r6 = await mk2("r6", "kolokat", "")
+        r7 = await mk2("r7", "Kolokat", "k:host/7/1")
+        r = await c.get("/api/integration/hosts/retired")
+        check("retired list from the browser (cookie) → 403 enroll.tokenOnly", r.status_code == 403
+              and r.json().get("code") == "enroll.tokenOnly", r.text)
+        rem = (await c.post("/api/tokens", json={"name": "rem", "scopes": ["hosts", "remote"],
+                                                 "enroll_root": "kolokat", "current_password": PW})).json()["token"]
+        async with bearer(tok) as t:
+            r = await t.get("/api/integration/hosts/retired?external_id=k:host/1/1")
+            check("nothing retired yet → []  (and `retired` is not taken for a host id)",
+                  r.status_code == 200 and r.json() == [], r.text)
+            t0 = time.time()
+            r = await t.delete("/api/integration/hosts/%d" % r1)
+            check("the token retires r1", r.status_code == 200 and r.json().get("retired") is True, r.text)
+            j = (await t.get("/api/integration/hosts/retired?external_id=k:host/1/1")).json()
+            check("…and reads it back by its external id: the id it had, its folder, when, by a token",
+                  len(j) == 1 and set(j[0]) == {"external_id", "host_id", "folder", "retired_at", "by"}
+                  and j[0]["host_id"] == r1 and j[0]["folder"] == "kolokat" and j[0]["by"] == "token"
+                  and t0 - 1 <= j[0]["retired_at"] <= time.time() + 1, repr(j))
+        # a person, in the browser and through the one delete path every other caller uses
+        r = await c.delete("/api/hosts/%d" % r2)
+        check("a person deletes r2 in the browser", r.status_code == 200, r.text)
+        for hid in (r3, r4, r5, r6, r7):
+            await _core.purge_host(hid)
+        async with bearer(tok) as t:
+            lst = (await t.get("/api/integration/hosts/retired")).json()
+            got = {x["external_id"]: x for x in lst}
+            check("the list: what was under the root, agent hosts only, whoever deleted it",
+                  {x for x in got if x.startswith("k:")} == {"k:host/1/1", "k:host/2/1", "k:node/4/1"},
+                  repr(sorted(got)))
+            check("…a Require 2FA host a person retired is there, by a person",
+                  got.get("k:node/4/1", {}).get("by") == "person"
+                  and got.get("k:host/2/1", {}).get("by") == "person"
+                  and got.get("k:host/2/1", {}).get("folder") == "kolokat/x", repr(got))
+            check("…newest first", [x["retired_at"] for x in lst] == sorted(
+                (x["retired_at"] for x in lst), reverse=True), repr(lst))
+            for ext in ("k:host/3/1", "k:host/7/1", "k:switch/5", "nimic"):
+                r = await t.get("/api/integration/hosts/retired", params={"external_id": ext})
+                check("outside the root / other letter case / SSH without `remote` / unknown: [] (%s)" % ext,
+                      r.status_code == 200 and r.json() == [], r.text)
+        check("a host without an external id leaves no record: six of the seven deleted here have one",
+              (await db.fetchone("SELECT COUNT(*) AS n FROM retired_hosts WHERE external_id LIKE 'k:%'"))["n"] == 6
+              and not await db.fetchone("SELECT 1 FROM retired_hosts WHERE COALESCE(external_id, '')=''"))
+        async with bearer(rem) as t:
+            lst = (await t.get("/api/integration/hosts/retired")).json()
+            check("with `remote` on the token the retired SSH host shows too",
+                  "k:switch/5" in {x["external_id"] for x in lst}
+                  and "k:host/3/1" not in {x["external_id"] for x in lst}, repr(lst))
+        async with bearer(etok) as t:
+            r = await t.get("/api/integration/hosts/retired")
+            check("an `enroll`-only token does not read retired hosts", r.status_code == 403
+                  and r.json().get("code") == "token.missingScope", r.text)
+        # the id is reused: the newest host deleted hands its id to the next one created
+        z = await mk2("z", "kolokat", "k:host/9/1")
+        await _core.purge_host(z)
+        z2 = await mk2("z-nou", "kolokat", "k:host/9/2")
+        async with bearer(tok) as t:
+            live = await t.get("/api/integration/hosts/%d" % z2)
+            old = (await t.get("/api/integration/hosts/retired?external_id=k:host/9/1")).json()
+            check("a reused id: the live host answers on it, the retired one is still read by its own id",
+                  z2 == z and live.status_code == 200 and live.json().get("external_id") == "k:host/9/2"
+                  and len(old) == 1 and old[0]["host_id"] == z, (z, z2, live.text, old))
+            # the same machine enrolled and retired again: both retirements stay
+            await db.execute("UPDATE hosts SET external_id='k:host/1/1' WHERE id=?", z2)
+            await t.delete("/api/integration/hosts/%d" % z2)
+            twice = (await t.get("/api/integration/hosts/retired?external_id=k:host/1/1")).json()
+            check("retired twice under one external id → two records, newest first",
+                  [x["host_id"] for x in twice] == [z2, r1], repr(twice))
+        # kept two years, then dropped at the next retirement
+        await db.execute("INSERT INTO retired_hosts(host_id, external_id, folder, connection_type, retired, by)"
+                         " VALUES(1, 'k:vechi', 'kolokat', 'agent', ?, 'person')", time.time() - 3 * 365 * 86400)
+        await db.execute("INSERT INTO retired_hosts(host_id, external_id, folder, connection_type, retired, by)"
+                         " VALUES(1, 'k:an', 'kolokat', 'agent', ?, 'person')", time.time() - 400 * 86400)
+        await _core.purge_host(await mk2("ultim", "kolokat", "k:host/10/1"))
+        left = {x["external_id"] for x in await db.fetchall("SELECT external_id FROM retired_hosts")}
+        check("a record older than two years is dropped, one of 400 days stays",
+              "k:vechi" not in left and "k:an" in left and "k:host/10/1" in left, repr(sorted(left)))
+
     # ── creator cu rol limitat: tokenul nu-l depăşeşte ────────────────────────────────────────
     import json as _json
     async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30, headers=_ORIGIN) as c:

@@ -276,7 +276,11 @@ See [design/ARCHITECTURE.md](design/ARCHITECTURE.md) for the agent's resilience
    on the token (or below it), with short enrollment tokens (≤ 60 minutes, 1–500 uses, at most
    120 issued and 500 machines per hour). It also answers whether an `external_id` is in use
    anywhere in the installation, and lets the holder register an id before the real machine
-   does (the real enrollment then fails until the rogue host is deleted). What it does not allow: reading the host list, running a command,
+   does (the real enrollment then fails until the rogue host is deleted). Spending an enrollment
+   token through `POST /api/enroll-tokens/{id}/hosts` returns the new host's agent token as data;
+   that is the same rogue host the install URL already gave, not a host that existed. It also
+   reads its own id, scopes, root and expiry, and whether another token **with the same root**
+   is active, expired or revoked (by id; nothing about tokens of another root). What it does not allow: reading the host list, running a command,
    opening a session, or changing, moving or deleting an existing host. The residual risk is a
    **rogue host** shown next to real ones: someone with a role on that folder could open a
    terminal on it and type a secret there. Mitigations: every enrollment is audited and alerted,
@@ -287,7 +291,8 @@ See [design/ARCHITECTURE.md](design/ARCHITECTURE.md) for the agent's resilience
    **The `hosts` scope** (same integration; it may share a token with `enroll`, never with
    `read`/`run`) opens only `/api/integration/hosts`. What a stolen one allows, on **agent hosts
    in the token's root folder or below it** and nowhere else: reading their name, folder, tags,
-   note, external id and online state; renaming them; moving them between subfolders of the root
+   note, external id and online state, and which external ids were retired there in the last two
+   years (with the folder they had and when); renaming them; moving them between subfolders of the root
    and changing their tags, which changes **who sees them** (a tag or folder that some role is
    bound to gives those people the host, and removing one takes it away); turning *Require 2FA*
    on (when its creator holds `host.admin` there); and retiring them, which removes the host from EverShell together with its forwards,

@@ -294,6 +294,94 @@ async def test_bootstrap_and_health():
                   and j.get("version") == config.GATEWAY_VERSION, r.text)
     finally:
         core.sources.pop(a, None)
+
+    # ── what the asking token IS, and whether another token of the same root still works ───────
+    # A control plane is handed a token by a person. Before it uses it, it must be able to READ
+    # that the token is the narrow one (one scope, its own root); after a rotation, that the old
+    # one is gone. Neither may say anything about tokens outside the root.
+    async with bearer(htok) as t:
+        tk = (await t.get("/api/integration/health")).json()["token"]
+        hid = tk.get("id")
+        row = await db.fetchone("SELECT * FROM api_tokens WHERE id=?", hid)
+        check("health: the asking token's id, exact scopes, root and creation time",
+              set(tk) == {"id", "scopes", "root", "created_at", "expires_at", "days_left"}
+              and row is not None and row["name"] == "t-hosts" and tk["scopes"] == ["hosts"]
+              and tk["root"] == "kolokat" and isinstance(tk["created_at"], str)
+              and tk["created_at"].endswith("Z"), tk)
+        check("…and nothing that is the token or names its creator",
+              htok not in str(tk) and row["token_hash"] not in str(tk) and "owner@" not in str(tk), tk)
+    async with bearer(etok) as t:
+        tke = (await t.get("/api/integration/health")).json()["token"]
+        eid = tke.get("id")
+        check("an `enroll` token reads its own: one scope, the same root, another id",
+              tke.get("scopes") == ["enroll"] and tke.get("root") == "kolokat" and eid not in (None, hid), tke)
+        r = await t.get("/api/integration/tokens/%d" % hid)
+        check("another token of the same root, still working → active, with its expiry",
+              r.status_code == 200 and set(r.json()) == {"id", "state", "expires_at", "revoked_at"}
+              and r.json()["id"] == hid and r.json()["state"] == "active"
+              and r.json()["expires_at"] == tk["expires_at"] and r.json()["revoked_at"] is None, r.text)
+        r = await t.get("/api/integration/tokens/%d" % eid)
+        check("…and itself, by id → active", r.status_code == 200 and r.json()["state"] == "active", r.text)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30, headers=_ORIGIN) as c:
+        await c.post("/api/login", json={"email": "owner@example.com", "password": pw})
+
+        async def token2(name, scopes, root):
+            r = await c.post("/api/tokens", json={"name": name, "scopes": scopes, "enroll_root": root,
+                                                  "current_password": pw})
+            return r.json().get("token"), next(x["id"] for x in r.json()["tokens"] if x["name"] == name)
+        wide, wid = await token2("lat", ["enroll", "hosts"], "kolokat")
+        _, oid = await token2("alt", ["hosts"], "altul")
+        _, cid = await token2("caz", ["hosts"], "Kolokat")
+        rid = (await db.fetchone("SELECT id FROM api_tokens WHERE name='t-read'"))["id"]
+        r = await c.get("/api/integration/tokens/%d" % hid)
+        check("token state from the browser (cookie) → 403 enroll.tokenOnly", r.status_code == 403
+              and r.json().get("code") == "enroll.tokenOnly", r.text)
+        async with bearer(wide) as t:
+            tw = (await t.get("/api/integration/health")).json()["token"]
+            check("a token with two scopes says both: a control plane can refuse it as too wide",
+                  tw.get("scopes") == ["enroll", "hosts"] and tw.get("id") == wid, tw)
+        async with bearer(etok) as t:
+            answers = [await t.get("/api/integration/tokens/%d" % i) for i in (oid, cid, rid, 999999)]
+            check("another root, the same root in other letter case, a token with no root, no token: one 404",
+                  all(x.status_code == 404 and x.json() == answers[-1].json() for x in answers)
+                  and answers[-1].json().get("code") == "token.missing", [x.text for x in answers])
+        async with bearer(rtok) as t:
+            r = await t.get("/api/integration/tokens/%d" % hid)
+            check("a `read` token does not ask → 403 token.missingScope", r.status_code == 403
+                  and r.json().get("code") == "token.missingScope", r.text)
+        # rotation: the old `hosts` token is revoked in the browser, the others read it
+        t0 = time.time()
+        r = await c.post("/api/tokens/%d/revoke" % hid)
+        check("the `hosts` token is revoked", r.status_code == 200, r.text)
+        async with bearer(etok) as t:
+            r = await t.get("/api/integration/tokens/%d" % hid)
+            j = r.json()
+            check("…and read as revoked, with when, by a token of the same root", r.status_code == 200
+                  and j.get("state") == "revoked" and j.get("id") == hid
+                  and j.get("expires_at") == tk["expires_at"] and isinstance(j.get("revoked_at"), str)
+                  and j["revoked_at"].endswith("Z"), r.text)
+            await db.execute("UPDATE api_tokens SET expires=? WHERE id=?", time.time() - 5, wid)
+            r = await t.get("/api/integration/tokens/%d" % wid)
+            check("a token past its expiry → expired (it is not revoked: it still exists)",
+                  r.status_code == 200 and r.json().get("state") == "expired"
+                  and r.json().get("revoked_at") is None, r.text)
+        for tid_ in (oid, rid):
+            await c.post("/api/tokens/%d/revoke" % tid_)
+        gone = {x["token_id"]: x for x in await db.fetchall("SELECT * FROM gone_tokens")}
+        check("the record keeps the id, the root and the times; a token without a root leaves none",
+              set(gone) == {hid, oid} and gone[hid]["enroll_root"] == "kolokat"
+              and gone[oid]["enroll_root"] == "altul" and t0 - 2 <= gone[hid]["gone"] <= time.time() + 2
+              and set(gone[hid].keys()) == {"token_id", "enroll_root", "expires", "gone"}, repr(gone))
+        async with bearer(etok) as t:
+            r = await t.get("/api/integration/tokens/%d" % oid)
+            check("a revoked token of another root stays a 404", r.status_code == 404
+                  and r.json().get("code") == "token.missing", r.text)
+    # every other way a token stops existing leaves the same record: a plain delete of the row is
+    # what account removal and the password-removal trigger do
+    await db.execute("DELETE FROM api_tokens WHERE id=?", cid)
+    check("a token deleted by any other path (account removal, a restore) is recorded too",
+          (await db.fetchone("SELECT enroll_root FROM gone_tokens WHERE token_id=?", cid) or {"enroll_root": None})
+          ["enroll_root"] == "Kolokat")
     await bootstrap_once_checks()
     await db.close()
 

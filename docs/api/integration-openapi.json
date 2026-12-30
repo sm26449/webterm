@@ -72,6 +72,22 @@
     ],
     "type": "object"
    },
+   "EnrollHostIn": {
+    "properties": {
+     "external_id": {
+      "default": "",
+      "title": "External Id",
+      "type": "string"
+     },
+     "host_name": {
+      "default": "",
+      "title": "Host Name",
+      "type": "string"
+     }
+    },
+    "title": "EnrollHostIn",
+    "type": "object"
+   },
    "EnrollToken": {
     "properties": {
      "created": {
@@ -186,6 +202,45 @@
      "token": {
       "description": "The enrollment token. Returned once.",
       "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "EnrolledHost": {
+    "properties": {
+     "agent_token": {
+      "description": "The host's permanent agent token. Returned once.",
+      "type": "string"
+     },
+     "agent_url": {
+      "description": "The `url` of the agent's `agent.json`.",
+      "type": "string"
+     },
+     "external_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "folder": {
+      "type": "string"
+     },
+     "host_id": {
+      "type": "integer"
+     },
+     "insecure": {
+      "description": "The `insecure` of the agent's `agent.json`.",
+      "type": "boolean"
+     },
+     "name": {
+      "description": "null: the machine's hostname, once the agent connects.",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "require_2fa": {
+      "type": "boolean"
      }
     },
     "type": "object"
@@ -473,6 +528,13 @@
      "token": {
       "description": "The calling token only; renewal is manual (Settings).",
       "properties": {
+       "created_at": {
+        "format": "date-time",
+        "type": [
+         "string",
+         "null"
+        ]
+       },
        "days_left": {
         "description": "Whole days until expiry (0 on the last day), or null.",
         "type": [
@@ -487,6 +549,21 @@
          "string",
          "null"
         ]
+       },
+       "id": {
+        "description": "The token's id; ids are never reused.",
+        "type": "integer"
+       },
+       "root": {
+        "description": "The root folder fixed on the token, as stored.",
+        "type": "string"
+       },
+       "scopes": {
+        "description": "Every scope the token holds, sorted.",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
        }
       },
       "type": "object"
@@ -845,6 +922,33 @@
     },
     "type": "object"
    },
+   "RetiredHost": {
+    "properties": {
+     "by": {
+      "enum": [
+       "token",
+       "person"
+      ],
+      "type": "string"
+     },
+     "external_id": {
+      "type": "string"
+     },
+     "folder": {
+      "description": "Its folder when it was deleted.",
+      "type": "string"
+     },
+     "host_id": {
+      "description": "The id it had. Ids are reused by later hosts.",
+      "type": "integer"
+     },
+     "retired_at": {
+      "description": "Unix seconds.",
+      "type": "number"
+     }
+    },
+    "type": "object"
+   },
    "SecurityEvent": {
     "description": "A security signal that EverShell already alerts on (email / in-app), as typed fields only: never a password, token value, hash, session id or raw User-Agent. `user` is the account the event is about (`token_*`: the account that acted). `ip` is the client address, present where the alert shows it. `security.host_key_changed` is sent only for hosts with an external_id; the others concern the whole instance.",
     "properties": {
@@ -1021,6 +1125,37 @@
      "expires_at",
      "days_left"
     ],
+    "type": "object"
+   },
+   "TokenState": {
+    "properties": {
+     "expires_at": {
+      "format": "date-time",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "id": {
+      "type": "integer"
+     },
+     "revoked_at": {
+      "description": "When the token stopped existing (revoked, its creator deleted, a restore).",
+      "format": "date-time",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "state": {
+      "enum": [
+       "active",
+       "expired",
+       "revoked"
+      ],
+      "type": "string"
+     }
+    },
     "type": "object"
    },
    "ValidationError": {
@@ -1278,6 +1413,101 @@
     "summary": "Revoke an enrollment token (idempotent)"
    }
   },
+  "/api/enroll-tokens/{gid}/hosts": {
+   "post": {
+    "description": "Scope: `enroll`.",
+    "operationId": "post_enroll_tokens_gid_hosts",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "gid",
+      "required": true,
+      "schema": {
+       "title": "Gid",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EnrollHostIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/EnrolledHost"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "400": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.badExternalId`, `integration.badName`"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`enrollgroup.missing`"
+     },
+     "409": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`host.externalIdTaken` (no use is spent), `enroll.tokenSpent`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "Spend one use of an enrollment token and receive the new host's id and agent token (once); for a control plane that installs the agent itself"
+   }
+  },
   "/api/integration/health": {
    "get": {
     "description": "Scope: `hosts` or `enroll`.",
@@ -1477,6 +1707,71 @@
      }
     ],
     "summary": "Create an SSH or telnet host under the root folder (SSH: `host_key` is required and pinned; the credential is write-only)"
+   }
+  },
+  "/api/integration/hosts/retired": {
+   "get": {
+    "description": "Scope: `hosts`.",
+    "operationId": "get_integration_hosts_retired",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "external_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "External Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/RetiredHost"
+         },
+         "type": "array"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "List the hosts with an external id that were deleted while under the token's root, newest first (`?external_id=` filters)"
    }
   },
   "/api/integration/hosts/{host_id}": {
@@ -1827,6 +2122,71 @@
      }
     ],
     "summary": "Replace the credential of an SSH or telnet host (write-only; never pins a host key: an SSH host must already have one, confirmed by a person)"
+   }
+  },
+  "/api/integration/tokens/{token_id}": {
+   "get": {
+    "description": "Scope: `hosts` or `enroll`.",
+    "operationId": "get_integration_tokens_token_id",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "token_id",
+      "required": true,
+      "schema": {
+       "title": "Token Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TokenState"
+        }
+       }
+      },
+      "description": "OK"
+     },
+     "401": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "no valid token"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`token.missingScope`, `enroll.notAllowed`, `enroll.tokenOnly`"
+     },
+     "404": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      },
+      "description": "`token.missing`"
+     }
+    },
+    "security": [
+     {
+      "automationToken": []
+     }
+    ],
+    "summary": "Whether another automation token with the same root folder still works"
    }
   },
   "/api/launch": {
